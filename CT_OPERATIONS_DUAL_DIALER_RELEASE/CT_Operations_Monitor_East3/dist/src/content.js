@@ -21,6 +21,17 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     const VERIFIED_FILTERS_KEY = "ct_east3_verified_campaign_filters_v1";
     const LIVE_FILTERS_INVENTORY_KEY = "ct_east3_live_filters_inventory_v1";
     const FILTER_ID_MAP_KEY = "ct_east3_filter_id_map_v1";
+    const SALES_DOM_FEED_KEY = "ct_east3_sales_dom_feed_v1";
+    const SALES_MONITOR_PARAM = "ct_sales_monitor";
+    const SALES_IFRAME_ID = "ct-operations-hidden-sales-feed-east3";
+    const SALES_PROBE_INTERVAL_MS = 30000;
+    const SALES_EXTERNAL_FRESH_MS = 18000;
+    let lastSalesSig = "";
+    let lastSalesWriteAt = 0;
+    let lastSalesProbeAt = 0;
+    let nextSalesRouteKind = "live_agent_report";
+    let urgentSalesProbePending = false;
+    const lastCampGoalSigByCid = new Map();
     let lastEditWriteAt = 0;
     let lastEditSig = "";
     const INBOUND_COORDINATION_MS = 5000;
@@ -38,6 +49,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         if (path.startsWith("/manager/campaigns/edit/")) return "campaign_edit";
         if (path === "/manager/queues") return "queues";
         if (path === "/manager/live-filters" || path.startsWith("/manager/live-filters")) return "live_filters";
+        if (path === "/manager/live-agent-report" || path.startsWith("/manager/live-agent-report")) return "live_agent_report";
+        if (path === "/manager/recent-calls" || path.startsWith("/manager/recent-calls")) return "recent_calls";
+        if (path === "/manager/goals" || path.startsWith("/manager/goals")) return "goals";
+        if (path === "/manager/opportunities" || path.startsWith("/manager/opportunities")) return "opportunities";
         return "other";
     }
 
@@ -55,6 +70,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     let invCompletedEpoch = -1;
     let editCompletedEpoch = -1;
     let bgCampCompletedEpoch = -1;
+    let salesCompletedEpoch = -1;
     let lfInvInFlightStartedAt = 0;
     let lfInvLastCompletedAt = 0;
     let lfProbeInFlight = null;
@@ -73,9 +89,18 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     function isCampaignEditPage() { return currentRoute() === "campaign_edit"; }
     function isQueuesPage() { return currentRoute() === "queues"; }
     function isLiveFiltersPage() { return currentRoute() === "live_filters"; }
+    function isSalesMonitorRoute() {
+        const r = currentRoute();
+        return r === "live_agent_report" || r === "recent_calls" || r === "goals" || r === "opportunities";
+    }
+    function isBackgroundSalesFrame() {
+        return isSalesMonitorRoute() &&
+            new URLSearchParams(window.location.search).get(SALES_MONITOR_PARAM) === "1" &&
+            (typeof window !== "undefined" && window.top && window !== window.top);
+    }
     function isBackgroundCampaignEditFrame() { return isCampaignEditPage() && new URLSearchParams(window.location.search).get(LF_MONITOR_PARAM) === "1"; }
     function isBackgroundLiveFiltersFrame() { return isLiveFiltersPage() && new URLSearchParams(window.location.search).get(LF_MONITOR_PARAM) === "1"; }
-    function isMonitorPage() { return isCampaignsPage() || isQueuesPage() || isCampaignEditPage() || isLiveFiltersPage(); }
+    function isMonitorPage() { return isCampaignsPage() || isQueuesPage() || isCampaignEditPage() || isLiveFiltersPage() || isSalesMonitorRoute(); }
 
     function normFilterKey(name) {
         return String(name || "")
@@ -741,6 +766,172 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         inboundIframeReady = false;
     }
 
+    function teardownSalesFeedMonitor() {
+        const frame = document.getElementById(SALES_IFRAME_ID);
+        if (frame) {
+            try { frame.remove(); } catch (e) {}
+        }
+    }
+
+    function readStoredSalesFeed() {
+        try {
+            const raw = localStorage.getItem(SALES_DOM_FEED_KEY);
+            const parsed = raw ? JSON.parse(raw) : null;
+            return (parsed && typeof parsed === "object") ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function persistSalesFeedPayload(patch, route) {
+        const now = Date.now();
+        const current = readStoredSalesFeed();
+        const next = Object.assign({
+            larAgents: [],
+            recentCalls: [],
+            goalsRows: [],
+            opportunitiesRows: [],
+            lastLarAt: null,
+            lastRecentCallsAt: null,
+            lastGoalsAt: null,
+            lastOppsAt: null
+        }, current, patch || {}, { updatedAt: now });
+
+        try { localStorage.setItem(SALES_DOM_FEED_KEY, JSON.stringify(next)); } catch (e) {}
+        try {
+            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.set({ [SALES_DOM_FEED_KEY]: next });
+            }
+        } catch (e) {}
+
+        if (isBackgroundSalesFrame() && window.parent && window.parent !== window) {
+            try {
+                window.parent.postMessage({
+                    type: "CT_EAST_3_BG_SALES_OBSERVED",
+                    dialer: EDITION,
+                    route: route,
+                    observedAt: now
+                }, window.location.origin);
+            } catch (e) {}
+        }
+        try {
+            window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: route, observedAt: now } }));
+            document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: route, observedAt: now } }));
+        } catch (e) {}
+        return next;
+    }
+
+    function observeSalesDomPage() {
+        const route = currentRoute();
+        if (!isSalesMonitorRoute() || !window.CTParser || isCallToolsLoginPage()) return;
+        const now = Date.now();
+        let rows = [];
+        let patch = null;
+        if (route === "live_agent_report" && window.CTParser.readLiveAgentReport) {
+            rows = window.CTParser.readLiveAgentReport(document);
+            if (!rows.length) return;
+            patch = {
+                larAgents: rows.slice(0, 140),
+                lastLarAt: now,
+                larObservedFromBg: isBackgroundSalesFrame()
+            };
+        } else if (route === "recent_calls" && window.CTParser.readRecentCalls) {
+            rows = window.CTParser.readRecentCalls(document);
+            if (!rows.length) return;
+            patch = {
+                recentCalls: rows.slice(0, 120),
+                lastRecentCallsAt: now,
+                recentCallsObservedFromBg: isBackgroundSalesFrame()
+            };
+        } else if (route === "goals" && window.CTParser.readGoalAchievements) {
+            rows = window.CTParser.readGoalAchievements(document);
+            if (!rows.length) return;
+            patch = {
+                goalsRows: rows.slice(0, 120),
+                lastGoalsAt: now
+            };
+        } else if (route === "opportunities" && window.CTParser.readOpportunities) {
+            rows = window.CTParser.readOpportunities(document);
+            if (!rows.length) return;
+            patch = {
+                opportunitiesRows: rows.slice(0, 100),
+                lastOppsAt: now
+            };
+        }
+        if (!patch) return;
+
+        const sig = route + "|" + JSON.stringify(rows.slice(0, 40));
+        if (sig === lastSalesSig && (now - lastSalesWriteAt) < 4000) {
+            return;
+        }
+        lastSalesSig = sig;
+        lastSalesWriteAt = now;
+        salesCompletedEpoch = bgRouteEpoch;
+        persistSalesFeedPayload(patch, route);
+    }
+
+    function coordinateSalesFeedMonitor(forceUrgent) {
+        if (!isTopLevelCampaignsPage() || lfAuthPaused) return;
+        const now = Date.now();
+        if (!forceUrgent && !urgentSalesProbePending && lastSalesProbeAt && (now - lastSalesProbeAt) < SALES_PROBE_INTERVAL_MS) {
+            return;
+        }
+        if (forceUrgent || urgentSalesProbePending) {
+            // Rate-limit urgent re-probes so campaign ticks never thrash iframe navigation
+            if (lastSalesProbeAt && (now - lastSalesProbeAt) < 6000) return;
+        }
+        const stored = readStoredSalesFeed();
+        const larFreshExternal = stored.lastLarAt && !stored.larObservedFromBg && (now - Number(stored.lastLarAt)) < SALES_EXTERNAL_FRESH_MS;
+        const rcFreshExternal = stored.lastRecentCallsAt && !stored.recentCallsObservedFromBg && (now - Number(stored.lastRecentCallsAt)) < SALES_EXTERNAL_FRESH_MS;
+
+        let chosenKind = nextSalesRouteKind;
+        if (chosenKind === "live_agent_report" && larFreshExternal && !rcFreshExternal) {
+            chosenKind = "recent_calls";
+        } else if (chosenKind === "recent_calls" && rcFreshExternal && !larFreshExternal) {
+            chosenKind = "live_agent_report";
+        }
+        if (larFreshExternal && rcFreshExternal && !forceUrgent && !urgentSalesProbePending) {
+            lastSalesProbeAt = now;
+            return;
+        }
+
+        urgentSalesProbePending = false;
+        lastSalesProbeAt = now;
+        nextSalesRouteKind = chosenKind === "live_agent_report" ? "recent_calls" : "live_agent_report";
+        const url = chosenKind === "recent_calls"
+            ? "/manager/recent-calls?" + SALES_MONITOR_PARAM + "=1&ct_ts=" + now
+            : "/manager/live-agent-report?" + SALES_MONITOR_PARAM + "=1&ct_ts=" + now;
+
+        const frame = ensureOffscreenIframe(SALES_IFRAME_ID, "CallTools Sales Activity Passive Monitor");
+        try {
+            frame.src = url;
+        } catch (e) {}
+    }
+
+    function trackCampaignGoalDeltasForSalesMonitor(campaigns) {
+        if (!isTopLevelCampaignsPage() || !Array.isArray(campaigns)) return;
+        let sawDelta = false;
+        campaigns.forEach(function (c, idx) {
+            if (!c) return;
+            const cid = String(c.rawId || c.id || c.__id || c.name || idx).trim();
+            const goals = Number(c.goals);
+            const opps = Number(c.opportunities);
+            const sig = (Number.isFinite(goals) ? goals : 0) + ":" + (Number.isFinite(opps) ? opps : 0);
+            const prev = lastCampGoalSigByCid.get(cid);
+            if (prev) {
+                const [pG, pO] = prev.split(":").map(Number);
+                if ((Number.isFinite(goals) && goals > pG) || (Number.isFinite(opps) && opps > pO)) {
+                    sawDelta = true;
+                }
+            }
+            lastCampGoalSigByCid.set(cid, sig);
+        });
+        if (sawDelta) {
+            urgentSalesProbePending = true;
+            window.setTimeout(function () { coordinateSalesFeedMonitor(true); }, 500);
+        }
+    }
+
     function inspectInboundIframeAuth() {
         if (!isCampaignsPage()) return;
         const frame = document.getElementById(INBOUND_IFRAME_ID);
@@ -976,6 +1167,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                     return;
                 }
                 tableMissingStreak = 0;
+                trackCampaignGoalDeltasForSalesMonitor(campaigns);
                 const nextSnapshot = snapshotKey(campaigns);
                 const changed = nextSnapshot !== lastSnapshot;
                 const unverified = campaigns.filter(function (c) { return c.active !== true && c.active !== false; }).length;
@@ -1085,6 +1277,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             observeCampaignEditForm();
             return;
         }
+        if (isSalesMonitorRoute()) {
+            observeSalesDomPage();
+            return;
+        }
         const now = Date.now();
         if (isTopLevelCampaignsPage()) {
             if (now - lastInboundCoordinationAt >= INBOUND_COORDINATION_MS) {
@@ -1094,11 +1290,13 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             }
             if (now - lastInboundHeartbeatAt >= INBOUND_HEARTBEAT_MS) inspectInboundIframeAuth();
             coordinateLiveFilterMonitors(false);
+            coordinateSalesFeedMonitor(false);
         } else if (isCampaignsPage()) {
             teardownInboundIframe();
         }
         if (isQueuesPage()) {
             teardownInboundIframe();
+            teardownSalesFeedMonitor();
             readAndPublish("queue-poll");
             return;
         }
@@ -1188,6 +1386,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 observeLiveFiltersPage();
                 return;
             }
+            if (isSalesMonitorRoute()) {
+                observeSalesDomPage();
+                return;
+            }
             if (isQueuesPage()) {
                 if (mutations.some(mutationTouchesQueueTable)) scheduleDomRead();
                 return;
@@ -1201,7 +1403,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 
     let fastBgRetryTimer = null;
     function scheduleBackgroundFastPoll() {
-        if (!isBackgroundCampaignEditFrame() && !isBackgroundLiveFiltersFrame() && !isBackgroundCampaignsFrame()) return;
+        if (!isBackgroundCampaignEditFrame() && !isBackgroundLiveFiltersFrame() && !isBackgroundCampaignsFrame() && !isBackgroundSalesFrame()) return;
         let ticks = 0;
         const epoch = bgRouteEpoch;
         if (fastBgRetryTimer) window.clearInterval(fastBgRetryTimer);
@@ -1227,6 +1429,12 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             } else if (isBackgroundCampaignsFrame()) {
                 readAndPublish("bg-campaigns-fast-poll", true);
                 if (bgCampCompletedEpoch === epoch || ticks >= 45) {
+                    window.clearInterval(fastBgRetryTimer);
+                    fastBgRetryTimer = null;
+                }
+            } else if (isBackgroundSalesFrame()) {
+                observeSalesDomPage();
+                if (salesCompletedEpoch === epoch || ticks >= 45) {
                     window.clearInterval(fastBgRetryTimer);
                     fastBgRetryTimer = null;
                 }
@@ -1272,14 +1480,19 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             lastInboundCoordinationAt = Date.now();
             ensureInboundFeedMonitor();
             window.setTimeout(function () { coordinateLiveFilterMonitors(false); }, 600);
+            window.setTimeout(function () { coordinateSalesFeedMonitor(false); }, 4500);
         } else if (isQueuesPage()) {
             teardownInboundIframe();
             teardownLiveFilterMonitors();
+            teardownSalesFeedMonitor();
         } else if (isCampaignEditPage()) {
             observeCampaignEditForm();
             scheduleBackgroundFastPoll();
         } else if (isLiveFiltersPage()) {
             observeLiveFiltersPage();
+            scheduleBackgroundFastPoll();
+        } else if (isSalesMonitorRoute()) {
+            observeSalesDomPage();
             scheduleBackgroundFastPoll();
         }
         if (isBackgroundInboundMonitor()) {
@@ -1325,6 +1538,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                     } else if (isLiveFiltersPage()) {
                         observeLiveFiltersPage();
                         scheduleBackgroundFastPoll();
+                    } else if (isSalesMonitorRoute()) {
+                        observeSalesDomPage();
+                        scheduleBackgroundFastPoll();
                     } else if (isCampaignsPage()) {
                         readAndPublish("spa-navigation", isBackgroundCampaignsFrame());
                         if (isBackgroundCampaignsFrame()) scheduleBackgroundFastPoll();
@@ -1349,11 +1565,19 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             if ((e.key === VERIFIED_FILTERS_KEY || e.key === LIVE_FILTERS_INVENTORY_KEY) && isCampaignsPage()) {
                 readAndPublish("storage-sync-verified-filter", true);
             }
+            if (e.key === SALES_DOM_FEED_KEY && isTopLevelCampaignsPage()) {
+                window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
+                document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
+            }
         });
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
             chrome.storage.onChanged.addListener(function (changes) {
                 if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY]) && isCampaignsPage()) {
                     readAndPublish("chrome-storage-verified-filter", true);
+                }
+                if (changes && changes[SALES_DOM_FEED_KEY] && isTopLevelCampaignsPage()) {
+                    window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
+                    document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                 }
             });
         }
@@ -1557,6 +1781,20 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 return;
             }
             window.setTimeout(function () { coordinateLiveFilterMonitors(false); }, LF_BETWEEN_PROBES_MS + 50);
+            return;
+        }
+        if (isTopLevelCampaignsPage() && event.data.type === "CT_EAST_3_BG_SALES_OBSERVED") {
+            const now = Date.now();
+            window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: event.data.route || "bg-sales", observedAt: event.data.observedAt || now } }));
+            document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: event.data.route || "bg-sales", observedAt: event.data.observedAt || now } }));
+            if (event.data.route === "live_agent_report") {
+                const stored = readStoredSalesFeed();
+                if (!stored.lastRecentCallsAt || (now - Number(stored.lastRecentCallsAt)) > SALES_PROBE_INTERVAL_MS) {
+                    urgentSalesProbePending = true;
+                    nextSalesRouteKind = "recent_calls";
+                    window.setTimeout(function () { coordinateSalesFeedMonitor(true); }, 1500);
+                }
+            }
             return;
         }
         if (isTopLevelCampaignsPage() && event.data.type === "CT_EAST_3_BG_INBOUND_OBSERVED") {

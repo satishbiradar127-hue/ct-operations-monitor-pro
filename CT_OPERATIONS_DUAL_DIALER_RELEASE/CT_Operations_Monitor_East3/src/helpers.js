@@ -490,8 +490,8 @@ CT.computeWilsonLowerBound = function (humanConnects, dials, zValue) {
 };
 
 /**
- * Format per-row Live Filter Inventory clipboard payload cleanly and honestly.
- * Unavailable Available Leads or Runs Today strictly yield "NOT AVAILABLE" (never "0").
+ * Format per-row Live Filter Inventory 9-line clipboard payload cleanly and honestly.
+ * Unavailable or unverified fields strictly yield "NOT AVAILABLE" (never fabricated values).
  */
 CT.formatInventoryRowCopy = function (row) {
     const data = row && typeof row === "object" ? row : {};
@@ -503,6 +503,11 @@ CT.formatInventoryRowCopy = function (row) {
             errorReason: nameCheck.reason || "UNAVAILABLE_FILTER_NAME"
         };
     }
+
+    const rawFid = data.filterId !== undefined ? data.filterId : data.rawId;
+    const cleanedFid = rawFid !== null && rawFid !== undefined ? String(rawFid).trim() : "";
+    const fidValid = Boolean(cleanedFid && !/^filter-[0-9]+$/i.test(cleanedFid) && cleanedFid.toUpperCase() !== "NOT AVAILABLE");
+    const filterIdText = fidValid ? cleanedFid : "NOT AVAILABLE";
 
     const rawAvail = data.availableLeads !== undefined ? data.availableLeads : data.count;
     const availValid = (
@@ -527,19 +532,204 @@ CT.formatInventoryRowCopy = function (row) {
     );
     const runsText = runsValid ? Number(rawRuns).toLocaleString("en-US") : "NOT AVAILABLE";
 
+    const rawDials = data.dialsToday;
+    const dialsValid = (
+        data.dialsAvailable !== false &&
+        rawDials !== null &&
+        rawDials !== undefined &&
+        String(rawDials).trim() !== "" &&
+        Number.isFinite(Number(rawDials)) &&
+        Number(rawDials) >= 0
+    );
+    const dialsText = dialsValid ? Number(rawDials).toLocaleString("en-US") : "NOT AVAILABLE";
+
+    const rawHuman = data.humanToday;
+    const humanValid = (
+        data.humanAvailable !== false &&
+        rawHuman !== null &&
+        rawHuman !== undefined &&
+        String(rawHuman).trim() !== "" &&
+        Number.isFinite(Number(rawHuman)) &&
+        Number(rawHuman) >= 0
+    );
+    const humanText = humanValid ? Number(rawHuman).toLocaleString("en-US") : "NOT AVAILABLE";
+
+    let connectRateValid = false;
+    let connectRateText = "NOT AVAILABLE";
+    if (dialsValid && humanValid) {
+        if (Number(rawDials) > 0) {
+            const pct = (data.connectRatePct !== null && data.connectRatePct !== undefined && Number.isFinite(Number(data.connectRatePct)))
+                ? Number(data.connectRatePct)
+                : (Number(rawHuman) / Number(rawDials)) * 100;
+            connectRateText = pct.toFixed(1) + "%";
+            connectRateValid = true;
+        } else if (data.connectRatePct !== null && data.connectRatePct !== undefined && Number.isFinite(Number(data.connectRatePct))) {
+            connectRateText = Number(data.connectRatePct).toFixed(1) + "%";
+            connectRateValid = true;
+        } else {
+            connectRateText = "0.0%";
+            connectRateValid = true;
+        }
+    }
+
+    let lastRunText = "NOT AVAILABLE";
+    if (data.lastRunAt !== null && data.lastRunAt !== undefined && Number.isFinite(Number(data.lastRunAt)) && Number(data.lastRunAt) > 0) {
+        lastRunText = CT.formatOperationalTime(Number(data.lastRunAt), data.timezone || CT.EAST3_TIMEZONE);
+    } else if (typeof data.lastRunText === "string" && data.lastRunText.trim() && !/^(—|-|not observed today|n\/a|unavailable|not available)$/i.test(data.lastRunText.trim())) {
+        lastRunText = data.lastRunText.trim();
+    }
+    const lastRunValid = lastRunText !== "NOT AVAILABLE";
+
+    const rawPerf = data.classification !== undefined ? data.classification : (data.performanceClassification !== undefined ? data.performanceClassification : data.performance);
+    const perfClean = rawPerf !== null && rawPerf !== undefined ? String(rawPerf).trim() : "";
+    const perfValid = Boolean(perfClean && !/^(—|-|n\/a|unavailable|not available)$/i.test(perfClean));
+    const perfText = perfValid ? perfClean : "NOT AVAILABLE";
+
     const text = [
-        "Live Filter: " + nameCheck.cleanName,
-        "Available Leads: " + availText,
-        "Runs Today: " + runsText
+        "LIVE FILTER: " + nameCheck.cleanName,
+        "FILTER ID: " + filterIdText,
+        "AVAILABLE LEADS: " + availText,
+        "RUNS TODAY: " + runsText,
+        "DIALS TODAY: " + dialsText,
+        "HUMAN CONNECTS: " + humanText,
+        "CONNECT RATE: " + connectRateText,
+        "LAST RUN: " + lastRunText,
+        "PERFORMANCE: " + perfText
     ].join("\n");
 
     return {
         ok: true,
         filterName: nameCheck.cleanName,
+        filterIdText: filterIdText,
         availableLeadsText: availText,
         runsTodayText: runsText,
-        hasUnavailableFields: !availValid || !runsValid,
+        dialsTodayText: dialsText,
+        humanTodayText: humanText,
+        connectRateText: connectRateText,
+        lastRunText: lastRunText,
+        performanceText: perfText,
+        hasUnavailableFields: !fidValid || !availValid || !runsValid || !dialsValid || !humanValid || !connectRateValid || !lastRunValid || !perfValid,
         text: text
+    };
+};
+
+/**
+ * Normalize Inventory search filter string safely.
+ */
+CT.normalizeLfiInventorySearch = function (raw) {
+    return String(raw || "").trim().slice(0, 120);
+};
+
+/**
+ * Format a single verified Sales / Goal record for clipboard copy.
+ * Strictly preserves NOT AVAILABLE for any unverified or unexposed field.
+ */
+CT.formatSaleEventCopy = function (sale) {
+    const s = sale && typeof sale === "object" ? sale : {};
+    const valOrNA = function (v) {
+        const str = v !== null && v !== undefined ? String(v).trim() : "";
+        if (!str || /^(—|-|unknown|unavailable|n\/a)$/i.test(str)) return "NOT AVAILABLE";
+        return str;
+    };
+    const recordedText = s.eventCreatedOnText
+        ? valOrNA(s.eventCreatedOnText)
+        : (s.detectedAt && Number.isFinite(Number(s.detectedAt)) ? CT.formatOperationalTime(Number(s.detectedAt), CT.EAST3_TIMEZONE) : "NOT AVAILABLE");
+    return [
+        "TS DIALER \u2013 VERIFIED SALE RECORD",
+        "Campaign: " + valOrNA(s.campaignName),
+        "Agent: " + valOrNA(s.agentName),
+        "Room: " + valOrNA(s.room),
+        "Contact ID: " + valOrNA(s.contactId),
+        "Status / Type: " + valOrNA(s.statusLabel || s.saleType || "SALE"),
+        "Tag: " + valOrNA(s.tag),
+        "List / Lead File: " + valOrNA(s.listName || s.listId),
+        "Live Filter: " + valOrNA(s.liveFilter),
+        "Start Time: " + valOrNA(s.startTimeText),
+        "End Time: " + valOrNA(s.endTimeText),
+        "Duration: " + valOrNA(s.durationText),
+        "Recorded / Detected: " + recordedText,
+        "Source: " + valOrNA(s.source || s.verificationCoverage || "NOT AVAILABLE")
+    ].join("\n");
+};
+
+/**
+ * Format full WhatsApp Sales / Goal Update payload from verified sales & aggregate disclosures.
+ */
+CT.formatSalesReportCopy = function (opts) {
+    const cfg = opts && typeof opts === "object" ? opts : {};
+    const tz = cfg.timezone || CT.EAST3_TIMEZONE;
+    const now = Number(cfg.now) || Date.now();
+    let dateLabel = cfg.dateLabel ? String(cfg.dateLabel).trim() : "";
+    if (!dateLabel) {
+        try {
+            dateLabel = new Intl.DateTimeFormat("en-US", {
+                timeZone: tz,
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+                year: "numeric"
+            }).format(new Date(now));
+        } catch (e) {
+            dateLabel = CT.getOperationalDateKey(now, tz);
+        }
+    }
+    const valOrNA = function (v) {
+        const str = v !== null && v !== undefined ? String(v).trim() : "";
+        if (!str || /^(—|-|unknown|unavailable|n\/a)$/i.test(str)) return "NOT AVAILABLE";
+        return str;
+    };
+    const sales = Array.isArray(cfg.sales) ? cfg.sales : [];
+    const aggChanges = Array.isArray(cfg.aggregateGoalChanges) ? cfg.aggregateGoalChanges : [];
+    const lines = [
+        "TS DIALER \u2013 SALES UPDATE",
+        "\ud83d\udcc5 " + dateLabel,
+        "Verified Sales Today: " + sales.length
+    ];
+    if (cfg.trackingStartedAt && Number.isFinite(Number(cfg.trackingStartedAt))) {
+        lines.push("Tracking Active Since: " + CT.formatOperationalTime(Number(cfg.trackingStartedAt), tz));
+    }
+    if (cfg.verificationCoverage) {
+        lines.push("Verification Coverage: " + String(cfg.verificationCoverage));
+    }
+
+    if (sales.length === 0) {
+        if (aggChanges.length > 0) {
+            const totalAggDelta = aggChanges.reduce(function (acc, item) { return acc + (Number(item && item.increase) || 0); }, 0);
+            lines.push("");
+            lines.push("Aggregate goal counter increased (+" + totalAggDelta + ") \u2014 individual event details unavailable");
+        } else {
+            lines.push("");
+            lines.push("No verified individual sales detected yet today.");
+        }
+    } else {
+        sales.forEach(function (s, idx) {
+            const recordedText = s.eventCreatedOnText
+                ? valOrNA(s.eventCreatedOnText)
+                : (s.detectedAt && Number.isFinite(Number(s.detectedAt)) ? CT.formatOperationalTime(Number(s.detectedAt), tz) : "NOT AVAILABLE");
+            lines.push("");
+            lines.push("#" + (idx + 1) + " | " + valOrNA(s.campaignName) + " | Agent: " + valOrNA(s.agentName));
+            lines.push("Status: " + valOrNA(s.statusLabel || s.saleType || "SALE") + " | Contact ID: " + valOrNA(s.contactId));
+            lines.push("Room: " + valOrNA(s.room) + " | Tag: " + valOrNA(s.tag));
+            lines.push("Call Window: " + valOrNA(s.startTimeText) + " \u2013 " + valOrNA(s.endTimeText) + " (" + valOrNA(s.durationText) + ")");
+            lines.push("List / Lead File: " + valOrNA(s.listName || s.listId) + " | Live Filter: " + valOrNA(s.liveFilter));
+            lines.push("Recorded / Detected: " + recordedText + " [" + valOrNA(s.source) + "]");
+        });
+        if (aggChanges.length > 0) {
+            const unattributed = aggChanges.filter(function (g) { return !g.matchedToVerifiedEvent; });
+            if (unattributed.length > 0) {
+                const deltaSum = unattributed.reduce(function (acc, item) { return acc + (Number(item && item.increase) || 0); }, 0);
+                lines.push("");
+                lines.push("Aggregate goal counter increased (+" + deltaSum + ") \u2014 individual event details unavailable");
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        dateLabel: dateLabel,
+        salesCount: sales.length,
+        aggregateCount: aggChanges.length,
+        text: lines.join("\n")
     };
 };
 

@@ -14,7 +14,11 @@
       "matches": [
         "https://east-3.calltools.io/manager/campaigns*",
         "https://east-3.calltools.io/manager/queues*",
-        "https://east-3.calltools.io/manager/live-filters*"
+        "https://east-3.calltools.io/manager/live-filters*",
+        "https://east-3.calltools.io/manager/live-agent-report*",
+        "https://east-3.calltools.io/manager/recent-calls*",
+        "https://east-3.calltools.io/manager/goals*",
+        "https://east-3.calltools.io/manager/opportunities*"
       ],
       "js": [
         "src/helpers.js",

@@ -588,7 +588,13 @@ window.CTParser = {
         if (!this.isAllowedHost()) return null;
         if (typeof window !== "undefined" && window.location && window.location.pathname) {
             const p = String(window.location.pathname).toLowerCase();
-            if (p.includes("/manager/live-filters") || p.includes("/manager/queues") || p.includes("/manager/campaigns/edit/")) {
+            if (p.includes("/manager/live-filters") ||
+                p.includes("/manager/queues") ||
+                p.includes("/manager/campaigns/edit/") ||
+                p.includes("/manager/live-agent-report") ||
+                p.includes("/manager/recent-calls") ||
+                p.includes("/manager/goals") ||
+                p.includes("/manager/opportunities")) {
                 return null;
             }
         }
@@ -1438,6 +1444,218 @@ window.CTParser = {
                 source: "LIVE_FILTERS_PAGE"
             };
         });
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/live-agent-report.
+     * Extracts agent counters (Goals, Opportunities, Calendar Events), selected Campaign,
+     * active Contact ID, Last Call Disposition, and active List Id when visibly populated.
+     */
+    readLiveAgentReport(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const cleanCell = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) {
+                    const sel = cell.querySelector && cell.querySelector("select");
+                    if (sel) {
+                        const opts = sel.options ? Array.from(sel.options) : [];
+                        const opt = (sel.selectedIndex >= 0 && opts[sel.selectedIndex]) ? opts[sel.selectedIndex] : null;
+                        const rawVal = String(sel.value || "").trim();
+                        if (!rawVal || /^(?:[0-9]+:\s*)?null$/i.test(rawVal)) return "";
+                        const txt = opt ? String(opt.text || opt.innerText || "").trim() : "";
+                        return txt || "";
+                    }
+                    return String(cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim();
+                }
+            }
+            if (this.getByHeader && headerLabels && headerLabels.length) {
+                return this.getByHeader(row, headerLabels, []);
+            }
+            return "";
+        };
+        const toInt = (raw) => {
+            const s = String(raw == null ? "" : raw).replace(/[^0-9-]/g, "");
+            if (!s) return 0;
+            const n = parseInt(s, 10);
+            return Number.isFinite(n) ? n : 0;
+        };
+
+        return rows.filter(notDash).map(row => {
+            const agentName = cleanCell(row, ["mat-column-full_name", "cdk-column-full_name"], ["full name"]);
+            if (!agentName) return null;
+            const campaignName = cleanCell(row, ["mat-column-campaign_name", "cdk-column-campaign_name"], ["campaign name"]);
+            const currentContact = cleanCell(row, ["mat-column-current_contact", "cdk-column-current_contact"], ["current contact"]);
+            const agentStatus = cleanCell(row, ["mat-column-agent_status", "cdk-column-agent_status"], ["agent status"]);
+            const statusModifiedOn = cleanCell(row, ["mat-column-agent_status_modified_on", "cdk-column-agent_status_modified_on"], ["agent status modified on"]);
+            const lastCallDisposition = cleanCell(row, ["mat-column-last_call_disposition_id", "cdk-column-last_call_disposition_id"], ["last call disposition"]);
+            const goalsCount = toInt(cleanCell(row, ["mat-column-goals", "cdk-column-goals"], ["goals"]));
+            const opportunitiesCount = toInt(cleanCell(row, ["mat-column-opportunities", "cdk-column-opportunities"], ["opportunities"]));
+            const calendarEventsCount = toInt(cleanCell(row, ["mat-column-calendar_events", "cdk-column-calendar_events"], ["calendar events"]));
+            const connectorClicksCount = toInt(cleanCell(row, ["mat-column-connector_button_clicks", "cdk-column-connector_button_clicks"], ["connector button clicks"]));
+            const listId = cleanCell(row, ["mat-column-list-id", "cdk-column-list-id"], ["list id"]);
+            const campaignModifiedOn = cleanCell(row, ["mat-column-campaign_modified_on", "cdk-column-campaign_modified_on"], ["campaign modified on"]);
+
+            return {
+                agentName,
+                campaignName: campaignName || null,
+                currentContact: currentContact || null,
+                agentStatus: agentStatus || null,
+                statusModifiedOn: statusModifiedOn || null,
+                lastCallDisposition: lastCallDisposition || null,
+                goalsCount,
+                opportunitiesCount,
+                calendarEventsCount,
+                connectorClicksCount,
+                listId: listId || null,
+                campaignModifiedOn: campaignModifiedOn || null,
+                observedAt: now,
+                source: "LIVE_AGENT_REPORT_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/recent-calls.
+     * Captures exact Start, End, Duration, Campaign, Contact ID, User, Call Disposition, and Live Filter.
+     */
+    readRecentCalls(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const campaignName = readCol(row, ["cdk-column-campaign", "mat-column-campaign"], ["campaign"]);
+            const agentName = readCol(row, ["cdk-column-app_user", "mat-column-app_user", "cdk-column-user"], ["user"]);
+            const callDisposition = readCol(row, ["cdk-column-call_disposition", "mat-column-call_disposition"], ["call disposition"]);
+            const systemDisposition = readCol(row, ["cdk-column-system_disposition", "mat-column-system_disposition"], ["system dispo"]);
+            const callType = readCol(row, ["cdk-column-call_type", "mat-column-call_type"], ["call type"]);
+            const startTimeText = readCol(row, ["cdk-column-start", "mat-column-start"], ["start"]);
+            const endTimeText = readCol(row, ["cdk-column-end", "mat-column-end"], ["end"]);
+            const durationText = readCol(row, ["cdk-column-duration", "mat-column-duration"], ["duration"]);
+            const callLengthText = readCol(row, ["cdk-column-billsec", "mat-column-billsec"], ["call length"]);
+            const liveFilter = readCol(row, ["cdk-column-live_filter", "mat-column-live_filter"], ["live filter"]);
+            const transferredTo = readCol(row, ["cdk-column-transferred_to", "mat-column-transferred_to"], ["transferred to"]);
+            const queueName = readCol(row, ["cdk-column-queue", "mat-column-queue"], ["queue"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !startTimeText && !createdOnText) return null;
+
+            const isSaleDisposition = Boolean(callDisposition && /\b(sale|sold)\b/i.test(callDisposition));
+            return {
+                contactId: contactId || null,
+                campaignName: campaignName || null,
+                agentName: agentName || null,
+                callDisposition: callDisposition || null,
+                systemDisposition: systemDisposition || null,
+                callType: callType || null,
+                startTimeText: startTimeText || null,
+                endTimeText: endTimeText || null,
+                durationText: durationText || callLengthText || null,
+                callLengthText: callLengthText || null,
+                liveFilter: liveFilter || null,
+                transferredTo: transferredTo || null,
+                queueName: queueName || null,
+                createdOnText: createdOnText || null,
+                isSaleDisposition,
+                observedAt: now,
+                source: "RECENT_CALLS_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/goals (Goal Achievements).
+     */
+    readGoalAchievements(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const goalName = readCol(row, ["cdk-column-name", "mat-column-name"], ["name"]);
+            const description = readCol(row, ["cdk-column-description", "mat-column-description"], ["description"]);
+            const goalType = readCol(row, ["cdk-column-type", "mat-column-type"], ["type"]);
+            const amount = readCol(row, ["cdk-column-amount", "mat-column-amount"], ["amount"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !createdOnText) return null;
+            return {
+                contactId: contactId || null,
+                goalName: goalName || "Goal",
+                description: description || null,
+                saleType: goalType || goalName || "Goal",
+                amount: amount || null,
+                createdOnText: createdOnText || null,
+                observedAt: now,
+                source: "GOAL_ACHIEVEMENTS_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/opportunities.
+     */
+    readOpportunities(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const name = readCol(row, ["cdk-column-name", "mat-column-name"], ["name"]);
+            const disposition = readCol(row, ["cdk-column-disposition", "mat-column-disposition"], ["disposition"]);
+            const type = readCol(row, ["cdk-column-type", "mat-column-type"], ["type"]);
+            const amount = readCol(row, ["cdk-column-amount", "mat-column-amount"], ["amount"]);
+            const closeDate = readCol(row, ["cdk-column-close_date", "mat-column-close_date"], ["close date"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !createdOnText && !name) return null;
+            return {
+                contactId: contactId || null,
+                name: name || "Opportunity",
+                disposition: disposition || null,
+                saleType: type || disposition || "Opportunity",
+                amount: amount || null,
+                closeDate: closeDate || null,
+                createdOnText: createdOnText || null,
+                observedAt: now,
+                source: "OPPORTUNITIES_DOM"
+            };
+        }).filter(Boolean);
     }
 };
 
