@@ -418,7 +418,134 @@ CT.resolveAuthoritativeTransitionCopy = function (options = {}) {
 };
 
 /**
- * Write text cleanly to clipboard, surfacing genuine rejection states rather than faking success.
+ * Authoritative EAST-3 CallTools operational timezone (verified on east-3.calltools.io).
+ */
+CT.EAST3_TIMEZONE = "America/New_York";
+
+/**
+ * Derive YYYY-MM-DD operational date key in the EAST-3 timezone without letting
+ * workstation timezone differences misclassify midnight boundaries.
+ */
+CT.getOperationalDateKey = function (timestampMs, timeZone) {
+    const ts = Number(timestampMs);
+    const d = new Date(Number.isFinite(ts) && ts > 0 ? ts : Date.now());
+    const tz = timeZone || CT.EAST3_TIMEZONE;
+    try {
+        const parts = new Intl.DateTimeFormat("en-US", {
+            timeZone: tz,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+        }).formatToParts(d);
+        const y = parts.find(p => p.type === "year")?.value;
+        const m = parts.find(p => p.type === "month")?.value;
+        const day = parts.find(p => p.type === "day")?.value;
+        if (y && m && day) return y + "-" + m + "-" + day;
+    } catch (e) {}
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + day;
+};
+
+/**
+ * Format timestamp consistently in EAST-3 operational time.
+ */
+CT.formatOperationalTime = function (timestampMs, timeZone) {
+    const ts = Number(timestampMs);
+    if (!Number.isFinite(ts) || ts <= 0) return "—";
+    const d = new Date(ts);
+    const tz = timeZone || CT.EAST3_TIMEZONE;
+    try {
+        return d.toLocaleTimeString("en-US", {
+            timeZone: tz,
+            hour: "numeric",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: true
+        });
+    } catch (e) {
+        return d.toLocaleTimeString();
+    }
+};
+
+/**
+ * Compute conservative Wilson score interval lower bound (percentage 0..100).
+ * Returns null for zero/invalid dials or contradictory connects > dials.
+ */
+CT.computeWilsonLowerBound = function (humanConnects, dials, zValue) {
+    const n = Number(dials);
+    const k = Number(humanConnects);
+    const z = Number.isFinite(Number(zValue)) && Number(zValue) > 0 ? Number(zValue) : 1.96;
+    if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(k) || k < 0 || k > n) {
+        return null;
+    }
+    const p = k / n;
+    const z2 = z * z;
+    const denom = 1 + (z2 / n);
+    const center = p + (z2 / (2 * n));
+    const spread = z * Math.sqrt(((p * (1 - p)) + (z2 / (4 * n))) / n);
+    const lower = Math.max(0, (center - spread) / denom);
+    return Math.min(100, lower * 100);
+};
+
+/**
+ * Format per-row Live Filter Inventory clipboard payload cleanly and honestly.
+ * Unavailable Available Leads or Runs Today strictly yield "NOT AVAILABLE" (never "0").
+ */
+CT.formatInventoryRowCopy = function (row) {
+    const data = row && typeof row === "object" ? row : {};
+    const nameCheck = CT.isCanonicalFilterNameValid(data.filterName !== undefined ? data.filterName : data.name);
+    if (!nameCheck.valid) {
+        return {
+            ok: false,
+            unavailableFields: ["Full Live Filter Name"],
+            errorReason: nameCheck.reason || "UNAVAILABLE_FILTER_NAME"
+        };
+    }
+
+    const rawAvail = data.availableLeads !== undefined ? data.availableLeads : data.count;
+    const availValid = (
+        data.availableLeadsState !== "NOT AVAILABLE" &&
+        rawAvail !== null &&
+        rawAvail !== undefined &&
+        String(rawAvail).trim() !== "" &&
+        Number.isFinite(Number(rawAvail)) &&
+        Number(rawAvail) >= 0
+    );
+    const availText = availValid ? Number(rawAvail).toLocaleString("en-US") : "NOT AVAILABLE";
+
+    const rawRuns = data.runsToday;
+    const runsValid = (
+        data.runsState !== "NOT AVAILABLE" &&
+        data.runsAvailable !== false &&
+        rawRuns !== null &&
+        rawRuns !== undefined &&
+        String(rawRuns).trim() !== "" &&
+        Number.isFinite(Number(rawRuns)) &&
+        Number(rawRuns) >= 0
+    );
+    const runsText = runsValid ? Number(rawRuns).toLocaleString("en-US") : "NOT AVAILABLE";
+
+    const text = [
+        "Live Filter: " + nameCheck.cleanName,
+        "Available Leads: " + availText,
+        "Runs Today: " + runsText
+    ].join("\n");
+
+    return {
+        ok: true,
+        filterName: nameCheck.cleanName,
+        availableLeadsText: availText,
+        runsTodayText: runsText,
+        hasUnavailableFields: !availValid || !runsValid,
+        text: text
+    };
+};
+
+/**
+ * Write text cleanly to clipboard, focusing an unfocused document when allowed
+ * and surfacing genuine rejection states rather than faking success.
  */
 CT.writeTextToClipboard = async function (text, clipboardOverride) {
     if (typeof text !== "string" || !text.trim()) {
@@ -427,6 +554,13 @@ CT.writeTextToClipboard = async function (text, clipboardOverride) {
     const clipboard = clipboardOverride || (typeof navigator !== "undefined" ? navigator.clipboard : null);
     if (!clipboard || typeof clipboard.writeText !== "function") {
         return { ok: false, error: "Browser clipboard API unavailable" };
+    }
+    if (!clipboardOverride && typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) {
+        try {
+            if (typeof window !== "undefined" && typeof window.focus === "function") {
+                window.focus();
+            }
+        } catch (e) {}
     }
     try {
         await clipboard.writeText(text);
@@ -441,6 +575,15 @@ CT.writeTextToClipboard = async function (text, clipboardOverride) {
  * Defaults strictly to "active" when missing, empty, or invalid/corrupted.
  */
 CT.normalizeLfiInventoryFilter = function (raw) {
+    const val = String(raw || "").trim().toLowerCase();
+    return (val === "active" || val === "all" || val === "inactive") ? val : "active";
+};
+
+/**
+ * Normalize persisted Campaign Assignment Matrix view preference ("active" | "all" | "inactive").
+ * Completely independent from LFI inventory preference; invalid values safely default to "active".
+ */
+CT.normalizeLfiMatrixFilter = function (raw) {
     const val = String(raw || "").trim().toLowerCase();
     return (val === "active" || val === "all" || val === "inactive") ? val : "active";
 };

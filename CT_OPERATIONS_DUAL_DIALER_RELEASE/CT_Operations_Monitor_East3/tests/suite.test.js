@@ -7803,3 +7803,540 @@ test("EAST-3 UPGRADE 344: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1
         global.window = origWin;
     }
 });
+
+test("EAST-3 UPGRADE 345: Global Dashboard Collapse hides entire shell leaving compact Expand control and preserves section collapses & persistence", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
+
+    assert.ok(dashSrc.includes('data-ref="collapsedExpandBar"') && dashSrc.includes('data-ref="globalExpandBtn"'), "Global Expand bar and button must exist");
+    assert.ok(dashSrc.includes('data-ref="dashboardShell"') && dashSrc.includes("refs.dashboardShell.hidden = collapsed"), "Collapsed mode must explicitly hide entire .ct-shell");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east3.is-panel-collapsed .ct-shell") && cssSrc.includes("display: none !important"), "CSS must hide entire .ct-shell when collapsed");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east3.is-panel-collapsed") && cssSrc.includes("pointer-events: none !important"), "Collapsed wrapper must not intercept underlying CallTools clicks");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east3.is-panel-collapsed .ct-collapsed-bar") && cssSrc.includes("pointer-events: auto !important"), "Only compact Expand pill may intercept clicks when collapsed");
+    assert.ok(dashSrc.includes('const GLOBAL_COLLAPSED_KEY = PREFIX + "global_collapsed_v1"') && dashSrc.includes("readGlobalCollapsed(state.layout)"), "Global collapse preference must persist independently across reload");
+    assert.ok(dashSrc.includes('event.key === GLOBAL_COLLAPSED_KEY') && dashSrc.includes('if (typeof applyGlobalCollapseState === "function") applyGlobalCollapseState(state.allCollapsed, false)'), "Cross-tab & SPA navigation must reapply global collapse");
+    assert.ok(dashSrc.includes('PREFIX + "lfi_collapsed_v1"') && dashSrc.includes('data-ref="lfiToggleBtn"'), "Independent LFI section collapse must remain decoupled from global collapse");
+});
+
+test("EAST-3 UPGRADE 346: Inventory 12-column structure removes DIALER column and enforces independent ACTIVE/ALL/INACTIVE persistence", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+
+    assert.strictEqual(dashSrc.includes("<th>DIALER</th>"), false, "DIALER column must be completely removed from Live Filter Inventory");
+    const expectedHeaders = [
+        "<th>RANK</th>",
+        "<th>LIVE FILTER</th>",
+        "<th>STATUS</th>",
+        '<th class="is-num">AVAILABLE LEADS</th>',
+        '<th class="is-num">TOTAL MATCHING CONTACTS</th>',
+        '<th class="is-num">RUNS TODAY</th>',
+        '<th class="is-num">DIALS TODAY</th>',
+        '<th class="is-num">HUMAN CONNECTS</th>',
+        '<th class="is-num">CONNECT RATE</th>',
+        "<th>LAST RUN</th>",
+        "<th>PERFORMANCE</th>",
+        "<th>COPY</th>"
+    ];
+    expectedHeaders.forEach(hdr => assert.ok(dashSrc.includes(hdr), `Inventory table missing required column header: ${hdr}`));
+
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter(undefined), "active");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("corrupt_xyz"), "active");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("ALL"), "all");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("inactive"), "inactive");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter(undefined), "active");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("garbage"), "active");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("ALL"), "all");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("INACTIVE"), "inactive");
+    assert.ok(dashSrc.includes('LFI_MATRIX_FILTER_KEY = PREFIX + "lfi_matrix_filter_v1"') && dashSrc.includes('event.key === LFI_MATRIX_FILTER_KEY'), "Matrix view preference must be persisted and synced independently");
+});
+
+test("EAST-3 UPGRADE 347: Daily Usage Ledger tracks genuine episodes, deduplicates polling/reloads, handles rollover, restarts & multi-campaign without inventing history", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-3.calltools.io", origin: "https://east-3.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        // 2026-11-11 10:00:00 EST (UTC-5 = 15:00:00Z) -> t0
+        const t0 = Date.UTC(2026, 10, 11, 15, 0, 0);
+        storage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4125": { id: "4125", name: "Filter Alpha", active: true, count: 1500, totalCount: 1600, observedAt: t0 },
+                "4721": { id: "4721", name: "Filter Beta", active: true, count: 2500, totalCount: 2700, observedAt: t0 },
+                "4999": { id: "4999", name: "Never Used Today", active: true, count: 900, totalCount: 1000, observedAt: t0 }
+            },
+            lastObservedAt: t0
+        }));
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 2000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 2000 }
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+
+        // 1. Clean start at 0 outbound calls: 1 genuine run starts for 1716
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, outbound: 0, human: 0 },
+                { id: "1718", name: "TS SECOND", active: false, outbound: 0, human: 0 }
+            ]
+        });
+
+        // 2. Repeated polls / duplicate timestamps / out-of-order older timestamp MUST NOT create new runs
+        engine.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 10, human: 2 }] });
+        engine.processSnapshot({ now: t0 + 5000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 20, human: 5 }] });
+        engine.processSnapshot({ now: t0 + 10000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 20, human: 5 }] });
+
+        // 3. Reload / new engine instance within <= 3m continues SAME open episode (runsToday stays 1)
+        const engineReloaded = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+        engineReloaded.processSnapshot({ now: t0 + 20000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 35, human: 8 }] });
+        let s1 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 20000, campaigns: [{ id: "1716", name: "TS FRESH", active: true }] });
+        let fAlpha = s1.inventory.find(x => x.id === "4125");
+        let fNever = s1.inventory.find(x => x.id === "4999");
+        assert.strictEqual(fAlpha.runsToday, 1, "Polling + reload must consolidate to 1 genuine run");
+        assert.strictEqual(fAlpha.dialsToday, 35);
+        assert.strictEqual(fAlpha.humanConnectsToday, 8);
+        assert.strictEqual(fNever.runsToday, 0, "Full-day clean ledger must record 0 runs for unrun filter");
+
+        // 4. Temporary missing DOM tick must NOT split the running episode
+        engineReloaded.processSnapshot({ now: t0 + 25000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [] });
+        engineReloaded.processSnapshot({ now: t0 + 30000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 45, human: 11 }] });
+        let s2 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 30000, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(s2.inventory.find(x => x.id === "4125").runsToday, 1);
+        assert.strictEqual(s2.inventory.find(x => x.id === "4125").dialsToday, 45);
+
+        // 5. Simultaneous second campaign 1718 starts running SAME Filter Alpha cleanly with independent counters
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 32000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 32000 }
+        }));
+        engineReloaded.processSnapshot({
+            now: t0 + 35000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 50, human: 12 },
+                { id: "1718", active: true, outbound: 0, human: 0 }
+            ]
+        });
+        engineReloaded.processSnapshot({
+            now: t0 + 45000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 55, human: 13 },
+                { id: "1718", active: true, outbound: 10, human: 3 }
+            ]
+        });
+        let s3 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 45000, campaigns: [{ id: "1716", active: true }, { id: "1718", active: true }] });
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").runsToday, 2, "Two distinct campaigns running same filter = 2 runs");
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").dialsToday, 65);
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").humanConnectsToday, 16);
+
+        // 6. Stop + swap 1716 to Filter Beta excludes blind gap dials & opens Beta run
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Beta", filterId: "4721", filterCount: 2500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 50000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 50000 }
+        }));
+        engineReloaded.processSnapshot({
+            now: t0 + 52000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 62, human: 15 }, // +7 ambiguous swap-gap dials MUST NOT pollute Alpha or Beta!
+                { id: "1718", active: false, outbound: 10, human: 3 }
+            ]
+        });
+        engineReloaded.processSnapshot({
+            now: t0 + 60000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 72, human: 19 }, // +10 purely verified Beta dials!
+                { id: "1718", active: false, outbound: 10, human: 3 }
+            ]
+        });
+        let s4 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 60000, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(s4.inventory.find(x => x.id === "4125").dialsToday, 65, "Swap-gap dials must never bleed into prior Filter Alpha");
+        assert.strictEqual(s4.inventory.find(x => x.id === "4721").runsToday, 1);
+        assert.strictEqual(s4.inventory.find(x => x.id === "4721").dialsToday, 10, "Swap-gap dials must never bleed into new Filter Beta");
+
+        // 7. Midnight rollover in America/New_York closes Day 1 and starts Day 2 cleanly with 0 carried runs/dials
+        const tNextDay = Date.UTC(2026, 10, 12, 5, 1, 0); // 00:01:00 EST next day
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Beta", filterId: "4721", filterCount: 2500, source: "CAMPAIGN_EDIT_DOM", timestamp: tNextDay - 1000 }
+        }));
+        storage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: { "4721": { id: "4721", name: "Filter Beta", active: true, count: 2500, totalCount: 2700, observedAt: tNextDay } },
+            lastObservedAt: tNextDay
+        }));
+        engineReloaded.processSnapshot({
+            now: tNextDay,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [{ id: "1716", active: true, outbound: 0, human: 0 }]
+        });
+        const sDay2 = engineReloaded.getLiveFilterIntelligenceSummary({ now: tNextDay, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(sDay2.dailyLedgerMeta.dateKey, "2026-11-12");
+        assert.strictEqual(sDay2.inventory[0].runsToday, 1);
+        assert.strictEqual(sDay2.inventory[0].dialsToday, 0);
+
+        // 8. Cold start mid-day with existing outbound > 0 discloses partial-day coverage & leaves unrecorded filters as NOT AVAILABLE (never 0)
+        const memCold = new Map();
+        const storageCold = { getItem: (k) => memCold.get(k) || null, setItem: (k, v) => memCold.set(k, String(v)), removeItem: (k) => memCold.delete(k) };
+        storageCold.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4125": { id: "4125", name: "Running MidDay", active: true, count: 1000, totalCount: 1100, observedAt: t0 },
+                "4888": { id: "4888", name: "Unobserved Earlier Filter", active: true, count: 500, totalCount: 600, observedAt: t0 }
+            },
+            lastObservedAt: t0
+        }));
+        storageCold.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Running MidDay", filterId: "4125", filterCount: 1000, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 1000 }
+        }));
+        const coldEngine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: storageCold });
+        coldEngine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [{ id: "1716", active: true, outbound: 250, human: 40 }]
+        });
+        const sCold = coldEngine.getLiveFilterIntelligenceSummary({ now: t0, campaigns: [{ id: "1716", active: true }] });
+        const coldRun = sCold.inventory.find(x => x.id === "4125");
+        const coldUnobs = sCold.inventory.find(x => x.id === "4888");
+        assert.strictEqual(sCold.dailyLedgerMeta.partialDayCoverage, true);
+        assert.strictEqual(coldRun.runsToday, 1);
+        assert.strictEqual(coldRun.dialsToday, 0, "Cold start must exclude 250 pre-observation dials from filter attribution");
+        assert.strictEqual(coldUnobs.runsToday, null, "Unobserved filter after mid-day start must expose runsToday = null (NOT AVAILABLE)");
+        assert.strictEqual(coldUnobs.runsState, "NOT AVAILABLE");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-3 UPGRADE 348: Performance calculations enforce 30-dial sample threshold, Wilson LCB, counter resets, conflicts, stale guards & zero inbound bleed", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-3.calltools.io", origin: "https://east-3.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        // Verify Wilson LCB rejects invalid inputs and rewards larger consistent samples conservatively
+        assert.strictEqual(global.CT.computeWilsonLowerBound(0, 0), null);
+        assert.strictEqual(global.CT.computeWilsonLowerBound(15, 10), null, "Contradictory human > dials must return null");
+        const tinyLcb = global.CT.computeWilsonLowerBound(8, 10);
+        const provenLcb = global.CT.computeWilsonLowerBound(30, 100);
+        assert.ok(tinyLcb > 0 && provenLcb > 0);
+
+        const t0 = Date.UTC(2026, 10, 11, 16, 0, 0);
+        storage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "1": { id: "1", name: "Tiny High Sample", active: true, count: 5000, totalCount: 5500, observedAt: t0 + 20000 },
+                "2": { id: "2", name: "Top Performer Filter", active: true, count: 3000, totalCount: 3100, observedAt: t0 + 20000 },
+                "3": { id: "3", name: "Low Perf Filter", active: true, count: 4000, totalCount: 4100, observedAt: t0 + 20000 }
+            },
+            lastObservedAt: t0 + 20000
+        }));
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+
+        // Run inbound calls concurrently — must NEVER contaminate outbound filter dials/human connects
+        const inboundQueues = [{ id: "900", name: "Inbound Main", callsTodayTotal: 999, callsTodayAnswered: 888, waiting: 12, loggedIn: 5 }];
+
+        // Filter 1: 12 dials, 9 human connects (75% rate, < 30 dials -> INSUFFICIENT SAMPLE!)
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "C10", liveFilter: "Tiny High Sample", filterId: "1", filterCount: 5000, timestamp: t0 },
+            "11": { campaignId: "11", campaignName: "C11", liveFilter: "Top Performer Filter", filterId: "2", filterCount: 3000, timestamp: t0 },
+            "12": { campaignId: "12", campaignName: "C12", liveFilter: "Low Perf Filter", filterId: "3", filterCount: 4000, timestamp: t0 }
+        }));
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            queues: inboundQueues,
+            campaigns: [
+                { id: "10", active: true, outbound: 0, human: 0, agentConnect: 0 },
+                { id: "11", active: true, outbound: 0, human: 0, agentConnect: 0 },
+                { id: "12", active: true, outbound: 0, human: 0, agentConnect: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            queues: inboundQueues,
+            campaigns: [
+                { id: "10", active: true, outbound: 12, human: 9, agentConnect: 11 }, // Note agentConnect !== human
+                { id: "11", active: true, outbound: 60, human: 18, agentConnect: 22 }, // 18/60 = 30% -> LCB ~19.9% (TOP PERFORMER)
+                { id: "12", active: true, outbound: 60, human: 1, agentConnect: 5 }    // 1/60 = 1.67% -> LCB ~0.3% (LOW PERFORMANCE)
+            ]
+        });
+
+        // Counter reset / decrease test on C11 (60 -> 0): must NOT subtract or compute negative dials
+        engine.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "10", active: true, outbound: 12, human: 9 },
+                { id: "11", active: true, outbound: 0, human: 0 },
+                { id: "12", active: true, outbound: 60, human: 1 }
+            ]
+        });
+
+        const s = engine.getLiveFilterIntelligenceSummary({ now: t0 + 20000, campaigns: [{ id: "10", active: false }, { id: "11", active: false }, { id: "12", active: false }] });
+        const f1 = s.inventory.find(x => x.id === "1");
+        const f2 = s.inventory.find(x => x.id === "2");
+        const f3 = s.inventory.find(x => x.id === "3");
+
+        assert.strictEqual(f1.performanceClass, "INSUFFICIENT SAMPLE", "12 dials (<30) MUST be INSUFFICIENT SAMPLE despite 75% connect rate");
+        assert.strictEqual(f1.wilsonLcb, null);
+        assert.strictEqual(f2.dialsToday, 60);
+        assert.strictEqual(f2.humanConnectsToday, 18, "Must use strictly human connects (18), NOT agentConnect (22) or inbound (888)");
+        assert.strictEqual(f2.performanceClass, "TOP PERFORMER");
+        assert.strictEqual(f3.performanceClass, "LOW PERFORMANCE");
+
+        // Stale inventory observation (> 180s ago) must show STALE DATA and NEVER claim LIVE
+        const sStale = engine.getLiveFilterIntelligenceSummary({ now: t0 + 250000, campaigns: [] });
+        assert.strictEqual(sStale.inventory[0].performanceClass, "STALE DATA");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-3 UPGRADE 349: 6-tier Ranking Hierarchy prioritizes RUNNING -> Wilson LCB (>=30) -> Available Leads -> Recency -> Insufficient -> Inactive", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-3.calltools.io", origin: "https://east-3.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const t0 = Date.UTC(2026, 10, 11, 14, 0, 0);
+        storage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "10": { id: "10", name: "Running Filter", active: true, count: 200, totalCount: 220, observedAt: t0 + 40000 },
+                "20": { id: "20", name: "Proven Strong Filter", active: true, count: 1000, totalCount: 1100, observedAt: t0 + 40000 },
+                "30": { id: "30", name: "Tiny High Sample Filter", active: true, count: 5000, totalCount: 5500, observedAt: t0 + 40000 },
+                "40": { id: "40", name: "Untested Huge Pool", active: true, count: 90000, totalCount: 95000, observedAt: t0 + 40000 },
+                "50": { id: "50", name: "Zero Leads Exhausted Active", active: true, count: 0, totalCount: 500, observedAt: t0 + 40000 },
+                "60": { id: "60", name: "Inactive High Leads", active: false, count: 80000, totalCount: 80000, observedAt: t0 + 40000 }
+            },
+            lastObservedAt: t0 + 40000
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "101": { campaignId: "101", campaignName: "C101", liveFilter: "Proven Strong Filter", filterId: "20", filterCount: 1000, timestamp: t0 },
+            "102": { campaignId: "102", campaignName: "C102", liveFilter: "Tiny High Sample Filter", filterId: "30", filterCount: 5000, timestamp: t0 }
+        }));
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: true, outbound: 0, human: 0 },
+                { id: "102", active: true, outbound: 0, human: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 20000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: true, outbound: 50, human: 12 }, // 12/50 = 24% proven >=30 dials
+                { id: "102", active: true, outbound: 10, human: 9 }   // 9/10 = 90% <30 dials INSUFFICIENT SAMPLE
+            ]
+        });
+        // Now stop C101 & C102 and start C103 running "Running Filter" (#10)
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "101": { campaignId: "101", campaignName: "C101", liveFilter: "Proven Strong Filter", filterId: "20", filterCount: 1000, timestamp: t0 + 35000 },
+            "102": { campaignId: "102", campaignName: "C102", liveFilter: "Tiny High Sample Filter", filterId: "30", filterCount: 5000, timestamp: t0 + 35000 },
+            "103": { campaignId: "103", campaignName: "C103", liveFilter: "Running Filter", filterId: "10", filterCount: 200, timestamp: t0 + 35000 }
+        }));
+        engine.processSnapshot({
+            now: t0 + 40000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: false, outbound: 50, human: 12 },
+                { id: "102", active: false, outbound: 10, human: 9 },
+                { id: "103", active: true, outbound: 0, human: 0 }
+            ]
+        });
+
+        const summary = engine.getLiveFilterIntelligenceSummary({
+            now: t0 + 40000,
+            campaigns: [
+                { id: "101", name: "C101", active: false },
+                { id: "102", name: "C102", active: false },
+                { id: "103", name: "C103", active: true }
+            ]
+        });
+        const rankedIds = summary.inventory.map(f => f.id);
+        assert.deepStrictEqual(rankedIds, ["10", "20", "40", "30", "50", "60"],
+            "Hierarchy must strictly rank Running (10) -> Proven >=30 dials (20) -> Active usable leads (40 > 30) -> Exhausted Active (50) -> Inactive (60)");
+        assert.deepStrictEqual(summary.inventory.map(f => f.rank), [1, 2, 3, 4, 5, 6]);
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-3 UPGRADE 350: Per-row Inventory WhatsApp Copy formats exact 3 lines, handles 0 vs NOT AVAILABLE, long names & clipboard readback/failures", async () => {
+    // Case A: Running filter
+    const rRunning = global.CT.formatInventoryRowCopy({ filterName: "TS FRESH DATA - 4 ATT", availableLeads: 37246, runsToday: 2 });
+    assert.strictEqual(rRunning.ok, true);
+    assert.strictEqual(rRunning.text, "Live Filter: TS FRESH DATA - 4 ATT\nAvailable Leads: 37,246\nRuns Today: 2");
+
+    // Case B: Normal active filter with 0 runs
+    const rActive = global.CT.formatInventoryRowCopy({ filterName: "Active Standby", availableLeads: 5120, runsToday: 0 });
+    assert.strictEqual(rActive.text, "Live Filter: Active Standby\nAvailable Leads: 5,120\nRuns Today: 0");
+
+    // Case C: Verified 0 available leads MUST stay 0 (not NOT AVAILABLE)
+    const rZeroLeads = global.CT.formatInventoryRowCopy({ filterName: "Exhausted Active Filter", availableLeads: 0, runsToday: 3 });
+    assert.strictEqual(rZeroLeads.text, "Live Filter: Exhausted Active Filter\nAvailable Leads: 0\nRuns Today: 3");
+
+    // Case D: Unavailable runs / unavailable leads MUST strictly output NOT AVAILABLE (never 0)
+    const rUnavail = global.CT.formatInventoryRowCopy({ filterName: "MidDay Unobserved Filter", availableLeads: null, runsToday: null, runsState: "NOT AVAILABLE", availableLeadsState: "NOT AVAILABLE" });
+    assert.strictEqual(rUnavail.text, "Live Filter: MidDay Unobserved Filter\nAvailable Leads: NOT AVAILABLE\nRuns Today: NOT AVAILABLE");
+
+    // Case E: Long filter name + full clipboard write & readback
+    const longName = "TS BLEND Hilton 2nd + 3 small lists + Aged OptIn Multi-State Segment 11/10 Revision B";
+    const rLong = global.CT.formatInventoryRowCopy({ filterName: longName, availableLeads: 12345, runsToday: 1 });
+    let clipboardMem = "";
+    const mockClipboard = {
+        async writeText(val) { clipboardMem = val; },
+        async readText() { return clipboardMem; }
+    };
+    const writeRes = await global.CT.writeTextToClipboard(rLong.text, mockClipboard);
+    assert.strictEqual(writeRes.ok, true);
+    const readback = await mockClipboard.readText();
+    assert.strictEqual(readback, rLong.text);
+
+    // Failure case must report COPY FAILED / ok:false honestly without faking success
+    const failingClipboard = { async writeText() { throw new Error("Permission denied by test policy"); } };
+    const failRes = await global.CT.writeTextToClipboard(rLong.text, failingClipboard);
+    assert.strictEqual(failRes.ok, false);
+    assert.ok(failRes.error.includes("Permission denied"));
+
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(dashSrc.includes('btn.dataset.copyInFlight === "1"') && dashSrc.includes('data-lfi-copy-id'), "Row copy must guard against duplicate clicks via delegation");
+});
+
+test("EAST-3 UPGRADE 351: Campaign Assignment Matrix prioritizes Running Campaigns, recommends best Wilson-LCB alternative, deduplicates IDs & rejects insufficient data", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-3.calltools.io", origin: "https://east-3.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const t0 = Date.UTC(2026, 10, 11, 15, 0, 0);
+        storage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4001": { id: "4001", name: "Current Running Filter", active: true, count: 3000, totalCount: 3200, observedAt: t0 + 15000 },
+                "4002": { id: "4002", name: "Best Verified Alternative", active: true, count: 4000, totalCount: 4500, observedAt: t0 + 15000 },
+                "4003": { id: "4003", name: "Huge Unproven Filter", active: true, count: 95000, totalCount: 99000, observedAt: t0 + 15000 },
+                "4004": { id: "4004", name: "Inactive Strong Filter", active: false, count: 12000, totalCount: 15000, observedAt: t0 + 15000 }
+            },
+            lastObservedAt: t0 + 15000
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Current Running Filter", filterId: "4001", filterCount: 3000, timestamp: t0 },
+            "1717": { campaignId: "1717", campaignName: "TS STANDBY", liveFilter: "Best Verified Alternative", filterId: "4002", filterCount: 4000, timestamp: t0 },
+            "1718": { campaignId: "1718", campaignName: "TS INACTIVE ALT", liveFilter: "Inactive Strong Filter", filterId: "4004", filterCount: 12000, timestamp: t0 }
+        }));
+
+        // Give 4002 verified 50 dials & 15 human connects before stopping 1717; 1718 remains inactive (even with stale cached agents: 4!)
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 0, human: 0, waiting: 1 },
+                { id: "1717", active: true, outbound: 0, human: 0, waiting: 0 },
+                { id: "1718", active: false, agents: 4, outbound: 0, human: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 5, human: 1, waiting: 2, loggedIn: 3 },
+                { id: "1717", active: true, outbound: 50, human: 15, waiting: 0, loggedIn: 0 },
+                { id: "1718", active: false, agents: 4, outbound: 0, human: 0 }
+            ]
+        });
+        storage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Current Running Filter", filterId: "4001", filterCount: 3000, timestamp: t0 + 12000 },
+            "1717": { campaignId: "1717", campaignName: "TS STANDBY", liveFilter: "Best Verified Alternative", filterId: "4002", filterCount: 4000, timestamp: t0 + 12000 },
+            "1718": { campaignId: "1718", campaignName: "TS INACTIVE ALT", liveFilter: "Inactive Strong Filter", filterId: "4004", filterCount: 12000, timestamp: t0 + 12000 }
+        }));
+        engine.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, loggedIn: 3, waiting: 2, outbound: 5, human: 1, contacts: 3000 },
+                { id: "1717", name: "TS STANDBY", active: false, loggedIn: 0, waiting: 0, outbound: 50, human: 15, contacts: 4000 },
+                { id: "1718", name: "TS INACTIVE ALT", active: false, agents: 4, loggedIn: 4, outbound: 0, human: 0, contacts: 12000 }
+            ]
+        });
+
+        const summary = engine.getLiveFilterIntelligenceSummary({
+            now: t0 + 15000,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, loggedIn: 3, waiting: 2, contacts: 3000 },
+                { id: "1717", name: "TS STANDBY", active: false, loggedIn: 0, waiting: 0, contacts: 4000 },
+                { id: "1718", name: "TS INACTIVE ALT", active: false, agents: 4, loggedIn: 4, contacts: 12000 }
+            ]
+        });
+
+        assert.strictEqual(summary.runningCampaigns.length, 1, "Inactive campaign 1718 with stale agents must NEVER be treated as running");
+        assert.strictEqual(summary.runningCampaigns[0].rawId, "1716");
+        assert.strictEqual(summary.runningCampaigns[0].waiting, 2);
+        assert.strictEqual(summary.runningCampaigns[0].filterTotalMatches, 3200);
+        assert.strictEqual(summary.recommendation.eligible, true);
+        assert.strictEqual(summary.recommendation.filterId, "4002", "Must recommend Best Verified Alternative (50 dials), NOT Huge Unproven Filter (95k leads) or Inactive filter");
+        assert.strictEqual(summary.recommendation.eligibleCampaign.campaignId, "1717");
+
+        // Insufficient verified evidence scenario -> must strictly emit NO RELIABLE RECOMMENDATION
+        const memEmpty = new Map();
+        const emptyStorage = { getItem: (k) => memEmpty.get(k) || null, setItem: (k, v) => memEmpty.set(k, String(v)), removeItem: (k) => memEmpty.delete(k) };
+        emptyStorage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({
+            items: { "4003": { id: "4003", name: "Huge Unproven Filter", active: true, count: 95000, totalCount: 99000, observedAt: t0 } },
+            lastObservedAt: t0
+        }));
+        const emptyEngine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: emptyStorage });
+        const noReco = emptyEngine.getLiveFilterIntelligenceSummary({ now: t0, campaigns: [{ id: "1716", name: "TS FRESH", active: true }] });
+        assert.strictEqual(noReco.recommendation.eligible, false);
+        assert.strictEqual(noReco.recommendation.headline, "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-3 UPGRADE 352: Read-only security boundary, manifest permissions, and strict EAST-2 non-modification lock", () => {
+    const e3Dir = path.resolve(__dirname, "..");
+    const manifest = JSON.parse(fs.readFileSync(path.join(e3Dir, "manifest.json"), "utf-8"));
+    assert.deepStrictEqual(manifest.permissions, ["storage"]);
+    assert.deepStrictEqual(manifest.host_permissions, ["https://east-3.calltools.io/*"]);
+
+    const srcFiles = ["helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js", "ng_bridge.js"];
+    srcFiles.forEach(file => {
+        const code = fs.readFileSync(path.join(e3Dir, "src", file), "utf-8");
+        const strippedSelfRefresh = code.replace(/refs\.refreshBtn\.click\(\)/g, "");
+        assert.strictEqual((strippedSelfRefresh.match(/\.click\s*\(/g) || []).length, 0, `${file} must not programmatically click CallTools controls`);
+        assert.strictEqual((code.match(/\.submit\s*\(/g) || []).length, 0, `${file} must not submit forms`);
+        assert.strictEqual((code.match(/\bfetch\s*\(/g) || []).length, 0, `${file} must not call fetch()`);
+        assert.strictEqual((code.match(/new\s+XMLHttpRequest/g) || []).length, 0, `${file} must not use XHR`);
+        assert.strictEqual((code.match(/new\s+WebSocket/g) || []).length, 0, `${file} must not use WebSocket`);
+        assert.strictEqual(/east-2\.calltools\.io|ct_east2_|CT_EAST_2/i.test(code), false, `${file} must have zero EAST-2 references or storage/event keys`);
+    });
+});

@@ -204,6 +204,8 @@
             this.dialer = options.dialer || ("EAST-3");
             this.targetHost = options.targetHost || (String(this.dialer).toLowerCase() + ".calltools.io");
             this.prefix = options.prefix || ("ct_east3_");
+            this.timezone = options.timezone || "America/New_York";
+            this.MIN_ELIGIBLE_DIALS = 30;
             this.storage = options.storage || (typeof localStorage !== "undefined" ? localStorage : null);
 
             // Storage Keys
@@ -215,6 +217,7 @@
             this.LIVE_FILTERS_INVENTORY_KEY = this.prefix + "live_filters_inventory_v1";
             this.VERIFIED_FILTERS_KEY = this.prefix + "verified_campaign_filters_v1";
             this.CHANGE_HISTORY_KEY = this.prefix + "live_filter_change_history_v1";
+            this.DAILY_LEDGER_KEY = this.prefix + "daily_filter_ledger_v1";
 
             // In-Memory State
             this.baselines = {};
@@ -223,8 +226,180 @@
             this.activeAlerts = [];
             this.history = [];
             this.liveFilterChangeHistory = [];
+            this.dailyLedger = this.createEmptyDailyLedger();
+            this._lastSavedLedgerSig = "";
 
             this.loadState();
+        }
+
+        getOperationalDateKey(timestampMs) {
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            if (ctRef && typeof ctRef.getOperationalDateKey === "function") {
+                return ctRef.getOperationalDateKey(timestampMs, this.timezone);
+            }
+            const ts = Number(timestampMs);
+            const d = new Date(Number.isFinite(ts) && ts > 0 ? ts : Date.now());
+            try {
+                const parts = new Intl.DateTimeFormat("en-US", {
+                    timeZone: this.timezone || "America/New_York",
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit"
+                }).formatToParts(d);
+                const y = parts.find(p => p.type === "year")?.value;
+                const m = parts.find(p => p.type === "month")?.value;
+                const day = parts.find(p => p.type === "day")?.value;
+                if (y && m && day) return `${y}-${m}-${day}`;
+            } catch (e) {}
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, "0");
+            const day = String(d.getDate()).padStart(2, "0");
+            return `${y}-${m}-${day}`;
+        }
+
+        computeWilsonLowerBound(humanConnects, dials, zValue = 1.96) {
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            if (ctRef && typeof ctRef.computeWilsonLowerBound === "function") {
+                return ctRef.computeWilsonLowerBound(humanConnects, dials, zValue);
+            }
+            const n = Number(dials);
+            const k = Number(humanConnects);
+            const z = Number.isFinite(Number(zValue)) && Number(zValue) > 0 ? Number(zValue) : 1.96;
+            if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(k) || k < 0 || k > n) return null;
+            const p = k / n;
+            const z2 = z * z;
+            const denom = 1 + (z2 / n);
+            const center = p + (z2 / (2 * n));
+            const spread = z * Math.sqrt(((p * (1 - p)) + (z2 / (4 * n))) / n);
+            return Math.min(100, Math.max(0, (center - spread) / denom) * 100);
+        }
+
+        createEmptyDailyLedger() {
+            return {
+                version: 1,
+                dialer: this.dialer,
+                timezone: this.timezone || "America/New_York",
+                currentDateKey: null,
+                days: {}
+            };
+        }
+
+        normalizeDailyLedger(raw) {
+            const base = this.createEmptyDailyLedger();
+            if (!raw || typeof raw !== "object") return base;
+            if (raw.dialer && raw.dialer !== this.dialer) return base;
+            const days = (raw.days && typeof raw.days === "object") ? raw.days : {};
+            Object.keys(days).forEach(k => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
+                const d = days[k];
+                if (!d || typeof d !== "object") return;
+                const episodes = Array.isArray(d.episodes) ? d.episodes.filter(ep => ep && ep.episodeId && /^\d+$/.test(String(ep.campaignId || ""))) : [];
+                const openByCid = {};
+                const rawOpen = (d.openEpisodesByCampaign && typeof d.openEpisodesByCampaign === "object") ? d.openEpisodesByCampaign : {};
+                Object.keys(rawOpen).forEach(cid => {
+                    if (!/^\d+$/.test(cid)) return;
+                    const ep = rawOpen[cid];
+                    if (ep && ep.episodeId && ep.status === "OPEN") {
+                        const existing = episodes.find(x => x.episodeId === ep.episodeId);
+                        openByCid[cid] = existing || ep;
+                        if (!existing) episodes.push(ep);
+                    }
+                });
+                base.days[k] = {
+                    dateKey: k,
+                    trackingStartedAt: Number(d.trackingStartedAt) || null,
+                    partialDayCoverage: Boolean(d.partialDayCoverage),
+                    lastSnapshotAt: Number(d.lastSnapshotAt) || null,
+                    observedCampaignIds: Array.isArray(d.observedCampaignIds) ? d.observedCampaignIds.filter(id => /^\d+$/.test(String(id))) : [],
+                    openEpisodesByCampaign: openByCid,
+                    episodes,
+                    lastCampaignCounters: (d.lastCampaignCounters && typeof d.lastCampaignCounters === "object") ? d.lastCampaignCounters : {},
+                    ambiguityEvents: Array.isArray(d.ambiguityEvents) ? d.ambiguityEvents.slice(0, 100) : []
+                };
+            });
+            base.currentDateKey = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.currentDateKey || "")) ? raw.currentDateKey : null;
+            return base;
+        }
+
+        mergeDailyLedgers(primary, incoming) {
+            const a = this.normalizeDailyLedger(primary);
+            const b = this.normalizeDailyLedger(incoming);
+            Object.keys(b.days).forEach(dk => {
+                const db = b.days[dk];
+                const da = a.days[dk];
+                if (!da) {
+                    a.days[dk] = db;
+                    return;
+                }
+                const preferB = Number(db.lastSnapshotAt || 0) > Number(da.lastSnapshotAt || 0);
+                const epMap = new Map();
+                const pushEp = (ep) => {
+                    if (!ep || !ep.episodeId) return;
+                    const prev = epMap.get(ep.episodeId);
+                    if (!prev) {
+                        epMap.set(ep.episodeId, Object.assign({}, ep));
+                    } else {
+                        const prevClosed = prev.status === "CLOSED";
+                        const epClosed = ep.status === "CLOSED";
+                        if ((epClosed && !prevClosed) || Number(ep.lastPollAt || 0) > Number(prev.lastPollAt || 0)) {
+                            epMap.set(ep.episodeId, Object.assign({}, ep));
+                        }
+                    }
+                };
+                da.episodes.forEach(pushEp);
+                db.episodes.forEach(pushEp);
+                const mergedEps = Array.from(epMap.values()).sort((x, y) => Number(x.startedAt || 0) - Number(y.startedAt || 0));
+                const nextOpen = {};
+                mergedEps.forEach(ep => {
+                    if (ep.status === "OPEN") {
+                        const cur = nextOpen[ep.campaignId];
+                        if (!cur || Number(ep.startedAt || 0) >= Number(cur.startedAt || 0)) {
+                            nextOpen[ep.campaignId] = ep;
+                        }
+                    }
+                });
+                const cids = new Set([...(da.observedCampaignIds || []), ...(db.observedCampaignIds || [])]);
+                const ambMap = new Map();
+                [...(da.ambiguityEvents || []), ...(db.ambiguityEvents || [])].forEach(ev => {
+                    if (!ev) return;
+                    const key = `${ev.timestamp || 0}|${ev.campaignId || ""}|${ev.reason || ""}`;
+                    ambMap.set(key, ev);
+                });
+                a.days[dk] = {
+                    dateKey: dk,
+                    trackingStartedAt: Math.min(da.trackingStartedAt || Infinity, db.trackingStartedAt || Infinity),
+                    partialDayCoverage: Boolean(da.partialDayCoverage || db.partialDayCoverage),
+                    lastSnapshotAt: Math.max(da.lastSnapshotAt || 0, db.lastSnapshotAt || 0) || null,
+                    observedCampaignIds: Array.from(cids),
+                    openEpisodesByCampaign: nextOpen,
+                    episodes: mergedEps,
+                    lastCampaignCounters: preferB ? Object.assign({}, da.lastCampaignCounters, db.lastCampaignCounters) : Object.assign({}, db.lastCampaignCounters, da.lastCampaignCounters),
+                    ambiguityEvents: Array.from(ambMap.values()).slice(-100)
+                };
+                if (!Number.isFinite(a.days[dk].trackingStartedAt)) a.days[dk].trackingStartedAt = null;
+            });
+            const allDates = Object.keys(a.days).sort();
+            if (allDates.length > 7) {
+                allDates.slice(0, allDates.length - 7).forEach(oldKey => delete a.days[oldKey]);
+            }
+            a.currentDateKey = allDates.length ? allDates[allDates.length - 1] : (a.currentDateKey || b.currentDateKey);
+            return a;
+        }
+
+        reloadDailyLedgerFromStorage(rawOverride) {
+            try {
+                let parsed = null;
+                if (rawOverride) {
+                    parsed = typeof rawOverride === "string" ? JSON.parse(rawOverride) : rawOverride;
+                } else if (this.storage) {
+                    const raw = this.storage.getItem(this.DAILY_LEDGER_KEY);
+                    if (raw) parsed = JSON.parse(raw);
+                }
+                if (parsed) {
+                    this.dailyLedger = this.mergeDailyLedgers(this.dailyLedger, parsed);
+                }
+            } catch (e) {}
+            return this.dailyLedger;
         }
 
         isHostAllowed() {
@@ -292,6 +467,10 @@
                     });
                     this.history = (JSON.parse(this.storage.getItem(this.HISTORY_KEY) || "[]") || []).filter(isValidHistory);
                     this.liveFilterChangeHistory = (JSON.parse(this.storage.getItem(this.CHANGE_HISTORY_KEY) || "[]") || []).filter(h => h && !sameCanonicalFilter(h.previousFilter, h.currentFilter));
+                    const rawLedger = this.storage.getItem(this.DAILY_LEDGER_KEY);
+                    if (rawLedger) {
+                        this.dailyLedger = this.normalizeDailyLedger(JSON.parse(rawLedger));
+                    }
                 } catch (e) {
                     console.error("CTDataIntelligence failed to load state from storage:", e);
                     this.baselines = {};
@@ -300,17 +479,21 @@
                     this.activeAlerts = [];
                     this.history = [];
                     this.liveFilterChangeHistory = [];
+                    this.dailyLedger = this.createEmptyDailyLedger();
                 }
             }
             if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
                 try {
-                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.CHANGE_HISTORY_KEY], (items) => {
+                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.CHANGE_HISTORY_KEY, this.DAILY_LEDGER_KEY], (items) => {
                         if (items) {
                             if (items[this.BASELINES_KEY]) this.baselines = Object.assign(this.baselines, items[this.BASELINES_KEY]);
                             if (items[this.FILTER_BASELINES_KEY]) this.filterBaselines = Object.assign(this.filterBaselines, items[this.FILTER_BASELINES_KEY]);
                             if (items[this.PENDING_KEY]) this.pendingConfirmations = Object.assign(this.pendingConfirmations, items[this.PENDING_KEY]);
                             if (Array.isArray(items[this.CHANGE_HISTORY_KEY])) {
                                 this.liveFilterChangeHistory = items[this.CHANGE_HISTORY_KEY].filter(h => h && !sameCanonicalFilter(h.previousFilter, h.currentFilter));
+                            }
+                            if (items[this.DAILY_LEDGER_KEY]) {
+                                this.dailyLedger = this.mergeDailyLedgers(this.dailyLedger, items[this.DAILY_LEDGER_KEY]);
                             }
                             if (Array.isArray(items[this.ALERTS_KEY]) && items[this.ALERTS_KEY].length) {
                                 const currentIds = new Set(this.activeAlerts.map(a => a.id));
@@ -327,6 +510,13 @@
         }
 
         saveState() {
+            const allDates = Object.keys(this.dailyLedger.days || {}).sort();
+            if (allDates.length > 7) {
+                allDates.slice(0, allDates.length - 7).forEach(k => delete this.dailyLedger.days[k]);
+            }
+            const ledgerJson = JSON.stringify(this.dailyLedger);
+            const ledgerChanged = ledgerJson !== this._lastSavedLedgerSig;
+
             if (this.storage) {
                 try {
                     this.storage.setItem(this.BASELINES_KEY, JSON.stringify(this.baselines));
@@ -335,21 +525,31 @@
                     this.storage.setItem(this.ALERTS_KEY, JSON.stringify(this.activeAlerts));
                     this.storage.setItem(this.HISTORY_KEY, JSON.stringify(this.history.slice(0, 500))); // Keep newest 500 unshifted events
                     this.storage.setItem(this.CHANGE_HISTORY_KEY, JSON.stringify(this.liveFilterChangeHistory.slice(0, 100)));
+                    if (ledgerChanged) {
+                        this.storage.setItem(this.DAILY_LEDGER_KEY, ledgerJson);
+                    }
                 } catch (e) {
                     console.error("CTDataIntelligence failed to persist state:", e);
                 }
             }
             if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
                 try {
-                    chrome.storage.local.set({
+                    const payload = {
                         [this.BASELINES_KEY]: this.baselines,
                         [this.FILTER_BASELINES_KEY]: this.filterBaselines,
                         [this.PENDING_KEY]: this.pendingConfirmations,
                         [this.ALERTS_KEY]: this.activeAlerts,
                         [this.HISTORY_KEY]: this.history.slice(-500),
                         [this.CHANGE_HISTORY_KEY]: this.liveFilterChangeHistory.slice(0, 100)
-                    });
+                    };
+                    if (ledgerChanged) {
+                        payload[this.DAILY_LEDGER_KEY] = this.dailyLedger;
+                    }
+                    chrome.storage.local.set(payload);
                 } catch (e) {}
+            }
+            if (ledgerChanged) {
+                this._lastSavedLedgerSig = ledgerJson;
             }
         }
 
@@ -390,8 +590,21 @@
         /**
          * Checks whether the current time falls within a legitimate daily reset window (23:55 to 00:15)
          */
-        isMidnightResetWindow() {
-            const d = new Date();
+        isMidnightResetWindow(nowMs) {
+            const d = new Date(Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now());
+            try {
+                const parts = new Intl.DateTimeFormat("en-US", {
+                    timeZone: this.timezone || "America/New_York",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false
+                }).formatToParts(d);
+                const h = Number(parts.find(p => p.type === "hour")?.value);
+                const m = Number(parts.find(p => p.type === "minute")?.value);
+                if (Number.isFinite(h) && Number.isFinite(m)) {
+                    return ((h === 23 || h === 24) && m >= 55) || (h === 0 && m <= 15);
+                }
+            } catch (e) {}
             const h = d.getHours();
             const m = d.getMinutes();
             return (h === 23 && m >= 55) || (h === 0 && m <= 15);
@@ -403,7 +616,9 @@
          */
         processSnapshot(snapshot = {}) {
             if (!this.isHostAllowed()) return [];
-            const now = Date.now();
+            const now = (snapshot && Number.isFinite(Number(snapshot.now)) && Number(snapshot.now) > 0)
+                ? Number(snapshot.now)
+                : Date.now();
             const timeStr = new Date(now).toLocaleTimeString();
 
             const isAuthLost = Boolean(snapshot.authLost);
@@ -494,8 +709,618 @@
             // 3. Process Targeting & Filter Health Integrity (Active campaigns on inactive/empty filters)
             this.evaluateTargetingIntegrity(campaigns, now, timeStr);
 
+            // 4. Process Persistent Daily Filter Usage & Performance Ledger (strictly outbound campaign intervals)
+            this.recordDailyUsageAndPerformance(campaigns, now, timeStr, snapshot);
+
             this.saveState();
             return this.activeAlerts;
+        }
+
+        _extractStrictMetric(c, key) {
+            if (!c || typeof c !== "object") return null;
+            if (c._metrics && c._metrics[key] && typeof c._metrics[key] === "object") {
+                if (!c._metrics[key].isValid) return null;
+                const val = Number(c._metrics[key].value);
+                return Number.isFinite(val) && val >= 0 ? val : null;
+            }
+            const raw = c[key] !== undefined ? c[key] : c["__" + key];
+            if (raw === null || raw === undefined) return null;
+            const s = String(raw).trim().replace(/,/g, "");
+            if (!s) return null;
+            const n = Number(s);
+            return Number.isFinite(n) && n >= 0 ? n : null;
+        }
+
+        _canonicalFilterName(raw) {
+            if (raw === null || raw === undefined) return "";
+            let s = String(raw)
+                .replace(/\s*[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/gi, "")
+                .replace(/\s*\(\s*Not\s+Active\s*\)\s*$/gi, "")
+                .trim();
+            if (!s) return "";
+            const low = s.toLowerCase();
+            if (
+                low === "none" || low === "none assigned" || low === "unassigned" ||
+                low === "no filter" || low === "loading" || low === "loading..." ||
+                low === "filter unavailable" || low === "filter source unavailable" ||
+                low === "unavailable" || low === "unknown" || low === "—" || low === "-" || low === "n/a" ||
+                low.startsWith("detected:") || low.includes("calltools operations") || low.includes("scheduled tasks")
+            ) {
+                return "";
+            }
+            return s;
+        }
+
+        _resolveFilterIdentity(fidRaw, filterNameRaw, itemsMap) {
+            const cleanName = this._canonicalFilterName(filterNameRaw);
+            const rawId = fidRaw !== null && fidRaw !== undefined ? String(fidRaw).trim() : "";
+            let fid = /^\d+$/.test(rawId) ? rawId : null;
+            if (!fid && cleanName && itemsMap && typeof itemsMap === "object") {
+                const targetLow = cleanName.toLowerCase();
+                const matches = Object.values(itemsMap).filter(it =>
+                    it && it.name && /^\d+$/.test(String(it.id || it.rawId || "").trim()) &&
+                    String(it.name).trim().toLowerCase() === targetLow
+                );
+                if (matches.length === 1) {
+                    fid = String(matches[0].id || matches[0].rawId).trim();
+                }
+            }
+            if (fid) {
+                const invName = (itemsMap && itemsMap[fid] && itemsMap[fid].name) ? this._canonicalFilterName(itemsMap[fid].name) : "";
+                return {
+                    valid: true,
+                    filterId: fid,
+                    filterKey: "id:" + fid,
+                    filterName: cleanName || invName || ("Filter #" + fid)
+                };
+            }
+            if (cleanName) {
+                return {
+                    valid: true,
+                    filterId: null,
+                    filterKey: "name:" + cleanName.toLowerCase(),
+                    filterName: cleanName
+                };
+            }
+            return { valid: false, filterId: null, filterKey: null, filterName: null };
+        }
+
+        _isCampaignOperational(c) {
+            if (!c || typeof c !== "object") return false;
+            if (c.active === false || c.__active === false) return false;
+            const rawState = String(c.state || c.__state || "").trim().toUpperCase();
+            if (rawState === "IDLE" || rawState === "STOPPED" || rawState === "PAUSED" || rawState === "INACTIVE") {
+                return false;
+            }
+            if (c.active === true || c.__active === true || c.__operational === true) return true;
+            if (rawState === "RUNNING" || rawState === "ACTIVE") return true;
+            const agents = Number(c.loggedIn ?? c.__loggedIn ?? c._metrics?.loggedIn?.value ?? c.agents ?? c.__agents ?? 0);
+            return Number.isFinite(agents) && agents > 0;
+        }
+
+        recordDailyUsageAndPerformance(campaigns, now, timeStr, snapshot = {}) {
+            if (!Array.isArray(campaigns)) return;
+            const FRESHNESS_WINDOW_MS = 120 * 1000;
+            const MAX_BLIND_GAP_MS = 3 * 60 * 1000;
+            const dateKey = this.getOperationalDateKey(now);
+
+            // Close any lingering OPEN episodes on previous operational days on day rollover
+            Object.keys(this.dailyLedger.days || {}).forEach(prevKey => {
+                if (prevKey === dateKey) return;
+                const prevDay = this.dailyLedger.days[prevKey];
+                if (!prevDay || !prevDay.openEpisodesByCampaign) return;
+                Object.keys(prevDay.openEpisodesByCampaign).forEach(cid => {
+                    const ep = prevDay.openEpisodesByCampaign[cid];
+                    if (ep && ep.status === "OPEN") {
+                        ep.status = "CLOSED";
+                        ep.closedAt = now;
+                        ep.closeReason = "DAY_ROLLOVER";
+                    }
+                });
+                prevDay.openEpisodesByCampaign = {};
+            });
+
+            if (!this.dailyLedger.days[dateKey]) {
+                // Detect if tracking started mid-day after earlier CallTools calls or transitions today
+                const hasPreObsOutbound = campaigns.some(c => {
+                    const outVal = this._extractStrictMetric(c, "outbound");
+                    return outVal !== null && outVal > 0;
+                });
+                const hasEarlierTodayChange = (this.liveFilterChangeHistory || []).some(h =>
+                    h && h.timestamp && Number(h.timestamp) < now && this.getOperationalDateKey(Number(h.timestamp)) === dateKey
+                );
+                this.dailyLedger.days[dateKey] = {
+                    dateKey,
+                    trackingStartedAt: now,
+                    partialDayCoverage: Boolean((hasPreObsOutbound && !this.isMidnightResetWindow(now)) || hasEarlierTodayChange),
+                    lastSnapshotAt: now,
+                    observedCampaignIds: [],
+                    openEpisodesByCampaign: {},
+                    episodes: [],
+                    lastCampaignCounters: {},
+                    ambiguityEvents: []
+                };
+            }
+
+            const day = this.dailyLedger.days[dateKey];
+            this.dailyLedger.currentDateKey = dateKey;
+
+            let inventory = { items: {} };
+            let verifiedRegistry = {};
+            if (this.storage) {
+                try { inventory = JSON.parse(this.storage.getItem(this.LIVE_FILTERS_INVENTORY_KEY) || '{"items":{}}'); } catch (e) {}
+                try { verifiedRegistry = JSON.parse(this.storage.getItem(this.VERIFIED_FILTERS_KEY) || "{}"); } catch (e) {}
+            }
+            const itemsMap = (inventory && inventory.items) ? inventory.items : {};
+
+            if (!campaigns.length) {
+                // Temporary empty campaign list during Angular re-render: do not close open episodes prematurely
+                Object.values(day.openEpisodesByCampaign || {}).forEach(ep => {
+                    if (ep && ep.status === "OPEN") {
+                        ep.attributionPaused = true;
+                        ep.pausedReason = "TEMPORARY_MISSING_DOM";
+                    }
+                });
+                return;
+            }
+
+            const seenCampaignIds = new Set();
+            let touched = false;
+
+            const pushAmbiguity = (cid, reason, unattributedDials, details) => {
+                day.ambiguityEvents.push({
+                    timestamp: now,
+                    dateKey,
+                    campaignId: cid,
+                    reason,
+                    unattributedDials: Number(unattributedDials) || 0,
+                    details: details || ""
+                });
+                if (day.ambiguityEvents.length > 120) {
+                    day.ambiguityEvents = day.ambiguityEvents.slice(-120);
+                }
+                touched = true;
+            };
+
+            campaigns.forEach(c => {
+                if (!c || typeof c !== "object") return;
+                const rawCid = (c.id && /^\d+$/.test(String(c.id).trim())) ? String(c.id).trim() :
+                               (c.rawId && /^\d+$/.test(String(c.rawId).trim())) ? String(c.rawId).trim() :
+                               (c.__id && /^\d+$/.test(String(c.__id).trim())) ? String(c.__id).trim() : "";
+                if (!rawCid) return; // Strictly require verified numeric campaign ID
+
+                seenCampaignIds.add(rawCid);
+                if (!day.observedCampaignIds.includes(rawCid)) {
+                    day.observedCampaignIds.push(rawCid);
+                    touched = true;
+                }
+
+                const cName = String(c.name || c.__name || `Campaign ${rawCid}`).trim();
+                const isOp = this._isCampaignOperational(c);
+                const outboundVal = this._extractStrictMetric(c, "outbound");
+                const humanVal = this._extractStrictMetric(c, "human");
+
+                const reg = verifiedRegistry[rawCid] || null;
+                const regTs = reg ? Number(reg.timestamp || reg.observedAt || 0) : 0;
+                const regFresh = Boolean(regTs > 0 && (now - regTs) <= FRESHNESS_WINDOW_MS);
+                const regIsNone = Boolean(reg && (reg.status === "NONE" || reg.status === "NO_FILTER"));
+                const regFilter = (!regIsNone && reg && reg.liveFilter)
+                    ? this._resolveFilterIdentity(reg.filterId || reg.liveFilterId, reg.liveFilter, itemsMap)
+                    : { valid: false };
+
+                const domTs = c.liveFilterTimestamp ? Number(c.liveFilterTimestamp) : (c.liveFilter ? now : 0);
+                const domFresh = Boolean(domTs > 0 && (now - domTs) <= FRESHNESS_WINDOW_MS);
+                const domConfidenceOk = !c.liveFilterConfidence || c.liveFilterConfidence === "VERIFIED";
+                const domFilter = (domConfidenceOk && c.liveFilter)
+                    ? this._resolveFilterIdentity(c.liveFilterId, c.liveFilter, itemsMap)
+                    : { valid: false };
+
+                // Conflict detection when registry and direct observation disagree at same freshness tier
+                let assignConflict = false;
+                let activeFilter = { valid: false };
+                let assignTs = 0;
+                let assignFresh = false;
+                let assignIsNone = false;
+                let verifySrc = "UNVERIFIED";
+
+                if (regFilter.valid && domFilter.valid && regFilter.filterKey !== domFilter.filterKey) {
+                    if (Math.abs(regTs - domTs) >= 1000) {
+                        if (regTs > domTs) {
+                            activeFilter = regFilter;
+                            assignTs = regTs;
+                            assignFresh = regFresh;
+                            verifySrc = reg.source || "CAMPAIGN_EDIT_DOM";
+                        } else {
+                            activeFilter = domFilter;
+                            assignTs = domTs;
+                            assignFresh = domFresh;
+                            verifySrc = c.liveFilterSource || "TABLE_COLUMN";
+                        }
+                    } else {
+                        assignConflict = true;
+                        verifySrc = "CONFLICT";
+                    }
+                } else if (reg) {
+                    activeFilter = regFilter;
+                    assignTs = regTs;
+                    assignFresh = regFresh;
+                    assignIsNone = regIsNone;
+                    verifySrc = reg.source || "CAMPAIGN_EDIT_DOM";
+                } else if (domFilter.valid) {
+                    activeFilter = domFilter;
+                    assignTs = domTs;
+                    assignFresh = domFresh;
+                    verifySrc = c.liveFilterSource || "TABLE_COLUMN";
+                }
+
+                // Reconcile if activeFilter gained a numeric ID for a running filter previously keyed only by name:
+                const openEp = day.openEpisodesByCampaign[rawCid] || null;
+                if (openEp && activeFilter.valid && activeFilter.filterId && openEp.filterKey === ("name:" + activeFilter.filterName.toLowerCase())) {
+                    openEp.filterId = activeFilter.filterId;
+                    openEp.filterKey = activeFilter.filterKey;
+                    touched = true;
+                }
+
+                if (!openEp) {
+                    if (isOp && !assignConflict && !assignIsNone && activeFilter.valid && assignFresh && outboundVal !== null) {
+                        const epId = `ep_${rawCid}_${activeFilter.filterKey}_${now}_${day.episodes.length + 1}`;
+                        const ep = {
+                            episodeId: epId,
+                            dateKey,
+                            campaignId: rawCid,
+                            campaignName: cName,
+                            filterKey: activeFilter.filterKey,
+                            filterId: activeFilter.filterId,
+                            filterName: activeFilter.filterName,
+                            status: "OPEN",
+                            startedAt: now,
+                            lastVerifiedAt: now,
+                            lastPollAt: now,
+                            closedAt: null,
+                            closeReason: null,
+                            verificationSource: verifySrc,
+                            assignmentTimestamp: assignTs,
+                            initialOutbound: outboundVal,
+                            initialHuman: humanVal,
+                            lastOutbound: outboundVal,
+                            lastHuman: humanVal,
+                            attributedDials: 0,
+                            attributedHuman: 0,
+                            coldStartPreObsDials: outboundVal > 0 ? outboundVal : 0,
+                            coldStartPreObsHuman: humanVal !== null && humanVal > 0 ? humanVal : 0,
+                            unattributedGapDials: 0,
+                            attributionPaused: humanVal === null,
+                            pausedReason: humanVal === null ? "MISSING_HUMAN_COUNTER" : null,
+                            hasConflict: false,
+                            hasResetOrDecrease: false
+                        };
+                        day.openEpisodesByCampaign[rawCid] = ep;
+                        day.episodes.push(ep);
+                        day.lastSnapshotAt = now;
+                        touched = true;
+                    }
+                    day.lastCampaignCounters[rawCid] = {
+                        outbound: outboundVal,
+                        human: humanVal,
+                        active: isOp,
+                        observedAt: now,
+                        filterKey: activeFilter.valid ? activeFilter.filterKey : null,
+                        assignmentTs: assignTs || null
+                    };
+                    return;
+                }
+
+                // Duplicate or out-of-order timestamp tick: ignore cleanly without inflating counts or reverting state
+                if (now <= Number(openEp.lastPollAt || 0)) {
+                    return;
+                }
+
+                const gapMs = now - Number(openEp.lastPollAt || now);
+
+                // Close checks:
+                // 1) Campaign stopped
+                if (!isOp) {
+                    openEp.status = "CLOSED";
+                    openEp.closedAt = now;
+                    openEp.closeReason = "CAMPAIGN_STOPPED";
+                    // Only credit final immediate delta if <=15s gap, same verified fresh filter, consistent counters
+                    if (
+                        outboundVal !== null &&
+                        openEp.lastOutbound !== null &&
+                        outboundVal > openEp.lastOutbound &&
+                        !openEp.attributionPaused &&
+                        !assignConflict &&
+                        assignFresh &&
+                        (!activeFilter.valid || activeFilter.filterKey === openEp.filterKey) &&
+                        gapMs <= 15000
+                    ) {
+                        const dOut = outboundVal - openEp.lastOutbound;
+                        const dHum = (humanVal !== null && openEp.lastHuman !== null && humanVal >= openEp.lastHuman)
+                            ? (humanVal - openEp.lastHuman)
+                            : null;
+                        if (dHum !== null && dHum <= dOut) {
+                            openEp.attributedDials += dOut;
+                            openEp.attributedHuman += dHum;
+                            openEp.lastVerifiedAt = now;
+                        } else {
+                            openEp.unattributedGapDials += dOut;
+                            pushAmbiguity(rawCid, "STOP_COUNTER_ANOMALY", dOut, "Missing or contradictory human delta on stop");
+                        }
+                    }
+                    delete day.openEpisodesByCampaign[rawCid];
+                    day.lastCampaignCounters[rawCid] = {
+                        outbound: outboundVal,
+                        human: humanVal,
+                        active: false,
+                        observedAt: now,
+                        filterKey: activeFilter.valid ? activeFilter.filterKey : null,
+                        assignmentTs: assignTs || null
+                    };
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                // 2) Filter swapped or removed while campaign kept running
+                if (assignIsNone || (activeFilter.valid && activeFilter.filterKey !== openEp.filterKey)) {
+                    const prevOut = openEp.lastOutbound;
+                    const unattributed = (outboundVal !== null && prevOut !== null && outboundVal > prevOut) ? (outboundVal - prevOut) : 0;
+                    if (unattributed > 0) {
+                        openEp.unattributedGapDials += unattributed;
+                        pushAmbiguity(rawCid, "FILTER_SWAP_GAP", unattributed, `Filter switched from ${openEp.filterName} to ${activeFilter.filterName || "None"}`);
+                    }
+                    openEp.status = "CLOSED";
+                    openEp.closedAt = now;
+                    openEp.closeReason = assignIsNone ? "FILTER_REMOVED" : "FILTER_CHANGED";
+                    delete day.openEpisodesByCampaign[rawCid];
+
+                    if (!assignConflict && !assignIsNone && activeFilter.valid && assignFresh && outboundVal !== null) {
+                        const epId = `ep_${rawCid}_${activeFilter.filterKey}_${now}_${day.episodes.length + 1}`;
+                        const ep2 = {
+                            episodeId: epId,
+                            dateKey,
+                            campaignId: rawCid,
+                            campaignName: cName,
+                            filterKey: activeFilter.filterKey,
+                            filterId: activeFilter.filterId,
+                            filterName: activeFilter.filterName,
+                            status: "OPEN",
+                            startedAt: now,
+                            lastVerifiedAt: now,
+                            lastPollAt: now,
+                            closedAt: null,
+                            closeReason: null,
+                            verificationSource: verifySrc,
+                            assignmentTimestamp: assignTs,
+                            initialOutbound: outboundVal,
+                            initialHuman: humanVal,
+                            lastOutbound: outboundVal,
+                            lastHuman: humanVal,
+                            attributedDials: 0,
+                            attributedHuman: 0,
+                            coldStartPreObsDials: 0,
+                            coldStartPreObsHuman: 0,
+                            unattributedGapDials: 0,
+                            attributionPaused: humanVal === null,
+                            pausedReason: humanVal === null ? "MISSING_HUMAN_COUNTER" : null,
+                            hasConflict: false,
+                            hasResetOrDecrease: false
+                        };
+                        day.openEpisodesByCampaign[rawCid] = ep2;
+                        day.episodes.push(ep2);
+                    }
+                    day.lastCampaignCounters[rawCid] = {
+                        outbound: outboundVal,
+                        human: humanVal,
+                        active: isOp,
+                        observedAt: now,
+                        filterKey: activeFilter.valid ? activeFilter.filterKey : null,
+                        assignmentTs: assignTs || null
+                    };
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                // 3) Continuing the SAME episode continuously
+                openEp.lastPollAt = now;
+                openEp.campaignName = cName;
+
+                if (assignConflict) {
+                    const gapOut = (outboundVal !== null && openEp.lastOutbound !== null && outboundVal > openEp.lastOutbound) ? (outboundVal - openEp.lastOutbound) : 0;
+                    openEp.unattributedGapDials += gapOut;
+                    openEp.attributionPaused = true;
+                    openEp.hasConflict = true;
+                    openEp.pausedReason = "ASSIGNMENT_CONFLICT";
+                    if (outboundVal !== null) openEp.lastOutbound = outboundVal;
+                    if (humanVal !== null) openEp.lastHuman = humanVal;
+                    pushAmbiguity(rawCid, "ASSIGNMENT_CONFLICT", gapOut, "Conflicting filter assignments prevented dial attribution");
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                if (!assignFresh || !activeFilter.valid) {
+                    const gapOut = (outboundVal !== null && openEp.lastOutbound !== null && outboundVal > openEp.lastOutbound) ? (outboundVal - openEp.lastOutbound) : 0;
+                    if (gapOut > 0) {
+                        openEp.unattributedGapDials += gapOut;
+                        pushAmbiguity(rawCid, "STALE_ASSIGNMENT_GAP", gapOut, "Assignment verification stale (>120s) during dialing");
+                    }
+                    openEp.attributionPaused = true;
+                    openEp.pausedReason = !activeFilter.valid ? "UNVERIFIED_ASSIGNMENT" : "STALE_ASSIGNMENT";
+                    if (outboundVal !== null) openEp.lastOutbound = outboundVal;
+                    if (humanVal !== null) openEp.lastHuman = humanVal;
+                    if (gapOut > 0) { day.lastSnapshotAt = now; touched = true; }
+                    return;
+                }
+
+                if (outboundVal === null || humanVal === null) {
+                    openEp.attributionPaused = true;
+                    openEp.pausedReason = outboundVal === null ? "MISSING_OUTBOUND_COUNTER" : "MISSING_HUMAN_COUNTER";
+                    if (outboundVal !== null && openEp.lastOutbound !== null && outboundVal > openEp.lastOutbound) {
+                        openEp.unattributedGapDials += (outboundVal - openEp.lastOutbound);
+                        openEp.lastOutbound = outboundVal;
+                        touched = true;
+                    }
+                    return;
+                }
+
+                // Detect counter reset or unexpected counter decrease
+                if (outboundVal < openEp.lastOutbound || (openEp.lastHuman !== null && humanVal < openEp.lastHuman)) {
+                    openEp.hasResetOrDecrease = true;
+                    pushAmbiguity(rawCid, "COUNTER_RESET_OR_DECREASE", 0, `Outbound ${openEp.lastOutbound}->${outboundVal}, Human ${openEp.lastHuman}->${humanVal}`);
+                    openEp.lastOutbound = outboundVal;
+                    openEp.lastHuman = humanVal;
+                    openEp.lastVerifiedAt = now;
+                    openEp.attributionPaused = false;
+                    openEp.pausedReason = null;
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                const dOut = outboundVal - openEp.lastOutbound;
+                const dHum = humanVal - (openEp.lastHuman !== null ? openEp.lastHuman : humanVal);
+
+                // Long offline/browser-closed gap (>3 min) with calls made offscreen: keep SAME episode (1 run) without attributing blind offline delta
+                if (gapMs > MAX_BLIND_GAP_MS && dOut > 0) {
+                    openEp.unattributedGapDials += dOut;
+                    pushAmbiguity(rawCid, "OFFLINE_GAP_UNATTRIBUTED", dOut, `Extended gap (${Math.round(gapMs / 1000)}s) excluded from filter attribution`);
+                    openEp.lastOutbound = outboundVal;
+                    openEp.lastHuman = humanVal;
+                    openEp.lastVerifiedAt = now;
+                    openEp.attributionPaused = false;
+                    openEp.pausedReason = null;
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                if (dHum < 0 || dHum > dOut) {
+                    openEp.unattributedGapDials += Math.max(0, dOut);
+                    openEp.hasConflict = true;
+                    openEp.attributionPaused = true;
+                    openEp.pausedReason = "CONTRADICTORY_DELTA";
+                    pushAmbiguity(rawCid, "CONTRADICTORY_DELTA", Math.max(0, dOut), `Human delta (${dHum}) exceeded outbound delta (${dOut})`);
+                    openEp.lastOutbound = outboundVal;
+                    openEp.lastHuman = humanVal;
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                    return;
+                }
+
+                if (dOut > 0 || dHum > 0 || openEp.attributionPaused || !openEp.lastVerifiedAt) {
+                    openEp.attributedDials += dOut;
+                    openEp.attributedHuman += dHum;
+                    openEp.lastOutbound = outboundVal;
+                    openEp.lastHuman = humanVal;
+                    openEp.lastVerifiedAt = now;
+                    openEp.assignmentTimestamp = assignTs;
+                    openEp.attributionPaused = false;
+                    openEp.pausedReason = null;
+                    day.lastSnapshotAt = now;
+                    touched = true;
+                } else {
+                    openEp.lastVerifiedAt = now;
+                    openEp.assignmentTimestamp = assignTs;
+                }
+
+                day.lastCampaignCounters[rawCid] = {
+                    outbound: outboundVal,
+                    human: humanVal,
+                    active: isOp,
+                    observedAt: now,
+                    filterKey: activeFilter.filterKey,
+                    assignmentTs: assignTs
+                };
+            });
+
+            // Temporary missing DOM check: if a previously open campaign disappeared momentarily from DOM list
+            Object.keys(day.openEpisodesByCampaign || {}).forEach(cid => {
+                if (!seenCampaignIds.has(cid)) {
+                    const ep = day.openEpisodesByCampaign[cid];
+                    if (ep && ep.status === "OPEN") {
+                        ep.attributionPaused = true;
+                        ep.pausedReason = "TEMPORARY_MISSING_DOM";
+                    }
+                }
+            });
+
+            if (touched) {
+                day.lastSnapshotAt = now;
+            }
+        }
+
+        getDailyPerformanceStatsForDay(dateKeyOverride) {
+            const dk = dateKeyOverride || this.getOperationalDateKey(Date.now());
+            const day = this.dailyLedger && this.dailyLedger.days ? this.dailyLedger.days[dk] : null;
+            if (!day) {
+                return {
+                    dateKey: dk,
+                    hasLedger: false,
+                    partialDayCoverage: true,
+                    trackingStartedAt: null,
+                    byFilterKey: new Map(),
+                    byCampaignId: new Map()
+                };
+            }
+            const byFilterKey = new Map();
+            const byCampaignId = new Map();
+            const addToBucket = (map, key, ep) => {
+                if (!key) return;
+                if (!map.has(key)) {
+                    map.set(key, {
+                        runsToday: 0,
+                        dialsToday: 0,
+                        humanConnectsToday: 0,
+                        lastRunAt: null,
+                        openCount: 0,
+                        coldStartPreObsDials: 0,
+                        unattributedGapDials: 0,
+                        hasConflict: false,
+                        hasPausedAttribution: false,
+                        episodes: []
+                    });
+                }
+                const agg = map.get(key);
+                agg.runsToday += 1;
+                agg.dialsToday += Number(ep.attributedDials || 0);
+                agg.humanConnectsToday += Number(ep.attributedHuman || 0);
+                agg.coldStartPreObsDials += Number(ep.coldStartPreObsDials || 0);
+                agg.unattributedGapDials += Number(ep.unattributedGapDials || 0);
+                if (ep.status === "OPEN") agg.openCount += 1;
+                if (ep.hasConflict) agg.hasConflict = true;
+                if (ep.attributionPaused) agg.hasPausedAttribution = true;
+                const ts = Number(ep.lastVerifiedAt || ep.closedAt || ep.startedAt || 0);
+                if (ts > 0 && (!agg.lastRunAt || ts > agg.lastRunAt)) {
+                    agg.lastRunAt = ts;
+                }
+                agg.episodes.push(ep);
+            };
+
+            (day.episodes || []).forEach(ep => {
+                if (!ep || !ep.episodeId) return;
+                addToBucket(byFilterKey, ep.filterKey, ep);
+                if (ep.filterId && ep.filterName) {
+                    // Secondary lookup reference strictly for migrating pre-ID name episodes only when unambiguous
+                    const fidKey = "id:" + ep.filterId;
+                    if (ep.filterKey !== fidKey) {
+                        addToBucket(byFilterKey, fidKey, ep);
+                    }
+                }
+                addToBucket(byCampaignId, ep.campaignId, ep);
+            });
+
+            return {
+                dateKey: dk,
+                hasLedger: true,
+                partialDayCoverage: Boolean(day.partialDayCoverage),
+                trackingStartedAt: day.trackingStartedAt || null,
+                lastSnapshotAt: day.lastSnapshotAt || null,
+                ambiguityCount: Array.isArray(day.ambiguityEvents) ? day.ambiguityEvents.length : 0,
+                byFilterKey,
+                byCampaignId
+            };
         }
 
         evaluateOutbound(campaigns, now, timeStr) {
@@ -1744,7 +2569,18 @@
          * Verified Change History, and Data Health.
          */
         getLiveFilterIntelligenceSummary(stats = {}) {
-            const now = Date.now();
+            const now = (stats && Number.isFinite(Number(stats.now)) && Number(stats.now) > 0)
+                ? Number(stats.now)
+                : Date.now();
+            const tz = this.timezone || "America/New_York";
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            const fmtTime = (ts) => {
+                if (!ts || !Number.isFinite(Number(ts))) return "—";
+                return (ctRef && typeof ctRef.formatOperationalTime === "function")
+                    ? ctRef.formatOperationalTime(ts, tz)
+                    : new Date(ts).toLocaleTimeString();
+            };
+
             let inventory = { items: {}, lastObservedAt: null, totalCount: 0 };
             let verifiedRegistry = {};
 
@@ -1766,6 +2602,8 @@
             const activeFilters = hasInventory ? filterList.filter(f => f.active === true || f.active === "true" || String(f.active).toLowerCase() === "true").length : null;
             const totalContacts = hasInventory ? filterList.reduce((sum, f) => sum + (Number(f.count) || 0), 0) : null;
 
+            const dailyPerf = this.getDailyPerformanceStatsForDay(this.getOperationalDateKey(now));
+
             // Campaign evaluation
             const campaigns = (stats && Array.isArray(stats.campaigns)) ? stats.campaigns : [];
             let runningCampaignsCount = 0;
@@ -1773,23 +2611,29 @@
             let staleCount = 0;
             let missingVerificationCount = 0;
 
-            const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-            const matrix = campaigns.map((c, idx) => {
+            const matrix = campaigns.map((c) => {
                 // Strict Real ID: Never fabricate synthetic campaign-0
-                let realId = (c.id && String(c.id).trim() !== "") ? String(c.id).trim() :
+                let realId = (c.id && String(c.id).trim() !== "" && !String(c.id).startsWith("campaign-")) ? String(c.id).trim() :
                              (c.rawId && String(c.rawId).trim() !== "") ? String(c.rawId).trim() :
                              (c.__id && !String(c.__id).startsWith("campaign-") ? String(c.__id).trim() : null);
                 const cName = String(c.name || c.__name || (realId ? `Campaign ${realId}` : "Unnamed Campaign")).trim();
 
-                // Robust running state calculation
-                const agents = Number(c.loggedIn ?? c.__loggedIn ?? c._metrics?.loggedIn?.value ?? c.agents ?? c.__agents ?? 0);
+                const rawAgents = c.loggedIn ?? c.__loggedIn ?? c._metrics?.loggedIn?.value ?? c.agents ?? c.__agents;
+                const hasAgentsMetric = rawAgents !== null && rawAgents !== undefined && String(rawAgents).trim() !== "" && Number.isFinite(Number(rawAgents));
+                const agents = hasAgentsMetric ? Number(rawAgents) : null;
+
+                const rawWaiting = c.waiting ?? c.__waiting ?? c._metrics?.waiting?.value;
+                const hasWaitingMetric = rawWaiting !== null && rawWaiting !== undefined && String(rawWaiting).trim() !== "" && Number.isFinite(Number(rawWaiting));
+                const waitingCount = hasWaitingMetric ? Number(rawWaiting) : null;
+
+                const isExplicitActive = c.active === true || c.__active === true || c.__operational === true;
+                const isExplicitInactive = c.active === false || c.__active === false;
                 const rawState = String(c.state || c.__state || "").trim().toUpperCase();
-                const isActiveBool = c.active === true || c.__active === true || c.__operational === true;
-                const isRunning = isActiveBool || rawState === "ACTIVE" || rawState === "RUNNING" || agents > 0;
+                // Do not treat historical cached agents as running when active === false
+                const isRunning = this._isCampaignOperational(c);
                 if (isRunning) runningCampaignsCount++;
 
-                // Lookup verified assignment by real numeric ID, OR exact unambiguous campaignName if table DOM omits IDs
+                // Lookup verified assignment by real numeric ID, OR exact unambiguous campaignName only when table DOM omits IDs
                 let entry = null;
                 if (realId && verifiedRegistry[realId]) {
                     entry = verifiedRegistry[realId];
@@ -1814,11 +2658,12 @@
                 let usageStatus = "UNKNOWN";
                 let observationTime = null;
                 let isStale = false;
+                let assignmentConflict = false;
 
                 if (entry) {
                     observationTime = entry.timestamp || entry.observedAt || null;
                     const age = observationTime ? (now - observationTime) : 0;
-                    const FRESHNESS_WINDOW_MS = 120 * 1000; // 120 seconds freshness window
+                    const FRESHNESS_WINDOW_MS = 120 * 1000;
                     isStale = age > FRESHNESS_WINDOW_MS;
                     if (isStale) staleCount++;
 
@@ -1839,6 +2684,15 @@
                                    entry.source === "CAMPAIGN_EDIT_DOM" ? "VERIFIED (Edit)" :
                                    entry.source === "ACTIVE_OVERLAY" ? "VERIFIED (Overlay)" :
                                    (entry.source || "VERIFIED (Registry)");
+
+                    // Detect disagreement if direct c.liveFilter also exists synchronously
+                    if (c.liveFilter && assignedFilter) {
+                        const canonA = this._canonicalFilterName(assignedFilter).toLowerCase();
+                        const canonB = this._canonicalFilterName(c.liveFilter).toLowerCase();
+                        if (canonA && canonB && canonA !== canonB && (!c.liveFilterTimestamp || Math.abs((c.liveFilterTimestamp || now) - (observationTime || now)) < 1000)) {
+                            assignmentConflict = true;
+                        }
+                    }
                 } else if (c.liveFilter) {
                     rawFilter = c.liveFilter;
                     assignedFilter = c.liveFilter;
@@ -1849,25 +2703,51 @@
                         if (filterCount === null) filterCount = Number(mCount[1].replace(/,/g, ""));
                         assignedFilter = String(assignedFilter).replace(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/i, "").trim();
                     }
+                    observationTime = c.liveFilterTimestamp || now;
+                    const ageDom = observationTime ? (now - observationTime) : 0;
+                    isStale = ageDom > 120 * 1000;
+                    if (isStale) staleCount++;
                     verification = c.liveFilterSource === "ACTIVE_OVERLAY" ? "VERIFIED (Overlay)" :
                                    c.liveFilterSource === "TABLE_COLUMN" ? "VERIFIED (Table)" :
                                    c.liveFilterSource === "CAMPAIGN_EDIT_DOM" ? "VERIFIED (Edit)" :
                                    (c.liveFilterSource || "VERIFIED");
-                    observationTime = c.liveFilterTimestamp || now;
                 }
 
-                const hasFilter = Boolean(assignedFilter && assignedFilter !== "None" && assignedFilter !== "Unassigned" && assignedFilter !== "—" && assignedFilter !== "FILTER SOURCE UNAVAILABLE");
+                const cleanAssignedName = this._canonicalFilterName(assignedFilter);
+                const isExplicitNone = assignedFilter === "None" || assignedFilter === "Unassigned" || (entry && (entry.status === "NONE" || entry.status === "NO_FILTER"));
+                const hasFilter = Boolean(cleanAssignedName);
 
-                if (isStale) {
+                // Resolve matching inventory filter for Total Matching Contacts & authoritative Available Leads if missing/fresh
+                let invMatch = null;
+                const cleanFid = filterId ? String(filterId).trim() : "";
+                if (/^\d+$/.test(cleanFid) && items[cleanFid]) {
+                    invMatch = items[cleanFid];
+                } else if (cleanAssignedName) {
+                    const lowName = cleanAssignedName.toLowerCase();
+                    const exactMatches = filterList.filter(it => it && it.name && String(it.name).trim().toLowerCase() === lowName);
+                    if (exactMatches.length === 1) {
+                        invMatch = exactMatches[0];
+                        if (!filterId && invMatch.id) filterId = String(invMatch.id);
+                    }
+                }
+                const filterTotalMatches = invMatch && invMatch.totalCount !== null && invMatch.totalCount !== undefined
+                    ? Number(invMatch.totalCount)
+                    : (invMatch && invMatch.count !== null && invMatch.count !== undefined ? Number(invMatch.count) : null);
+
+                if (assignmentConflict) {
+                    usageStatus = "CONFLICT";
+                } else if (isStale) {
                     usageStatus = "STALE";
                 } else if (!hasFilter) {
-                    if (assignedFilter === "None" || assignedFilter === "Unassigned") {
+                    if (isExplicitNone) {
                         usageStatus = "UNASSIGNED";
                         verification = "VERIFIED (None)";
                     } else {
                         usageStatus = isRunning ? "UNKNOWN" : "IDLE";
                         if (isRunning) missingVerificationCount++;
                     }
+                } else if (invMatch && invMatch.active === false && isRunning) {
+                    usageStatus = "INACTIVE FILTER";
                 } else {
                     if (isRunning) {
                         usageStatus = "VERIFIED ACTIVE";
@@ -1883,34 +2763,59 @@
                                  (c.contactCount !== undefined ? c.contactCount : null);
 
                 const ageSec = observationTime ? Math.max(0, Math.floor((now - observationTime) / 1000)) : null;
-                let freshness = "UNOBSERVED";
+                let freshness = "UNVERIFIED";
                 if (observationTime) {
                     if (isStale || ageSec > 120) freshness = "STALE";
                     else if (ageSec <= 30) freshness = "LIVE";
                     else freshness = "RECENT";
                 }
 
+                const cPerf = (realId && /^\d+$/.test(realId)) ? dailyPerf.byCampaignId.get(realId) : null;
+                const campaignRunsToday = !dailyPerf.hasLedger ? null : (cPerf ? cPerf.runsToday : (dailyPerf.partialDayCoverage ? null : 0));
+                const campaignDialsToday = !dailyPerf.hasLedger ? null : (cPerf ? cPerf.dialsToday : (dailyPerf.partialDayCoverage ? null : 0));
+                const campaignHumanToday = !dailyPerf.hasLedger ? null : (cPerf ? cPerf.humanConnectsToday : (dailyPerf.partialDayCoverage ? null : 0));
+
+                const limitations = [];
+                if (!realId) limitations.push("Numeric campaign ID not yet verified in DOM");
+                if (assignmentConflict) limitations.push("Conflicting filter observations");
+                if (isStale) limitations.push("Targeting verification stale (>120s)");
+                if (!hasFilter && !isExplicitNone) limitations.push("Campaign Edit page not yet observed");
+                if (isRunning && invMatch && invMatch.active === false) limitations.push("Assigned Live Filter is currently INACTIVE");
+                if (cPerf && cPerf.coldStartPreObsDials > 0) limitations.push(`${cPerf.coldStartPreObsDials} pre-observation dials excluded`);
+
                 return {
                     campaignId: displayId,
                     rawId: realId,
                     campaignName: cName,
-                    state: isRunning ? (agents > 0 ? "RUNNING" : "ACTIVE") : (isActiveBool ? "ACTIVE" : (rawState || "IDLE")),
-                    agents: agents,
+                    active: isExplicitActive || isRunning,
+                    isInactive: isExplicitInactive && !isRunning,
+                    isRunning,
+                    state: isRunning ? "RUNNING" : (isExplicitInactive ? "IDLE" : (rawState || "IDLE")),
+                    agents: agents !== null ? agents : 0,
+                    agentsKnown: agents !== null,
+                    waiting: waitingCount,
                     campaignLeadPool: leadsVal !== null ? leadsVal : "UNAVAILABLE",
-                    assignedFilter: hasFilter ? assignedFilter : (assignedFilter === "None" ? "None Assigned" : "Filter Unavailable"),
+                    assignedFilter: hasFilter ? cleanAssignedName : (isExplicitNone ? "None Assigned" : "Filter Unavailable"),
                     rawAssignedFilter: rawFilter,
+                    hasVerifiedFilter: hasFilter && !isStale && !assignmentConflict,
                     filterId: filterId,
                     filterCount: filterCount,
+                    filterTotalMatches: filterTotalMatches,
                     filterCountSource: filterCount !== null ? "TARGETING_SNAPSHOT" : "UNAVAILABLE",
                     leadList: c.leadList || "UNAVAILABLE",
-                    verification: !realId && verification.startsWith("DOM_UNAVAILABLE") ? "UNVERIFIED_DOM (Awaiting ID)" : verification,
+                    verification: !realId && verification.startsWith("DOM_UNAVAILABLE") ? "UNVERIFIED (Awaiting ID)" : verification,
                     usageStatus: usageStatus,
                     lastObserved: observationTime,
-                    lastObservedTimeStr: observationTime ? new Date(observationTime).toLocaleTimeString() : "—",
+                    lastObservedTimeStr: fmtTime(observationTime),
                     freshness: freshness,
                     ageSec: ageSec,
                     lastRefill: "Not exposed by available source",
                     leads: leadsVal !== null ? leadsVal : "UNAVAILABLE",
+                    runsToday: campaignRunsToday,
+                    dialsToday: campaignDialsToday,
+                    humanConnectsToday: campaignHumanToday,
+                    lastRunAt: cPerf ? cPerf.lastRunAt : null,
+                    limitations,
                     dialer: this.dialer
                 };
             });
@@ -1926,10 +2831,15 @@
             const runningByFilterId = new Map();
             const runningByFilterName = new Map();
             matrix.forEach((m) => {
-                if (!m || (m.state !== "RUNNING" && m.state !== "ACTIVE")) return;
+                if (!m || !m.isRunning) return;
                 const assigned = String(m.assignedFilter || "").trim();
                 if (!assigned || assigned === "None Assigned" || assigned === "Filter Unavailable") return;
-                const ref = { campaignId: m.rawId || m.campaignId, campaignName: m.campaignName, state: m.state };
+                const ref = {
+                    campaignId: m.rawId || m.campaignId,
+                    campaignName: m.campaignName,
+                    state: m.state,
+                    verified: m.hasVerifiedFilter
+                };
                 const fid = m.filterId ? String(m.filterId).trim() : "";
                 if (/^[0-9]+$/.test(fid)) {
                     if (!runningByFilterId.has(fid)) runningByFilterId.set(fid, []);
@@ -1948,7 +2858,7 @@
                 const hasNumericCount = f.count !== null && f.count !== undefined && String(f.count).trim() !== "" && Number.isFinite(Number(f.count));
                 const hasNumericTotal = f.totalCount !== null && f.totalCount !== undefined && String(f.totalCount).trim() !== "" && Number.isFinite(Number(f.totalCount));
                 const countVal = hasNumericCount ? Number(f.count) : null;
-                const totalVal = hasNumericTotal ? Number(f.totalCount) : countVal;
+                const totalVal = hasNumericTotal ? Number(f.totalCount) : null;
                 const fidKey = /^[0-9]+$/.test(String(f.id || "").trim())
                     ? String(f.id).trim()
                     : (/^[0-9]+$/.test(String(f.rawId || "").trim()) ? String(f.rawId).trim() : "");
@@ -1960,30 +2870,189 @@
                     assignedCampaigns = runningByFilterName.get(normName).slice();
                 }
                 const isAssignedToRunning = assignedCampaigns.length > 0;
-                const priorityRank = isAssignedToRunning ? 1 : (isExplicitActive ? 2 : (!isExplicitInactive ? 3 : 4));
+                const runningVerified = isAssignedToRunning && assignedCampaigns.some(c => c.verified);
+
+                const invObsTs = Number(f.observedAt || inventory.lastObservedAt || 0) || null;
+                const invAgeSec = invObsTs ? Math.max(0, Math.floor((now - invObsTs) / 1000)) : null;
+                const isStaleInventory = invAgeSec !== null ? invAgeSec > 180 : true;
+
+                // Daily performance lookup strictly by filterId when available, fallback to canonical name only when ID missing
+                const ledgerKey = fidKey ? ("id:" + fidKey) : ("name:" + normName);
+                let fPerf = dailyPerf.byFilterKey.get(ledgerKey) || null;
+                if (!fPerf && fidKey && normName) {
+                    fPerf = dailyPerf.byFilterKey.get("name:" + normName) || null;
+                }
+
+                let runsToday = null;
+                let runsState = "NOT AVAILABLE";
+                let runsNote = "Daily usage ledger not yet initialized for today";
+                let dialsToday = null;
+                let humanConnectsToday = null;
+                let dialsState = "NOT AVAILABLE";
+                let lastRunAt = fPerf ? fPerf.lastRunAt : null;
+
+                if (dailyPerf.hasLedger) {
+                    if (fPerf) {
+                        runsToday = fPerf.runsToday;
+                        runsState = dailyPerf.partialDayCoverage ? "PARTIAL_DAY" : "VERIFIED";
+                        runsNote = dailyPerf.partialDayCoverage
+                            ? `Observed since ${fmtTime(dailyPerf.trackingStartedAt)} (${fPerf.coldStartPreObsDials ? fPerf.coldStartPreObsDials + " pre-obs dials excluded" : "partial day"})`
+                            : "Verified operational episodes today";
+                        if (fPerf.hasConflict) {
+                            dialsToday = null;
+                            humanConnectsToday = null;
+                            dialsState = "CONFLICT";
+                        } else {
+                            dialsToday = fPerf.dialsToday;
+                            humanConnectsToday = fPerf.humanConnectsToday;
+                            dialsState = (fPerf.coldStartPreObsDials > 0 || fPerf.unattributedGapDials > 0) ? "PARTIAL" : "VERIFIED";
+                        }
+                    } else if (dailyPerf.partialDayCoverage) {
+                        runsToday = null;
+                        runsState = "NOT AVAILABLE";
+                        runsNote = `Ledger started mid-day (${fmtTime(dailyPerf.trackingStartedAt)}) after prior CallTools activity; earlier today usage unavailable`;
+                        dialsToday = null;
+                        humanConnectsToday = null;
+                        dialsState = "NOT AVAILABLE";
+                    } else {
+                        runsToday = 0;
+                        runsState = "VERIFIED";
+                        runsNote = "0 observed usage episodes today";
+                        dialsToday = 0;
+                        humanConnectsToday = 0;
+                        dialsState = "VERIFIED";
+                    }
+                }
+
+                const connectRate = (
+                    dialsState !== "CONFLICT" &&
+                    dialsToday !== null &&
+                    dialsToday > 0 &&
+                    humanConnectsToday !== null &&
+                    humanConnectsToday <= dialsToday
+                ) ? (humanConnectsToday / dialsToday) * 100 : null;
+
+                const wilsonLcb = (
+                    connectRate !== null &&
+                    dialsToday >= this.MIN_ELIGIBLE_DIALS
+                ) ? this.computeWilsonLowerBound(humanConnectsToday, dialsToday, 1.96) : null;
+
+                let performanceClass = "NOT AVAILABLE";
+                let performanceTone = "is-neutral";
+                let performanceReason = runsNote;
+                if (dialsState === "CONFLICT") {
+                    performanceClass = "CONFLICT";
+                    performanceTone = "is-stale";
+                    performanceReason = "Conflicting counter or filter assignment prevented clean interval attribution";
+                } else if (isStaleInventory) {
+                    performanceClass = "STALE DATA";
+                    performanceTone = "is-stale";
+                    performanceReason = `Inventory observation stale (${invAgeSec !== null ? invAgeSec + "s ago" : "unobserved"}); waiting for fresh /manager/live-filters pass`;
+                } else if (dialsToday === null) {
+                    performanceClass = "NOT AVAILABLE";
+                    performanceTone = "is-neutral";
+                    performanceReason = runsNote;
+                } else if (dialsToday < this.MIN_ELIGIBLE_DIALS) {
+                    performanceClass = "INSUFFICIENT SAMPLE";
+                    performanceTone = "is-waiting";
+                    performanceReason = `Minimum ${this.MIN_ELIGIBLE_DIALS} verified dials required for performance ranking (${dialsToday}/${this.MIN_ELIGIBLE_DIALS} attributed)`;
+                } else if (wilsonLcb !== null) {
+                    if (wilsonLcb >= 15) {
+                        performanceClass = "TOP PERFORMER";
+                        performanceTone = "is-live";
+                    } else if (wilsonLcb >= 10) {
+                        performanceClass = "STRONG";
+                        performanceTone = "is-active";
+                    } else if (wilsonLcb >= 5) {
+                        performanceClass = "MONITOR";
+                        performanceTone = "is-warning";
+                    } else {
+                        performanceClass = "LOW PERFORMANCE";
+                        performanceTone = "is-inactive";
+                    }
+                    performanceReason = `95% Wilson LCB ${wilsonLcb.toFixed(1)}% (${humanConnectsToday}/${dialsToday} = ${connectRate.toFixed(1)}% raw connect rate)`;
+                }
+
+                // 6-Tier Ranking Hierarchy:
+                // 1: Currently RUNNING & verified
+                // 2: Active + eligible proven performance (>= 30 dials, Wilson LCB available, not stale, leads > 0)
+                // 3: Active + useful available lead inventory (count > 0, not stale)
+                // 4: Active + recently used today (runsToday > 0) with 0/unknown leads or stale
+                // 5: Other active / unknown insufficient evidence filters
+                // 6: Inactive filters (never outrank active filters)
+                let rankingTier = 5;
+                if (isAssignedToRunning) {
+                    rankingTier = 1;
+                } else if (isExplicitInactive) {
+                    rankingTier = 6;
+                } else if (isExplicitActive && !isStaleInventory && wilsonLcb !== null && hasNumericCount && countVal > 0) {
+                    rankingTier = 2;
+                } else if (isExplicitActive && !isStaleInventory && hasNumericCount && countVal > 0) {
+                    rankingTier = 3;
+                } else if ((runsToday !== null && runsToday > 0) || (lastRunAt !== null)) {
+                    rankingTier = 4;
+                }
 
                 return {
                     id: f.id,
                     rawId: f.rawId || null,
+                    filterKey: ledgerKey,
                     name: f.name,
                     status,
                     active: isExplicitActive,
                     isAssignedToRunning,
+                    runningVerified,
                     assignedCampaigns,
-                    priorityRank,
+                    rankingTier,
+                    priorityRank: rankingTier <= 1 ? 1 : (isExplicitActive ? 2 : (!isExplicitInactive ? 3 : 4)),
                     hasNumericCount,
                     count: countVal,
+                    availableLeads: countVal,
+                    availableLeadsState: hasNumericCount ? (isStaleInventory ? "STALE" : "VERIFIED") : "NOT AVAILABLE",
                     totalCount: totalVal,
+                    totalMatchingState: totalVal !== null ? (isStaleInventory ? "STALE" : "VERIFIED") : "NOT AVAILABLE",
+                    runsToday,
+                    runsState,
+                    runsNote,
+                    dialsToday,
+                    humanConnectsToday,
+                    dialsState,
+                    connectRate,
+                    wilsonLcb,
+                    lastRunAt,
+                    lastRunTimeStr: lastRunAt ? fmtTime(lastRunAt) : (dailyPerf.partialDayCoverage ? "Not observed since " + fmtTime(dailyPerf.trackingStartedAt) : "Never today"),
+                    performanceClass,
+                    performanceTone,
+                    performanceReason,
+                    isStaleInventory,
+                    invAgeSec,
                     dialer: this.dialer,
-                    observedAt: f.observedAt || null,
+                    observedAt: invObsTs,
                     lastRefill: "Not exposed by available source"
                 };
             }).sort((a, b) => {
-                if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+                if (a.rankingTier !== b.rankingTier) return a.rankingTier - b.rankingTier;
+                // Tier 1 & Tier 2 compare confidence-adjusted Wilson LCB first, then proven dial sample volume.
+                // Tier 3+ (<30 sub-threshold dials) prioritize usable Available Leads before tiny unproven dial samples.
+                const aEligible = a.wilsonLcb !== null ? 1 : 0;
+                const bEligible = b.wilsonLcb !== null ? 1 : 0;
+                if (aEligible !== bEligible) return bEligible - aEligible;
+                if (aEligible && bEligible) {
+                    if (Math.abs(b.wilsonLcb - a.wilsonLcb) > 1e-6) return b.wilsonLcb - a.wilsonLcb;
+                    const aDials = Number(a.dialsToday || 0);
+                    const bDials = Number(b.dialsToday || 0);
+                    if (bDials !== aDials) return bDials - aDials;
+                }
                 if (a.hasNumericCount !== b.hasNumericCount) return (b.hasNumericCount ? 1 : 0) - (a.hasNumericCount ? 1 : 0);
                 const ca = Number(a.count) || 0;
                 const cb = Number(b.count) || 0;
                 if (cb !== ca) return cb - ca;
+                const aSubDials = Number(a.dialsToday || 0);
+                const bSubDials = Number(b.dialsToday || 0);
+                if (bSubDials !== aSubDials) return bSubDials - aSubDials;
+                const aRun = Number(a.lastRunAt || 0);
+                const bRun = Number(b.lastRunAt || 0);
+                if (bRun !== aRun) return bRun - aRun;
                 const ta = Number(a.totalCount) || 0;
                 const tb = Number(b.totalCount) || 0;
                 if (tb !== ta) return tb - ta;
@@ -1991,6 +3060,101 @@
                 if (nameCmp !== 0) return nameCmp;
                 return String(a.id || "").localeCompare(String(b.id || ""));
             });
+
+            sortedInventory.forEach((item, idx) => {
+                item.rank = idx + 1;
+            });
+
+            // Priority 1: Verified Running Campaigns
+            const runningCampaigns = matrix.filter(m => m.isRunning);
+
+            // Priority 2: Intelligence Recommendation — Best Eligible Alternative
+            const altCandidates = sortedInventory.filter(f =>
+                f.status === "ACTIVE" &&
+                !f.isAssignedToRunning &&
+                !f.isStaleInventory &&
+                f.hasNumericCount &&
+                f.count > 0 &&
+                f.dialsState !== "CONFLICT" &&
+                f.dialsToday !== null &&
+                f.dialsToday >= this.MIN_ELIGIBLE_DIALS &&
+                f.wilsonLcb !== null &&
+                f.wilsonLcb >= 5.0
+            ).sort((a, b) => {
+                if (Math.abs(b.wilsonLcb - a.wilsonLcb) > 1e-6) return b.wilsonLcb - a.wilsonLcb;
+                if ((b.dialsToday || 0) !== (a.dialsToday || 0)) return (b.dialsToday || 0) - (a.dialsToday || 0);
+                if ((b.count || 0) !== (a.count || 0)) return (b.count || 0) - (a.count || 0);
+                if ((b.lastRunAt || 0) !== (a.lastRunAt || 0)) return (b.lastRunAt || 0) - (a.lastRunAt || 0);
+                return String(a.name || "").localeCompare(String(b.name || ""));
+            });
+
+            let recommendation = null;
+            if (altCandidates.length > 0) {
+                const best = altCandidates[0];
+                // Identify compatible campaign: prefer standby campaign already mapped to best, else verified outbound campaign
+                const exactAssignedIdle = matrix.find(m =>
+                    !m.isRunning &&
+                    m.usageStatus !== "CONFLICT" &&
+                    ((m.filterId && best.id && String(m.filterId) === String(best.id)) ||
+                     (m.assignedFilter && best.name && m.assignedFilter.toLowerCase() === best.name.toLowerCase()))
+                );
+                const compatibleTarget = exactAssignedIdle || matrix.find(m => m.isRunning && m.rawId) || matrix.find(m => m.rawId && m.usageStatus !== "CONFLICT") || matrix[0] || null;
+                const limitations = [];
+                if (best.dialsToday < 100) limitations.push(`Provisional evidence (${best.dialsToday} verified dials; >= 100 preferred for high stability)`);
+                if (dailyPerf.partialDayCoverage) limitations.push(`Partial-day tracking since ${fmtTime(dailyPerf.trackingStartedAt)}`);
+                if (best.dialsState === "PARTIAL") limitations.push("Contains excluded pre-observation or gap dials outside verified interval");
+                limitations.push("Decision support only — no CallTools campaign or filter setting was modified");
+
+                recommendation = {
+                    eligible: true,
+                    status: "RECOMMENDED",
+                    headline: "RECOMMENDED ALTERNATIVE",
+                    filterId: best.id,
+                    filterName: best.name,
+                    availableLeads: best.count,
+                    dialsToday: best.dialsToday,
+                    humanConnectsToday: best.humanConnectsToday,
+                    connectRate: best.connectRate,
+                    wilsonLcb: best.wilsonLcb,
+                    runsToday: best.runsToday,
+                    lastRunAt: best.lastRunAt,
+                    lastRunTimeStr: best.lastRunTimeStr,
+                    performanceClass: best.performanceClass,
+                    eligibleCampaign: compatibleTarget ? {
+                        campaignId: compatibleTarget.rawId || compatibleTarget.campaignId,
+                        campaignName: compatibleTarget.campaignName,
+                        state: compatibleTarget.state
+                    } : null,
+                    confidenceStatus: best.dialsToday >= 100 ? "HIGH CONFIDENCE VERIFIED" : "PROVISIONAL VERIFIED (>= 30 DIALS)",
+                    reason: `Highest conservative 95% Wilson LCB (${best.wilsonLcb.toFixed(1)}%) across ${best.dialsToday} verified dials (${best.humanConnectsToday} human connects, ${best.connectRate.toFixed(1)}% connect rate) with ${Number(best.count).toLocaleString()} callable leads and ${best.runsToday} run(s) today.`,
+                    limitations,
+                    calculatedAt: now
+                };
+            } else {
+                const activeAlternatives = sortedInventory.filter(f => f.status === "ACTIVE" && !f.isAssignedToRunning);
+                const hasAnyUnderSampled = activeAlternatives.some(f => f.dialsToday !== null && f.dialsToday > 0 && f.dialsToday < this.MIN_ELIGIBLE_DIALS);
+                const reasonParts = [];
+                if (!hasInventory) {
+                    reasonParts.push("Live Filter inventory has not been observed yet.");
+                } else if (activeAlternatives.length === 0) {
+                    reasonParts.push("No non-running active filters are available in the inventory.");
+                } else if (!dailyPerf.hasLedger) {
+                    reasonParts.push("Daily usage ledger has no verified dial telemetry yet today.");
+                } else if (hasAnyUnderSampled) {
+                    reasonParts.push(`Observed alternative filters are below the minimum ${this.MIN_ELIGIBLE_DIALS}-dial sample threshold required before recommending a swap.`);
+                } else {
+                    reasonParts.push(`No non-running active filter has reached the minimum ${this.MIN_ELIGIBLE_DIALS} verified dials today with >= 5.0% conservative Wilson LCB and > 0 available leads.`);
+                }
+                reasonParts.push("Contact counts alone are never used to fabricate a performance recommendation.");
+                recommendation = {
+                    eligible: false,
+                    status: "INSUFFICIENT_DATA",
+                    headline: "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA",
+                    reason: reasonParts.join(" "),
+                    evaluatedAlternatives: activeAlternatives.length,
+                    calculatedAt: now
+                };
+            }
 
             const inactiveFilters = (totalFilters !== null && activeFilters !== null) ? Math.max(0, totalFilters - activeFilters) : null;
             return {
@@ -2001,10 +3165,22 @@
                     availableContacts: totalContacts,
                     totalContacts,
                     runningCampaignsCount,
-                    verifiedActiveConfigurations: verifiedActiveConfigs
+                    verifiedActiveConfigurations: verifiedActiveConfigs,
+                    dailyFiltersUsedCount: dailyPerf.hasLedger ? dailyPerf.byFilterKey.size : null
+                },
+                dailyLedgerMeta: {
+                    dateKey: dailyPerf.dateKey,
+                    timezone: tz,
+                    hasLedger: dailyPerf.hasLedger,
+                    partialDayCoverage: dailyPerf.partialDayCoverage,
+                    trackingStartedAt: dailyPerf.trackingStartedAt,
+                    trackingStartedTimeStr: fmtTime(dailyPerf.trackingStartedAt),
+                    ambiguityCount: dailyPerf.ambiguityCount || 0
                 },
                 inventory: sortedInventory,
                 assignmentMatrix: matrix,
+                runningCampaigns,
+                recommendation,
                 changeHistory: (this.liveFilterChangeHistory || []).slice(0, 20),
                 leadListDetails: matrix.map(m => ({
                     campaignName: m.campaignName,

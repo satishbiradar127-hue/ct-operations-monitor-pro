@@ -130,6 +130,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                         active: f.active,
                         count: f.count,
                         totalCount: f.totalCount,
+                        totalCountSource: f.totalCount !== null && f.totalCount !== undefined ? "LIVE_FILTERS_PAGE" : "UNAVAILABLE",
                         observedAt: nextObsAt,
                         source: "LIVE_FILTERS_PAGE"
                     };
@@ -251,17 +252,23 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                         const fid = String(f.filterId).trim();
                         const existing = inv.items[fid];
                         const isLiveActive = f.active !== false;
-                        const prevTotal = existing && existing.totalCount !== undefined && existing.totalCount !== null ? Number(existing.totalCount) : null;
-                        const nextCount = isLiveActive ? (f.count !== null && f.count !== undefined ? Number(f.count) : (existing ? Number(existing.count) || 0 : 0)) : 0;
                         const prevObsAt = existing ? (Number(existing.observedAt) || 0) : 0;
+                        if (prevObsAt > now) return;
+                        const hasVerifiedLiveTotal = Boolean(existing && existing.totalCount !== undefined && existing.totalCount !== null && (existing.source === "LIVE_FILTERS_PAGE" || existing.totalCountSource === "LIVE_FILTERS_PAGE"));
+                        const prevTotal = hasVerifiedLiveTotal ? Number(existing.totalCount) : null;
+                        const prevCount = existing && existing.count !== undefined && existing.count !== null ? Number(existing.count) : null;
                         const recentlyScannedOnPage1 = existing && existing.source === "LIVE_FILTERS_PAGE" && (now - prevObsAt) < 12000;
+                        const nextCount = isLiveActive
+                            ? (f.count !== null && f.count !== undefined ? Number(f.count) : (recentlyScannedOnPage1 ? prevCount : null))
+                            : (recentlyScannedOnPage1 ? prevCount : null);
                         if (!existing || existing.active !== isLiveActive || (!recentlyScannedOnPage1 && (existing.count !== nextCount || (now - prevObsAt) >= 4000))) {
                             inv.items[fid] = {
                                 id: fid,
                                 name: f.name,
                                 active: isLiveActive,
                                 count: nextCount,
-                                totalCount: recentlyScannedOnPage1 && prevTotal !== null ? prevTotal : (prevTotal !== null && prevTotal >= nextCount ? prevTotal : nextCount),
+                                totalCount: prevTotal,
+                                totalCountSource: hasVerifiedLiveTotal ? "LIVE_FILTERS_PAGE" : "UNAVAILABLE_ON_EDIT_SELECT",
                                 observedAt: recentlyScannedOnPage1 ? prevObsAt : now,
                                 source: recentlyScannedOnPage1 ? "LIVE_FILTERS_PAGE" : "CAMPAIGN_EDIT_CATALOG"
                             };
@@ -271,7 +278,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 
                     if (invUpdated) {
                         inv.totalCount = Object.keys(inv.items).length;
-                        if (!inv.lastObservedAt) inv.lastObservedAt = now;
+                        inv.lastObservedAt = Math.max(Number(inv.lastObservedAt || 0), now);
                         localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(inv));
                         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
                             const objInv = {};

@@ -70,6 +70,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     const VERIFIED_FILTERS_KEY = "ct_east3_verified_campaign_filters_v1";
     const LIVE_FILTERS_INVENTORY_KEY = "ct_east3_live_filters_inventory_v1";
     const LFI_INVENTORY_FILTER_KEY = PREFIX + "lfi_inventory_filter_v1";
+    const LFI_MATRIX_FILTER_KEY = PREFIX + "lfi_matrix_filter_v1";
+    const GLOBAL_COLLAPSED_KEY = PREFIX + "global_collapsed_v1";
+    const DAILY_LEDGER_KEY = PREFIX + "daily_filter_ledger_v1";
 
     function normalizeInventoryFilter(raw) {
         if (window.CT && typeof window.CT.normalizeLfiInventoryFilter === "function") {
@@ -81,6 +84,25 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function readInventoryFilter() {
         return normalizeInventoryFilter(readStorage(LFI_INVENTORY_FILTER_KEY, "active"));
+    }
+
+    function normalizeMatrixFilter(raw) {
+        if (window.CT && typeof window.CT.normalizeLfiMatrixFilter === "function") {
+            return window.CT.normalizeLfiMatrixFilter(raw);
+        }
+        const val = String(raw || "").trim().toLowerCase();
+        return (val === "active" || val === "all" || val === "inactive") ? val : "active";
+    }
+
+    function readMatrixFilter() {
+        return normalizeMatrixFilter(readStorage(LFI_MATRIX_FILTER_KEY, "active"));
+    }
+
+    function readGlobalCollapsed(layoutObj) {
+        const stored = readStorage(GLOBAL_COLLAPSED_KEY, "");
+        if (stored === "1" || stored === "true") return true;
+        if (stored === "0" || stored === "false") return false;
+        return Boolean(layoutObj && layoutObj.collapsed);
     }
 
     function readPersistentGoalBaselines() {
@@ -205,6 +227,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         filter: readStorage(FILTER_HEALTH_KEY, "all"),
         stateFilter: readStorage(FILTER_STATE_KEY, "active"),
         inventoryStatusFilter: readInventoryFilter(),
+        matrixStatusFilter: readMatrixFilter(),
+        lastLfiSummary: null,
+        sectionScroll: { inventoryTop: 0, matrixTop: 0, listTop: 0 },
         allCollapsed: false,
         theme: readStorage(THEME_KEY, "dark") === "light" ? "light" : "dark",
         contactThreshold: numberValue(readStorage(CONTACT_THRESHOLD_KEY, "2000")),
@@ -402,6 +427,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             searchInput.value = state.query || "";
         }
         syncLfiInventoryFilterButtons();
+        syncLfiMatrixFilterButtons();
     }
 
     function syncLfiInventoryFilterButtons() {
@@ -411,6 +437,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const btns = root.querySelectorAll("[data-lfi-filter]");
         btns.forEach(function (button) {
             const val = String(button.dataset.lfiFilter || "").trim().toLowerCase();
+            const selected = val === activeFilter;
+            button.classList.toggle("is-selected", selected);
+            button.setAttribute("aria-pressed", selected ? "true" : "false");
+        });
+    }
+
+    function syncLfiMatrixFilterButtons() {
+        if (!root) return;
+        const activeFilter = normalizeMatrixFilter(state.matrixStatusFilter);
+        state.matrixStatusFilter = activeFilter;
+        const btns = root.querySelectorAll("[data-lfi-matrix-filter]");
+        btns.forEach(function (button) {
+            const val = String(button.dataset.lfiMatrixFilter || "").trim().toLowerCase();
             const selected = val === activeFilter;
             button.classList.toggle("is-selected", selected);
             button.setAttribute("aria-pressed", selected ? "true" : "false");
@@ -432,7 +471,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     let operatingEscapeHandler = null;
     let campaignReorderCleanup = null;
 
-    state.allCollapsed = Boolean(state.layout.collapsed);
+    state.allCollapsed = readGlobalCollapsed(state.layout);
+    state.layout.collapsed = state.allCollapsed;
 
     if (root) {
         ensureStyles();
@@ -652,7 +692,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             state.queueFeedStatus = String(payload.status || "WAITING").toUpperCase();
             state.queueLastFeedHeartbeatAt = Number(payload.heartbeatAt) ? new Date(Number(payload.heartbeatAt)) : null;
         }
-        if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY])) {
+        if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY] || changes[DAILY_LEDGER_KEY])) {
+            if (changes[DAILY_LEDGER_KEY] && changes[DAILY_LEDGER_KEY].newValue && intelligenceEngine && intelligenceEngine.reloadDailyLedgerFromStorage) {
+                intelligenceEngine.reloadDailyLedgerFromStorage(changes[DAILY_LEDGER_KEY].newValue);
+            }
             if (changes[VERIFIED_FILTERS_KEY] && changes[VERIFIED_FILTERS_KEY].newValue) {
                 reconcileCampaignsWithVerifiedRegistry(changes[VERIFIED_FILTERS_KEY].newValue);
             }
@@ -756,6 +799,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         state.routeVisible = visible;
         if (root) root.style.display = visible ? "flex" : "none";
         if (visible) {
+            if (typeof applyGlobalCollapseState === "function") applyGlobalCollapseState(state.allCollapsed, false);
             reconcileCampaignsWithVerifiedRegistry();
             scheduleRender();
         }
@@ -943,6 +987,27 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (event.key === LFI_INVENTORY_FILTER_KEY) {
             state.inventoryStatusFilter = normalizeInventoryFilter(event.newValue);
             syncLfiInventoryFilterButtons();
+            updateLiveFilterIntelligence();
+            return;
+        }
+        if (event.key === LFI_MATRIX_FILTER_KEY) {
+            state.matrixStatusFilter = normalizeMatrixFilter(event.newValue);
+            syncLfiMatrixFilterButtons();
+            updateLiveFilterIntelligence();
+            return;
+        }
+        if (event.key === GLOBAL_COLLAPSED_KEY || event.key === LAYOUT_KEY) {
+            const nextLayout = readLayout();
+            const nextCollapsed = readGlobalCollapsed(nextLayout);
+            if (nextCollapsed !== state.allCollapsed && typeof applyGlobalCollapseState === "function") {
+                applyGlobalCollapseState(nextCollapsed, false);
+            }
+            return;
+        }
+        if (event.key === DAILY_LEDGER_KEY) {
+            if (intelligenceEngine && intelligenceEngine.reloadDailyLedgerFromStorage) {
+                intelligenceEngine.reloadDailyLedgerFromStorage(event.newValue);
+            }
             updateLiveFilterIntelligence();
             return;
         }
@@ -1454,37 +1519,57 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
 
             #${DASHBOARD_ID}.is-panel-collapsed {
+                position: fixed !important;
+                top: 8px !important;
+                left: 50% !important;
+                right: auto !important;
+                bottom: auto !important;
+                transform: translateX(-50%) !important;
+                width: auto !important;
+                min-width: 0 !important;
+                max-width: calc(100vw - 32px) !important;
                 height: auto !important;
                 min-height: 0 !important;
+                max-height: none !important;
+                background: transparent !important;
+                border: 0 !important;
+                box-shadow: none !important;
+                padding: 0 !important;
+                overflow: visible !important;
+                pointer-events: none !important;
             }
 
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-content,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-kpis,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-alerts,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-insights-panel,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-operating-panel,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-command-strip,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-table-head,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-list,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-system-footer {
-                display: none;
+            #${DASHBOARD_ID}.is-panel-collapsed .ct-shell {
+                display: none !important;
             }
 
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-actions {
-                display: flex;
-                justify-content: flex-end;
+            #${DASHBOARD_ID} .ct-collapsed-bar[hidden] {
+                display: none !important;
             }
 
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-search,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-threshold-wrap,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-theme-btn,
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-reset-btn {
-                display: none;
+            #${DASHBOARD_ID}.is-panel-collapsed .ct-collapsed-bar {
+                display: inline-flex !important;
+                align-items: center !important;
+                gap: 8px !important;
+                padding: 5px 8px 5px 11px !important;
+                border-radius: 999px !important;
+                background: rgba(15, 23, 42, 0.96) !important;
+                border: 1px solid rgba(56, 189, 248, 0.55) !important;
+                box-shadow: 0 8px 24px rgba(2, 6, 23, 0.55) !important;
+                pointer-events: auto !important;
+                z-index: 2147483647 !important;
             }
 
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-summary {
-                gap: 6px;
-                padding: 9px 10px;
+            #${DASHBOARD_ID} .ct-global-expand-btn {
+                border: 1px solid rgba(56, 189, 248, 0.6) !important;
+                background: #0284c7 !important;
+                color: #ffffff !important;
+                font-size: 11px !important;
+                font-weight: 850 !important;
+                padding: 4px 12px !important;
+                border-radius: 999px !important;
+                cursor: pointer !important;
+                white-space: nowrap !important;
             }
 
             #${DASHBOARD_ID} .ct-ops-health,
@@ -2362,10 +2447,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             #${DASHBOARD_ID} .ct-system-footer { display:grid; grid-template-columns:1fr 110px 150px; gap:6px; padding:7px 8px; border:1px solid var(--ct-border); border-radius:8px; background:var(--ct-surface); color:var(--ct-muted); font-size:9px; }
             #${DASHBOARD_ID} .ct-system-footer > div { display:flex; justify-content:space-between; gap:6px; min-width:0; }
             #${DASHBOARD_ID} .ct-system-footer strong { color:var(--ct-text); }
-            /* Never hide the summary/header controls in collapsed mode. The header Expand button is the persistent reopen control. */
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-actions { display:none !important; }
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-kpis { display:none; }
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-header-collapse { display:inline-flex !important; }
+            /* Global collapse hides the entire dashboard shell except the standalone collapsed Expand bar. */
+            #${DASHBOARD_ID}.is-panel-collapsed .ct-shell { display:none !important; }
             @media (max-width: 980px) { #${DASHBOARD_ID} .ct-actions { grid-template-columns: minmax(130px,1fr) 88px 130px 88px 88px; } #${DASHBOARD_ID} .ct-theme-btn, #${DASHBOARD_ID} .ct-reset-btn { display:none; } }
             @media (max-width: 620px) { #${DASHBOARD_ID} .ct-kpis { grid-template-columns: repeat(2, minmax(0,1fr)); } #${DASHBOARD_ID} .ct-actions { grid-template-columns: 1fr 92px; } #${DASHBOARD_ID} .ct-system-footer { grid-template-columns:1fr; } }
 
@@ -2574,8 +2657,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             @media (max-width: 620px) { #${DASHBOARD_ID} .ct-operating-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } #${DASHBOARD_ID} .ct-operating-metric:nth-child(4n) { border-right:1px solid #cbd5e1; } #${DASHBOARD_ID} .ct-operating-metric:nth-child(2n) { border-right:0; } }
             #${DASHBOARD_ID} .ct-header-collapse { display:inline-flex; align-items:center; justify-content:center; min-width:74px; height:29px; padding:0 9px; border:1px solid rgba(255,255,255,.24); border-radius:7px; color:#fff; background:rgba(255,255,255,.10); font-size:9px; font-weight:950; letter-spacing:.03em; cursor:pointer; }
             #${DASHBOARD_ID} .ct-header-collapse:hover { background:rgba(255,255,255,.18); border-color:rgba(255,255,255,.42); }
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-header-collapse { display:inline-flex !important; }
-            #${DASHBOARD_ID}.is-panel-collapsed .ct-summary { cursor:default; }
+            #${DASHBOARD_ID}.is-panel-collapsed .ct-collapsed-bar { display:inline-flex !important; }
             #${DASHBOARD_ID} .ct-insights-panel { margin-top:10px; padding:10px 12px; border:1px solid rgba(148,163,184,.28); border-radius:10px; background:linear-gradient(180deg,rgba(15,23,42,.98),rgba(13,21,36,.98)); box-shadow:0 8px 22px rgba(0,0,0,.16); color:#f8fafc; }
             #${DASHBOARD_ID} .ct-insights-head { display:flex; align-items:center; justify-content:space-between; padding:2px 2px 7px; border-bottom:1px solid rgba(148,163,184,.18); margin-bottom:8px; }
             #${DASHBOARD_ID} .ct-insights-head strong { font-size:11px; font-weight:900; color:#f8fafc; letter-spacing:.08em; }
@@ -3310,7 +3392,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (!root) return;
         root.dataset.theme = state.theme;
         root.innerHTML = `
-            <div class="ct-shell">
+            <div class="ct-collapsed-bar" data-ref="collapsedExpandBar" hidden>
+                <span class="ct-collapsed-pill-tag">${DIALER} MONITOR</span>
+                <button type="button" class="ct-global-expand-btn" data-ref="globalExpandBtn" aria-label="Expand operations panel">Expand Dashboard</button>
+            </div>
+            <div class="ct-shell" data-ref="dashboardShell">
                 <header class="ct-summary">
                     <div class="ct-row">
                         <div class="ct-title">
@@ -3589,14 +3675,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 </div>
                             </div>
 
-                            <!-- B & C: Tables Grid -->
+                            <!-- B & C: Inventory & Decision Matrix -->
                             <div class="ct-lfi-tables-grid">
-                                <!-- B. Live Filter Inventory -->
+                                <!-- B. Live Filter Inventory (12 Operational Intelligence Columns, DIALER column removed) -->
                                 <div class="ct-lfi-card">
                                     <div class="ct-lfi-card-head">
                                         <div class="ct-lfi-card-head-left">
                                             <strong>Live Filter Inventory</strong>
-                                            <small data-ref="lfiInventoryNote">Sourced from /manager/live-filters</small>
+                                            <small data-ref="lfiInventoryNote">Sourced from /manager/live-filters & verified daily usage ledger (America/New_York)</small>
                                         </div>
                                         <div class="ct-lfi-filter-tabs" role="group" aria-label="Live Filter Inventory Status Filter" data-ref="lfiInventoryFilterGroup">
                                             <button type="button" class="ct-lfi-filter-btn is-selected" data-lfi-filter="active" aria-pressed="true">ACTIVE</button>
@@ -3604,43 +3690,81 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                             <button type="button" class="ct-lfi-filter-btn" data-lfi-filter="inactive" aria-pressed="false">INACTIVE</button>
                                         </div>
                                     </div>
-                                    <div class="ct-lfi-table-wrap">
-                                        <table class="ct-lfi-table">
+                                    <div class="ct-lfi-table-wrap" data-ref="lfiInventoryTableWrap">
+                                        <table class="ct-lfi-table ct-lfi-table-inventory">
                                             <thead>
                                                 <tr>
-                                                    <th>FILTER NAME</th>
-                                                    <th>ACTIVE STATUS</th>
-                                                    <th>AVAILABLE CONTACTS</th>
-                                                    <th>TOTAL MATCHING CONTACTS</th>
-                                                    <th>DIALER</th>
-                                                    <th>LAST OBSERVED</th>
-                                                    <th>FRESHNESS</th>
+                                                    <th>RANK</th>
+                                                    <th>LIVE FILTER</th>
+                                                    <th>STATUS</th>
+                                                    <th class="is-num">AVAILABLE LEADS</th>
+                                                    <th class="is-num">TOTAL MATCHING CONTACTS</th>
+                                                    <th class="is-num">RUNS TODAY</th>
+                                                    <th class="is-num">DIALS TODAY</th>
+                                                    <th class="is-num">HUMAN CONNECTS</th>
+                                                    <th class="is-num">CONNECT RATE</th>
+                                                    <th>LAST RUN</th>
+                                                    <th>PERFORMANCE</th>
+                                                    <th>COPY</th>
                                                 </tr>
                                             </thead>
                                             <tbody data-ref="lfiInventoryTableBody">
-                                                <tr><td colspan="7" class="ct-lfi-empty">No inventory observed yet. Open /manager/live-filters in CallTools to discover filters.</td></tr>
+                                                <tr><td colspan="12" class="ct-lfi-empty">Loading /manager/live-filters inventory…</td></tr>
                                             </tbody>
                                         </table>
                                     </div>
                                 </div>
 
-                                <!-- C. Campaign Assignment Matrix -->
+                                <!-- C. Campaign Assignment Matrix Decision Panel -->
                                 <div class="ct-lfi-card">
                                     <div class="ct-lfi-card-head">
-                                        <strong>Campaign Assignment Matrix</strong>
-                                        <small data-ref="lfiMatrixNote">Correlated with /manager/campaigns</small>
+                                        <div class="ct-lfi-card-head-left">
+                                            <strong>Campaign Assignment Matrix &amp; Decision Panel</strong>
+                                            <small data-ref="lfiMatrixNote">Correlated by numeric campaign ID with /manager/campaigns</small>
+                                        </div>
+                                        <div class="ct-lfi-filter-tabs" role="group" aria-label="Campaign Matrix Status Filter" data-ref="lfiMatrixFilterGroup">
+                                            <button type="button" class="ct-lfi-filter-btn is-selected" data-lfi-matrix-filter="active" aria-pressed="true">ACTIVE</button>
+                                            <button type="button" class="ct-lfi-filter-btn" data-lfi-matrix-filter="all" aria-pressed="false">ALL</button>
+                                            <button type="button" class="ct-lfi-filter-btn" data-lfi-matrix-filter="inactive" aria-pressed="false">INACTIVE</button>
+                                        </div>
                                     </div>
-                                    <div class="ct-lfi-table-wrap">
-                                        <table class="ct-lfi-table">
+
+                                    <!-- Priority 1: Currently Running Campaigns -->
+                                    <div class="ct-matrix-priority-block is-running-block" data-ref="lfiRunningCampaignsSection" aria-label="Running Campaigns Priority Section">
+                                        <div class="ct-matrix-subhead">
+                                            <strong>Priority 1 — RUNNING CAMPAIGNS</strong>
+                                            <small>Verified currently operational campaigns</small>
+                                        </div>
+                                        <div class="ct-lfi-empty">Evaluating running campaigns…</div>
+                                    </div>
+
+                                    <!-- Priority 2: Intelligence Recommendation -->
+                                    <div class="ct-matrix-priority-block is-reco-empty" data-ref="lfiRecommendationSection" aria-label="Intelligence Recommendation Section">
+                                        <div class="ct-matrix-subhead">
+                                            <strong>Priority 2 — INTELLIGENCE RECOMMENDATION — BEST ELIGIBLE ALTERNATIVE</strong>
+                                            <small>Read-only decision support (>= 30 verified dials &amp; Wilson LCB)</small>
+                                        </div>
+                                        <div class="ct-lfi-empty">Evaluating daily filter performance…</div>
+                                    </div>
+
+                                    <!-- Remaining Campaigns Table -->
+                                    <div class="ct-matrix-remaining-head">
+                                        <span>Remaining Campaigns</span>
+                                        <small data-ref="lfiRemainingCountNote">Non-running campaigns in active view</small>
+                                    </div>
+                                    <div class="ct-lfi-table-wrap" data-ref="lfiMatrixTableWrap">
+                                        <table class="ct-lfi-table ct-lfi-table-matrix">
                                             <thead>
                                                 <tr>
                                                     <th>CAMPAIGN</th>
                                                     <th>CAMPAIGN ID</th>
                                                     <th>STATE</th>
-                                                    <th>AGENTS</th>
-                                                    <th>CAMPAIGN LEAD POOL</th>
+                                                    <th class="is-num">AGENTS</th>
+                                                    <th class="is-num">WAITING</th>
+                                                    <th class="is-num">CAMPAIGN LEAD POOL</th>
                                                     <th>ASSIGNED LIVE FILTER</th>
-                                                    <th>FILTER COUNT</th>
+                                                    <th class="is-num">FILTER AVAIL. LEADS</th>
+                                                    <th class="is-num">FILTER TOTAL MATCHES</th>
                                                     <th>VERIFICATION SOURCE</th>
                                                     <th>LAST VERIFIED</th>
                                                     <th>FRESHNESS</th>
@@ -3648,7 +3772,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                                 </tr>
                                             </thead>
                                             <tbody data-ref="lfiMatrixTableBody">
-                                                <tr><td colspan="11" class="ct-lfi-empty">Waiting for campaign data…</td></tr>
+                                                <tr><td colspan="13" class="ct-lfi-empty">Waiting for campaign data…</td></tr>
                                             </tbody>
                                         </table>
                                     </div>
@@ -3867,9 +3991,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             lfiInventoryNote: root.querySelector('[data-ref="lfiInventoryNote"]'),
             lfiInventoryFilterGroup: root.querySelector('[data-ref="lfiInventoryFilterGroup"]'),
             lfiInventoryFilterButtons: Array.from(root.querySelectorAll("[data-lfi-filter]")),
+            lfiInventoryTableWrap: root.querySelector('[data-ref="lfiInventoryTableWrap"]'),
             lfiInventoryTableBody: root.querySelector('[data-ref="lfiInventoryTableBody"]'),
             lfiMatrixNote: root.querySelector('[data-ref="lfiMatrixNote"]'),
+            lfiMatrixFilterGroup: root.querySelector('[data-ref="lfiMatrixFilterGroup"]'),
+            lfiMatrixFilterButtons: Array.from(root.querySelectorAll("[data-lfi-matrix-filter]")),
+            lfiRunningCampaignsSection: root.querySelector('[data-ref="lfiRunningCampaignsSection"]'),
+            lfiRecommendationSection: root.querySelector('[data-ref="lfiRecommendationSection"]'),
+            lfiRemainingCountNote: root.querySelector('[data-ref="lfiRemainingCountNote"]'),
+            lfiMatrixTableWrap: root.querySelector('[data-ref="lfiMatrixTableWrap"]'),
             lfiMatrixTableBody: root.querySelector('[data-ref="lfiMatrixTableBody"]'),
+            dashboardShell: root.querySelector('[data-ref="dashboardShell"]'),
+            collapsedExpandBar: root.querySelector('[data-ref="collapsedExpandBar"]'),
+            globalExpandBtn: root.querySelector('[data-ref="globalExpandBtn"]'),
             lfiHistoryList: root.querySelector('[data-ref="lfiHistoryList"]'),
             search: root.querySelector(".ct-search input"),
             threshold: root.querySelector(".ct-threshold"),
@@ -3975,9 +4109,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         };
 
         refs.threshold.value = String(state.contactThreshold);
-        refs.collapse.textContent = state.allCollapsed ? "Expand" : "Collapse";
-        refs.collapse.setAttribute("aria-label", state.allCollapsed ? "Expand operations panel" : "Collapse operations panel");
-        root.classList.toggle("is-panel-collapsed", state.allCollapsed);
+        applyGlobalCollapseState(state.allCollapsed, false);
         if (refs.search && state.query) {
             refs.search.value = state.query;
         }
@@ -4214,13 +4346,15 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             writeStorage(THEME_KEY, state.theme);
         });
         refs.collapse.addEventListener("click", function () {
-            state.allCollapsed = !state.allCollapsed;
-            state.layout.collapsed = state.allCollapsed;
-            refs.collapse.textContent = state.allCollapsed ? "Expand" : "Collapse";
-        refs.collapse.setAttribute("aria-label", state.allCollapsed ? "Expand operations panel" : "Collapse operations panel");
-            root.classList.toggle("is-panel-collapsed", state.allCollapsed);
-            applyLayout(state.layout); persistLayout();
+            applyGlobalCollapseState(!state.allCollapsed, true);
         });
+        if (refs.globalExpandBtn) {
+            refs.globalExpandBtn.addEventListener("click", function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                applyGlobalCollapseState(false, true);
+            });
+        }
         if (refs.lfiToggleBtn) {
             refs.lfiToggleBtn.addEventListener("click", function () {
                 const isCollapsed = refs.lfiBody ? !refs.lfiBody.hidden : false;
@@ -4247,6 +4381,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     state.inventoryStatusFilter = nextView;
                     writeStorage(LFI_INVENTORY_FILTER_KEY, nextView);
                     syncLfiInventoryFilterButtons();
+                    updateLiveFilterIntelligence();
+                });
+            });
+        }
+        if (refs.lfiMatrixFilterButtons && refs.lfiMatrixFilterButtons.length) {
+            state.matrixStatusFilter = readMatrixFilter();
+            syncLfiMatrixFilterButtons();
+            refs.lfiMatrixFilterButtons.forEach(function (btn) {
+                btn.addEventListener("click", function () {
+                    const nextView = normalizeMatrixFilter(btn.dataset.lfiMatrixFilter);
+                    state.matrixStatusFilter = nextView;
+                    writeStorage(LFI_MATRIX_FILTER_KEY, nextView);
+                    syncLfiMatrixFilterButtons();
                     updateLiveFilterIntelligence();
                 });
             });
@@ -4398,6 +4545,68 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 }
                 setCopyButtonFeedback(refs.copyTransitionBtn, "is-copied", "✓ COPIED", "Copy Transition", false);
                 showActionNotice("Copied verified filter transition (" + snap.filterFrom + " → " + snap.filterTo + ").");
+            });
+        }
+        if (refs.lfiInventoryTableBody) {
+            refs.lfiInventoryTableBody.addEventListener("click", async function (event) {
+                const btn = event.target.closest("[data-lfi-copy-id]");
+                if (!btn) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (btn.dataset.copyInFlight === "1") return;
+                const copyId = String(btn.dataset.lfiCopyId || "");
+                const invRows = (state.lastLfiSummary && Array.isArray(state.lastLfiSummary.inventory)) ? state.lastLfiSummary.inventory : [];
+                const row = invRows.find(function (r) { return String(r.filterKey || r.id || r.name || "") === copyId; });
+                if (!row) {
+                    lfiRowCopyFeedback.set(copyId, { cls: "is-error", label: "COPY FAILED", until: Date.now() + 2400 });
+                    setCopyButtonFeedback(btn, "is-error", "COPY FAILED", "Copy");
+                    showActionNotice("Copy failed: row data no longer verified in current inventory snapshot.");
+                    return;
+                }
+                const formatted = window.CT && window.CT.formatInventoryRowCopy
+                    ? window.CT.formatInventoryRowCopy({
+                        filterName: row.name,
+                        availableLeads: row.availableLeads,
+                        runsToday: row.runsToday,
+                        availableLeadsState: row.availableLeadsState,
+                        runsState: row.runsState
+                    })
+                    : { ok: false, errorReason: "Copy formatter unavailable" };
+                if (!formatted.ok) {
+                    lfiRowCopyFeedback.set(copyId, { cls: "is-error", label: "COPY FAILED", until: Date.now() + 2400 });
+                    setCopyButtonFeedback(btn, "is-error", "COPY FAILED", "Copy");
+                    showActionNotice("Copy failed for Live Filter row: " + (formatted.errorReason || "Unavailable name"));
+                    return;
+                }
+                btn.dataset.copyInFlight = "1";
+                try {
+                    const writeRes = await window.CT.writeTextToClipboard(formatted.text);
+                    if (!writeRes.ok) {
+                        lfiRowCopyFeedback.set(copyId, { cls: "is-error", label: "COPY FAILED", until: Date.now() + 2400 });
+                        setCopyButtonFeedback(btn, "is-error", "COPY FAILED", "Copy");
+                        window.setTimeout(function () {
+                            const cur = lfiRowCopyFeedback.get(copyId);
+                            if (cur && cur.until <= Date.now()) {
+                                lfiRowCopyFeedback.delete(copyId);
+                                updateLiveFilterIntelligence();
+                            }
+                        }, 2450);
+                        showActionNotice("Clipboard copy failed for " + formatted.filterName + ": " + (writeRes.error || "Unknown error"));
+                        return;
+                    }
+                    lfiRowCopyFeedback.set(copyId, { cls: "is-copied", label: "✓ COPIED", until: Date.now() + 2400 });
+                    setCopyButtonFeedback(btn, "is-copied", "✓ COPIED", "Copy");
+                    window.setTimeout(function () {
+                        const cur = lfiRowCopyFeedback.get(copyId);
+                        if (cur && cur.until <= Date.now()) {
+                            lfiRowCopyFeedback.delete(copyId);
+                            updateLiveFilterIntelligence();
+                        }
+                    }, 2450);
+                    showActionNotice("Copied " + formatted.filterName + " (Available Leads: " + formatted.availableLeadsText + " · Runs Today: " + formatted.runsTodayText + ").");
+                } finally {
+                    delete btn.dataset.copyInFlight;
+                }
             });
         }
         if (refs.persistentGoalsContainer) {
@@ -4838,12 +5047,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         });
         refs.reset.addEventListener("click", function () {
             state.layout = defaultLayout();
-            state.allCollapsed = false;
-            state.layout.collapsed = false;
-            refs.collapse.textContent = "Collapse";
-            root.classList.remove("is-panel-collapsed");
-            applyLayout(state.layout);
-            persistLayout();
+            applyGlobalCollapseState(false, true);
             showActionNotice("Dashboard view auto-adjusted to screen.");
         });
         refs.list.addEventListener("click", function (event) {
@@ -5336,6 +5540,49 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         return event.button === undefined || event.button === 0;
     }
 
+    const lfiRowCopyFeedback = new Map();
+    let lastRenderedInvHtml = "";
+    let lastRenderedMatrixHtml = "";
+
+    function applyGlobalCollapseState(nextCollapsed, shouldPersist) {
+        const collapsed = Boolean(nextCollapsed);
+        if (collapsed && !state.allCollapsed) {
+            try {
+                state.sectionScroll = {
+                    inventoryTop: (refs && refs.lfiInventoryTableWrap) ? refs.lfiInventoryTableWrap.scrollTop : 0,
+                    matrixTop: (refs && refs.lfiMatrixTableWrap) ? refs.lfiMatrixTableWrap.scrollTop : 0,
+                    listTop: (refs && refs.list) ? refs.list.scrollTop : 0
+                };
+            } catch (e) {}
+        }
+        state.allCollapsed = collapsed;
+        state.layout.collapsed = collapsed;
+        if (root) {
+            root.classList.toggle("is-panel-collapsed", collapsed);
+        }
+        if (refs && refs.dashboardShell) refs.dashboardShell.hidden = collapsed;
+        if (refs && refs.collapsedExpandBar) refs.collapsedExpandBar.hidden = !collapsed;
+        if (refs && refs.operatingMenu && collapsed) {
+            refs.operatingMenu.hidden = true;
+            if (refs.operatingTrigger) refs.operatingTrigger.setAttribute("aria-expanded", "false");
+        }
+        if (refs && refs.collapse) {
+            refs.collapse.textContent = collapsed ? "Expand" : "Collapse";
+            refs.collapse.setAttribute("aria-label", collapsed ? "Expand operations panel" : "Collapse operations panel");
+        }
+        applyLayout(state.layout);
+        if (!collapsed && state.sectionScroll && refs) {
+            try {
+                if (refs.lfiInventoryTableWrap) refs.lfiInventoryTableWrap.scrollTop = state.sectionScroll.inventoryTop || 0;
+                if (refs.lfiMatrixTableWrap) refs.lfiMatrixTableWrap.scrollTop = state.sectionScroll.matrixTop || 0;
+                if (refs.list) refs.list.scrollTop = state.sectionScroll.listTop || 0;
+            } catch (e) {}
+        }
+        if (shouldPersist) {
+            persistLayout();
+        }
+    }
+
     function applyLayout(layout) {
         const next = normalizeLayout(layout);
         const zoom = (state && state.zoom) ? state.zoom : 1;
@@ -5353,11 +5600,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
 
         if (!root) return;
+        if (state.allCollapsed) {
+            root.style.left = "";
+            root.style.top = "";
+            root.style.right = "";
+            root.style.width = "";
+            root.style.height = "";
+            root.style.maxWidth = "";
+            root.style.maxHeight = "";
+            return;
+        }
         root.style.left = next.left + "px";
         root.style.top = next.top + "px";
         root.style.right = "auto";
         root.style.width = next.width + "px";
-        root.style.height = state.allCollapsed ? "auto" : next.height + "px";
+        root.style.height = next.height + "px";
         root.style.maxWidth = "calc((100vw - 10px) / " + zoom + ")";
         root.style.maxHeight = "calc((100vh - 10px) / " + zoom + ")";
     }
@@ -5365,6 +5622,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     function persistLayout() {
         state.layout.collapsed = state.allCollapsed;
         writeStorage(LAYOUT_KEY, JSON.stringify(state.layout));
+        writeStorage(GLOBAL_COLLAPSED_KEY, state.allCollapsed ? "1" : "0");
         writeStorage(LAYOUT_VERSION_KEY, String(LAYOUT_VERSION));
     }
 
@@ -5421,7 +5679,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     }
 
     function updateSummary(stats, filteredCount, ordered) {
-        updateConnectionState(Date.now());
+        const nowSummary = Date.now();
+        updateConnectionState(nowSummary);
+        const outboundAge = state.lastSuccessfulOutboundAt ? Math.max(0, Math.floor((nowSummary - state.lastSuccessfulOutboundAt) / 1000)) : null;
         const activeCampaigns = (stats.campaigns || state.campaigns || []).filter(function (c) { return c.__active === true; });
         const outboundTooltip = stats.outbound > 0
             ? "Total Outbound Attempts: " + formatNumber(stats.outbound) + "\n" +
@@ -8491,12 +8751,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
         }
         if (!lfi) return;
+        state.lastLfiSummary = lfi;
 
         const summary = lfi.summary || {};
         const inventory = lfi.inventory || [];
         const matrix = lfi.assignmentMatrix || [];
-        const history = lfi.changeHistory || [];
+        const runningCampaigns = Array.isArray(lfi.runningCampaigns) ? lfi.runningCampaigns : matrix.filter(function (m) { return m.isRunning; });
+        const recommendation = lfi.recommendation || { eligible: false, headline: "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA", reason: "Daily performance engine awaiting verified data." };
+        const ledgerMeta = lfi.dailyLedgerMeta || {};
         const health = lfi.health || {};
+        const nowMs = Date.now();
 
         // KPIs (6 Separated Cards)
         if (refs.lfiTotalFilters) setText(refs.lfiTotalFilters, formatNumber(summary.totalFilters));
@@ -8527,85 +8791,260 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
         }
 
-        // Validate persisted filter view (defaults cleanly to ACTIVE if corrupted or unset)
-        const currentView = readInventoryFilter();
-        state.inventoryStatusFilter = currentView;
+        // 1. Live Filter Inventory (Independent ACTIVE/ALL/INACTIVE view, 12 columns, NO DIALER column)
+        const currentInvView = readInventoryFilter();
+        state.inventoryStatusFilter = currentInvView;
         syncLfiInventoryFilterButtons();
         const filteredInventory = inventory.filter(function (f) {
-            if (currentView === "active") return f.status === "ACTIVE";
-            if (currentView === "inactive") return f.status === "INACTIVE";
+            if (currentInvView === "active") return f.status === "ACTIVE";
+            if (currentInvView === "inactive") return f.status === "INACTIVE";
             return true;
         });
 
         if (refs.lfiInventoryNote) {
+            const partialSuffix = ledgerMeta.partialDayCoverage && ledgerMeta.trackingStartedTimeStr
+                ? (" · Daily ledger since " + ledgerMeta.trackingStartedTimeStr + " " + (ledgerMeta.timezone || "America/New_York"))
+                : (" · Operational day " + (ledgerMeta.dateKey || "") + " (" + (ledgerMeta.timezone || "America/New_York") + ")");
             setText(refs.lfiInventoryNote, health.hasInventory
-                ? ("Showing " + filteredInventory.length + " of " + inventory.length + " (" + currentView.toUpperCase() + ") · Priority-ordered from /manager/live-filters")
-                : "Sourced from /manager/live-filters");
+                ? ("Showing " + filteredInventory.length + " of " + inventory.length + " (" + currentInvView.toUpperCase() + ") · Ranked by operational performance" + partialSuffix)
+                : "Sourced from /manager/live-filters & daily usage ledger");
         }
 
-        // Inventory Table (Presentation filtering only — CallTools & Summary KPIs unchanged)
         if (refs.lfiInventoryTableBody) {
-            if (inventory.length === 0) {
-                refs.lfiInventoryTableBody.innerHTML = '<tr><td colspan="7" class="ct-lfi-empty">No inventory observed yet. Open /manager/live-filters in CallTools to discover filters.</td></tr>';
+            let nextInvHtml = "";
+            if (!health.hasInventory && inventory.length === 0) {
+                nextInvHtml = '<tr><td colspan="12" class="ct-lfi-empty">Inventory has not loaded yet. Background observer is reading /manager/live-filters…</td></tr>';
             } else if (filteredInventory.length === 0) {
-                refs.lfiInventoryTableBody.innerHTML = '<tr><td colspan="7" class="ct-lfi-empty">No ' + escapeHtml(currentView.toUpperCase()) + ' live filters match this view. Switch to ALL to inspect all ' + inventory.length + ' filters.</td></tr>';
+                nextInvHtml = '<tr><td colspan="12" class="ct-lfi-empty">No ' + escapeHtml(currentInvView.toUpperCase()) + ' live filters match this view (' + inventory.length + ' total filters exist in inventory). Select ALL or another filter tab to inspect.</td></tr>';
             } else {
-                refs.lfiInventoryTableBody.innerHTML = filteredInventory.map(function (f) {
+                nextInvHtml = filteredInventory.map(function (f, idx) {
+                    const rowKey = String(f.filterKey || f.id || f.name || idx);
                     const statusClass = f.status === "ACTIVE" ? "is-active" : f.status === "INACTIVE" ? "is-inactive" : "is-unknown";
-                    const ageSec = f.observedAt ? Math.max(0, Math.floor((Date.now() - f.observedAt) / 1000)) : null;
-                    const timeStr = f.observedAt ? new Date(f.observedAt).toLocaleTimeString() : "—";
-                    const freshClass = ageSec !== null ? (ageSec < 15 ? "is-live" : ageSec <= 60 ? "is-recent" : "is-stale") : "is-waiting";
-                    const freshLabel = ageSec !== null ? (ageSec < 15 ? "LIVE (" + ageSec + "s ago)" : ageSec <= 60 ? "RECENT (" + formatAge(ageSec) + " ago)" : "STALE (" + formatAge(ageSec) + " ago)") : "NOT OBSERVED";
+                    const rankCls = f.rankingTier === 1 ? "is-tier-1" : f.rankingTier === 2 ? "is-tier-2" : "";
                     const runningNames = Array.isArray(f.assignedCampaigns) ? f.assignedCampaigns.map(function (c) { return c.campaignName + (c.campaignId ? " (#" + c.campaignId + ")" : ""); }).join(", ") : "";
-                    const runningTag = f.isAssignedToRunning ? '<span class="ct-lfi-running-tag" title="Authoritatively assigned to running campaign: ' + escapeHtml(runningNames) + '">RUNNING</span>' : '';
+                    const runningTag = f.isAssignedToRunning ? '<span class="ct-lfi-running-tag" title="Currently assigned to running campaign: ' + escapeHtml(runningNames) + '">RUNNING</span>' : '';
+
+                    const availCell = (f.availableLeads !== null && f.availableLeads !== undefined && f.availableLeadsState !== "NOT AVAILABLE")
+                        ? '<span class="ct-lfi-avail-num">' + escapeHtml(formatNumber(f.availableLeads)) + '</span>' + (f.availableLeadsState === "STALE" ? '<div class="ct-lfi-filter-submeta">Stale inv.</div>' : '')
+                        : '<span class="ct-lfi-unavail-label" title="Verified available leads not currently exposed">NOT AVAILABLE</span>';
+
+                    const totalMatchCell = (f.totalCount !== null && f.totalCount !== undefined && f.totalMatchingState !== "NOT AVAILABLE")
+                        ? '<span class="ct-lfi-match-num">' + escapeHtml(formatNumber(f.totalCount)) + '</span>'
+                        : '<span class="ct-lfi-unavail-label" title="Open /manager/live-filters to read Total Matching Contacts">NOT AVAILABLE</span>';
+
+                    const runsCell = (f.runsToday !== null && f.runsToday !== undefined && f.runsState !== "NOT AVAILABLE")
+                        ? '<span class="ct-lfi-num-strong" title="' + escapeHtml(f.runsNote || "") + '">' + escapeHtml(formatNumber(f.runsToday)) + '</span>' + (f.runsState === "PARTIAL_DAY" ? '<div class="ct-lfi-filter-submeta">since obs</div>' : '')
+                        : '<span class="ct-lfi-unavail-label" title="' + escapeHtml(f.runsNote || "Historical runs before tracking began are unavailable") + '">NOT AVAILABLE</span>';
+
+                    const dialsCell = (f.dialsToday !== null && f.dialsToday !== undefined && f.dialsState !== "NOT AVAILABLE" && f.dialsState !== "CONFLICT")
+                        ? '<span class="ct-lfi-num-strong">' + escapeHtml(formatNumber(f.dialsToday)) + '</span>'
+                        : '<span class="ct-lfi-unavail-label">' + escapeHtml(f.dialsState === "CONFLICT" ? "CONFLICT" : "NOT AVAILABLE") + '</span>';
+
+                    const humanCell = (f.humanConnectsToday !== null && f.humanConnectsToday !== undefined && f.dialsState !== "NOT AVAILABLE" && f.dialsState !== "CONFLICT")
+                        ? '<span class="ct-lfi-num-strong">' + escapeHtml(formatNumber(f.humanConnectsToday)) + '</span>'
+                        : '<span class="ct-lfi-unavail-label">' + escapeHtml(f.dialsState === "CONFLICT" ? "CONFLICT" : "NOT AVAILABLE") + '</span>';
+
+                    let rateCell = '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>';
+                    if (f.dialsState === "CONFLICT") {
+                        rateCell = '<span class="ct-lfi-unavail-label">CONFLICT</span>';
+                    } else if (f.connectRate !== null && f.connectRate !== undefined) {
+                        rateCell = '<span class="ct-lfi-num-strong">' + escapeHtml(f.connectRate.toFixed(1) + "%") + '</span><div class="ct-lfi-filter-submeta">' + escapeHtml(formatNumber(f.humanConnectsToday) + "/" + formatNumber(f.dialsToday)) + '</div>';
+                    } else if (f.dialsToday === 0) {
+                        rateCell = '<span class="ct-lfi-empty-val">— (0 dials)</span>';
+                    }
+
+                    const perfSub = f.wilsonLcb !== null
+                        ? ("95% LCB: " + f.wilsonLcb.toFixed(1) + "% · " + formatNumber(f.dialsToday) + " dials")
+                        : (f.dialsToday !== null && f.dialsToday < 30 && f.performanceClass === "INSUFFICIENT SAMPLE"
+                            ? (formatNumber(f.dialsToday) + "/30 min dials")
+                            : (f.isStaleInventory ? (f.invAgeSec + "s ago") : ""));
+
+                    const fb = lfiRowCopyFeedback.get(rowKey);
+                    const fbActive = fb && fb.until > nowMs;
+                    if (fb && !fbActive) lfiRowCopyFeedback.delete(rowKey);
+                    const btnCls = fbActive ? (" " + fb.cls) : "";
+                    const btnLabel = fbActive ? fb.label : "Copy";
+
                     return '<tr>' +
-                        '<td title="' + escapeHtml(f.name) + '"><strong>' + escapeHtml(f.name) + '</strong>' + runningTag + '</td>' +
+                        '<td class="ct-lfi-nowrap"><span class="ct-lfi-rank-pill ' + rankCls + '" title="Operational Tier ' + escapeHtml(f.rankingTier) + '">#' + escapeHtml(f.rank || (idx + 1)) + '</span></td>' +
+                        '<td class="ct-lfi-filter-cell" title="' + escapeHtml(f.name) + '"><strong>' + escapeHtml(f.name) + '</strong>' + runningTag + (f.id ? '<div class="ct-lfi-filter-submeta">Filter ID: #' + escapeHtml(f.id) + (runningNames ? ' · ' + escapeHtml(runningNames) : '') + '</div>' : (runningNames ? '<div class="ct-lfi-filter-submeta">' + escapeHtml(runningNames) : '')) + '</td>' +
                         '<td class="ct-lfi-nowrap"><span class="ct-lfi-badge ' + statusClass + '">' + escapeHtml(f.status) + '</span></td>' +
-                        '<td class="ct-lfi-nowrap" style="text-align:right;">' + formatNumber(f.count) + '</td>' +
-                        '<td class="ct-lfi-nowrap" style="text-align:right;">' + formatNumber(f.totalCount) + '</td>' +
-                        '<td class="ct-lfi-nowrap">' + escapeHtml(f.dialer) + '</td>' +
-                        '<td class="ct-lfi-nowrap" title="Observation time">' + escapeHtml(timeStr) + '</td>' +
-                        '<td class="ct-lfi-nowrap"><span class="ct-lfi-badge ' + freshClass + '">' + escapeHtml(freshLabel) + '</span></td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + availCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + totalMatchCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + runsCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + dialsCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + humanCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + rateCell + '</td>' +
+                        '<td class="ct-lfi-nowrap" title="Last observed run timestamp">' + escapeHtml(f.lastRunTimeStr || "Never today") + '</td>' +
+                        '<td class="ct-lfi-perf-cell" title="' + escapeHtml(f.performanceReason || "") + '"><span class="ct-lfi-badge ' + escapeHtml(f.performanceTone || "is-neutral") + '">' + escapeHtml(f.performanceClass || "NOT AVAILABLE") + '</span>' + (perfSub ? '<div class="ct-lfi-perf-sub">' + escapeHtml(perfSub) + '</div>' : '') + '</td>' +
+                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-lfi-row-copy-btn' + btnCls + '" data-lfi-copy-id="' + escapeHtml(rowKey) + '" title="Copy Live Filter, Available Leads, and Runs Today for this row">' + escapeHtml(btnLabel) + '</button></td>' +
                     '</tr>';
                 }).join("");
             }
+            if (nextInvHtml !== lastRenderedInvHtml) {
+                const prevScroll = refs.lfiInventoryTableWrap ? refs.lfiInventoryTableWrap.scrollTop : 0;
+                refs.lfiInventoryTableBody.innerHTML = nextInvHtml;
+                if (refs.lfiInventoryTableWrap) refs.lfiInventoryTableWrap.scrollTop = prevScroll;
+                lastRenderedInvHtml = nextInvHtml;
+            }
         }
 
-        // Matrix Table
-        if (refs.lfiMatrixTableBody) {
-            if (matrix.length === 0) {
-                refs.lfiMatrixTableBody.innerHTML = '<tr><td colspan="11" class="ct-lfi-empty">Waiting for campaign data…</td></tr>';
+        // 2. Campaign Assignment Matrix Decision Panel (Independent ACTIVE/ALL/INACTIVE view)
+        const currentMatrixView = readMatrixFilter();
+        state.matrixStatusFilter = currentMatrixView;
+        syncLfiMatrixFilterButtons();
+
+        if (refs.lfiMatrixNote) {
+            setText(refs.lfiMatrixNote, "Operational day " + (ledgerMeta.dateKey || "") + " (" + (ledgerMeta.timezone || "America/New_York") + ") · View: " + currentMatrixView.toUpperCase() + " (" + runningCampaigns.length + " running / " + matrix.length + " total campaigns)");
+        }
+
+        // Priority 1: Running Campaigns Section
+        if (refs.lfiRunningCampaignsSection) {
+            const visibleRunning = currentMatrixView === "inactive" ? [] : runningCampaigns;
+            let runningBodyHtml = "";
+            if (currentMatrixView === "inactive") {
+                runningBodyHtml = '<div class="ct-lfi-empty">No running campaigns match the INACTIVE view (' + runningCampaigns.length + ' campaign(s) currently running in ACTIVE view).</div>';
+            } else if (visibleRunning.length === 0) {
+                runningBodyHtml = '<div class="ct-lfi-empty">No campaigns are currently RUNNING on /manager/campaigns.</div>';
             } else {
-                refs.lfiMatrixTableBody.innerHTML = matrix.map(function (m) {
+                runningBodyHtml = '<div class="ct-running-cards-grid">' + visibleRunning.map(function (m) {
+                    const freshClass = m.freshness === "LIVE" ? "is-live" : m.freshness === "RECENT" ? "is-recent" : m.freshness === "STALE" ? "is-stale" : "is-waiting";
+                    const freshLabel = m.freshness === "LIVE" ? "LIVE (" + (m.ageSec || 0) + "s ago)" :
+                                       m.freshness === "RECENT" ? "RECENT (" + formatAge(m.ageSec) + " ago)" :
+                                       m.freshness === "STALE" ? "STALE (" + formatAge(m.ageSec) + " ago)" : "UNVERIFIED";
+                    const usageClass = m.usageStatus === "VERIFIED ACTIVE" ? "is-verified-active" :
+                                       (m.usageStatus === "STALE" || m.usageStatus === "CONFLICT" || m.usageStatus === "INACTIVE FILTER") ? "is-stale" :
+                                       m.usageStatus === "UNASSIGNED" ? "is-unassigned" : "is-unknown";
+                    const limitHtml = (m.limitations && m.limitations.length)
+                        ? '<div class="ct-reco-limits">Limitations: ' + escapeHtml(m.limitations.join(" · ")) + '</div>'
+                        : '';
+                    return '<div class="ct-running-campaign-card">' +
+                        '<div class="ct-running-card-top">' +
+                            '<div><strong>' + escapeHtml(m.campaignName) + '</strong> ' +
+                            (m.rawId ? '<span class="ct-campaign-id-badge">#' + escapeHtml(m.rawId) + '</span>' : '<span class="ct-campaign-id-badge is-unverified">Awaiting ID</span>') +
+                            '</div>' +
+                            '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
+                                '<span class="ct-lfi-badge is-running">' + escapeHtml(m.state) + '</span>' +
+                                '<span class="ct-lfi-badge ' + usageClass + '">' + escapeHtml(m.usageStatus) + '</span>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="ct-running-kv-grid">' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Agents</span><span class="ct-kv-val">' + (m.agentsKnown ? escapeHtml(formatNumber(m.agents)) : '<span class="ct-lfi-unavail-label">N/A</span>') + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Waiting Callers</span><span class="ct-kv-val">' + (m.waiting !== null && m.waiting !== undefined ? escapeHtml(formatNumber(m.waiting)) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Campaign Lead Pool</span><span class="ct-kv-val ct-lfi-lead-pool">' + (m.campaignLeadPool !== "UNAVAILABLE" ? escapeHtml(formatNumber(m.campaignLeadPool)) + ' Callable' : "NOT AVAILABLE") + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Assigned Live Filter</span><span class="ct-kv-val">' + escapeHtml(m.assignedFilter) + (m.filterId ? ' <small>(#' + escapeHtml(m.filterId) + ')</small>' : '') + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Filter Avail. Leads</span><span class="ct-kv-val ct-lfi-avail-num">' + (m.filterCount !== null ? escapeHtml(formatNumber(m.filterCount)) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Filter Total Matches</span><span class="ct-kv-val ct-lfi-match-num">' + (m.filterTotalMatches !== null && m.filterTotalMatches !== undefined ? escapeHtml(formatNumber(m.filterTotalMatches)) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Verification Source</span><span class="ct-kv-val">' + escapeHtml(m.verification) + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Last Verified</span><span class="ct-kv-val">' + escapeHtml(m.lastObservedTimeStr || "—") + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Assignment Freshness</span><span class="ct-kv-val"><span class="ct-lfi-badge ' + freshClass + '">' + escapeHtml(freshLabel) + '</span></span></div>' +
+                        '</div>' +
+                        limitHtml +
+                    '</div>';
+                }).join("") + '</div>';
+            }
+            const nextRunSecHtml = '<div class="ct-matrix-subhead"><strong>Priority 1 — RUNNING CAMPAIGNS (' + escapeHtml(String(visibleRunning.length)) + ')</strong><small>Current operational state on CallTools</small></div>' + runningBodyHtml;
+            if (refs.lfiRunningCampaignsSection.innerHTML !== nextRunSecHtml) {
+                refs.lfiRunningCampaignsSection.innerHTML = nextRunSecHtml;
+            }
+        }
+
+        // Priority 2: Intelligence Recommendation Section
+        if (refs.lfiRecommendationSection) {
+            let nextRecoHtml = "";
+            if (recommendation && recommendation.eligible) {
+                refs.lfiRecommendationSection.className = "ct-matrix-priority-block is-reco-block";
+                const campText = recommendation.eligibleCampaign
+                    ? (recommendation.eligibleCampaign.campaignName + (recommendation.eligibleCampaign.campaignId ? " (#" + recommendation.eligibleCampaign.campaignId + ")" : "") + " · " + recommendation.eligibleCampaign.state)
+                    : "Manual campaign selection";
+                const limitsHtml = (recommendation.limitations && recommendation.limitations.length)
+                    ? '<div class="ct-reco-limits">Limitations: ' + escapeHtml(recommendation.limitations.join(" · ")) + '</div>'
+                    : '';
+                nextRecoHtml =
+                    '<div class="ct-matrix-subhead"><strong>Priority 2 — INTELLIGENCE RECOMMENDATION — BEST ELIGIBLE ALTERNATIVE</strong><span class="ct-lfi-badge is-live">' + escapeHtml(recommendation.confidenceStatus || "VERIFIED") + '</span></div>' +
+                    '<div class="ct-reco-headline">' + escapeHtml(recommendation.headline || "RECOMMENDED ALTERNATIVE") + ': ' + escapeHtml(recommendation.filterName) + (recommendation.filterId ? ' (#' + escapeHtml(recommendation.filterId) + ')' : '') + '</div>' +
+                    '<div class="ct-running-kv-grid">' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Eligible Campaign</span><span class="ct-kv-val">' + escapeHtml(campText) + '</span></div>' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Available Leads</span><span class="ct-kv-val ct-lfi-avail-num">' + escapeHtml(formatNumber(recommendation.availableLeads)) + '</span></div>' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Dials Today</span><span class="ct-kv-val">' + escapeHtml(formatNumber(recommendation.dialsToday)) + '</span></div>' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Human Connects</span><span class="ct-kv-val">' + escapeHtml(formatNumber(recommendation.humanConnectsToday)) + '</span></div>' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Connect Rate (Wilson LCB)</span><span class="ct-kv-val">' + escapeHtml(recommendation.connectRate.toFixed(1) + "% (LCB " + recommendation.wilsonLcb.toFixed(1) + "%)") + '</span></div>' +
+                        '<div class="ct-kv-item"><span class="ct-kv-label">Runs Today / Last Run</span><span class="ct-kv-val">' + escapeHtml(formatNumber(recommendation.runsToday) + " · " + (recommendation.lastRunTimeStr || "—")) + '</span></div>' +
+                    '</div>' +
+                    '<div class="ct-reco-reason"><strong>Reason:</strong> ' + escapeHtml(recommendation.reason) + '</div>' +
+                    limitsHtml;
+            } else {
+                refs.lfiRecommendationSection.className = "ct-matrix-priority-block is-reco-empty";
+                nextRecoHtml =
+                    '<div class="ct-matrix-subhead"><strong>Priority 2 — INTELLIGENCE RECOMMENDATION — BEST ELIGIBLE ALTERNATIVE</strong><span class="ct-lfi-badge is-waiting">DECISION SUPPORT</span></div>' +
+                    '<div class="ct-reco-headline">' + escapeHtml((recommendation && recommendation.headline) || "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA") + '</div>' +
+                    '<div class="ct-reco-reason">' + escapeHtml((recommendation && recommendation.reason) || "No alternative filter currently satisfies verified sample (>= 30 dials) and performance evidence criteria.") + '</div>';
+            }
+            if (refs.lfiRecommendationSection.innerHTML !== nextRecoHtml) {
+                refs.lfiRecommendationSection.innerHTML = nextRecoHtml;
+            }
+        }
+
+        // Remaining Campaigns Table (strictly deduplicated against Running Campaigns above)
+        const runningIds = new Set(runningCampaigns.map(function (r) { return String(r.rawId || r.campaignId || "").trim(); }).filter(Boolean));
+        const remainingAll = matrix.filter(function (m) {
+            const cidKey = String(m.rawId || m.campaignId || "").trim();
+            return !runningIds.has(cidKey);
+        });
+        const remainingFiltered = remainingAll.filter(function (m) {
+            if (currentMatrixView === "active") return Boolean(m.active && !m.isInactive);
+            if (currentMatrixView === "inactive") return Boolean(m.isInactive || !m.active);
+            return true;
+        });
+
+        if (refs.lfiRemainingCountNote) {
+            setText(refs.lfiRemainingCountNote, "Showing " + remainingFiltered.length + " non-running campaign(s) in " + currentMatrixView.toUpperCase() + " view (running campaigns displayed above without duplication)");
+        }
+
+        if (refs.lfiMatrixTableBody) {
+            let nextMatrixHtml = "";
+            if (matrix.length === 0) {
+                nextMatrixHtml = '<tr><td colspan="13" class="ct-lfi-empty">Waiting for /manager/campaigns data…</td></tr>';
+            } else if (remainingFiltered.length === 0) {
+                const msg = currentMatrixView === "active" && runningCampaigns.length > 0
+                    ? ("All " + runningCampaigns.length + " currently ACTIVE campaign(s) are shown above under RUNNING CAMPAIGNS. Switch Matrix view to ALL or INACTIVE to inspect " + remainingAll.length + " inactive campaign(s).")
+                    : ("No remaining campaigns match the " + currentMatrixView.toUpperCase() + " view.");
+                nextMatrixHtml = '<tr><td colspan="13" class="ct-lfi-empty">' + escapeHtml(msg) + '</td></tr>';
+            } else {
+                nextMatrixHtml = remainingFiltered.map(function (m) {
                     const stateClass = m.state === "RUNNING" ? "is-running" : "is-idle";
                     const usageClass = m.usageStatus === "VERIFIED ACTIVE" ? "is-verified-active" :
-                                       (m.usageStatus === "STALE" || m.usageStatus === "STALE (ACTIVE)") ? "is-stale" :
+                                       (m.usageStatus === "STALE" || m.usageStatus === "CONFLICT" || m.usageStatus === "INACTIVE FILTER") ? "is-stale" :
                                        m.usageStatus === "UNASSIGNED" ? "is-unassigned" : "is-unknown";
                     const freshClass = m.freshness === "LIVE" ? "is-live" : m.freshness === "RECENT" ? "is-recent" : m.freshness === "STALE" ? "is-stale" : "is-waiting";
                     const freshLabel = m.freshness === "LIVE" ? "LIVE (" + (m.ageSec || 0) + "s ago)" :
                                        m.freshness === "RECENT" ? "RECENT (" + formatAge(m.ageSec) + " ago)" :
-                                       m.freshness === "STALE" ? "STALE (" + formatAge(m.ageSec) + " ago)" : "NOT OBSERVED";
+                                       m.freshness === "STALE" ? "STALE (" + formatAge(m.ageSec) + " ago)" : "UNVERIFIED";
 
                     return '<tr>' +
                         '<td title="' + escapeHtml(m.campaignName) + '"><strong>' + escapeHtml(m.campaignName) + '</strong></td>' +
                         '<td>' + (m.rawId ? escapeHtml(m.rawId) : '<span class="ct-campaign-id-badge is-unverified">Awaiting ID</span>') + '</td>' +
                         '<td><span class="ct-lfi-badge ' + stateClass + '">' + escapeHtml(m.state) + '</span></td>' +
-                        '<td style="text-align:right;">' + formatNumber(m.agents) + '</td>' +
-                        '<td style="text-align:right;"><span class="ct-lfi-lead-pool" title="Campaign callable lead pool in active dialer queue">' + (m.campaignLeadPool !== "UNAVAILABLE" ? formatNumber(m.campaignLeadPool) : "—") + '</span> <small class="ct-pool-tag">Callable</small></td>' +
-                        '<td title="' + escapeHtml(m.assignedFilter || "None") + '"><strong>' + escapeHtml(m.assignedFilter || "None") + '</strong></td>' +
-                        '<td style="text-align:right;">' + (m.filterCount !== null ? '<span class="ct-lfi-filter-count" title="Filter-matching contacts from targeting snapshot">' + formatNumber(m.filterCount) + '</span>' : '<span class="ct-lfi-empty-val">—</span>') + '</td>' +
+                        '<td class="is-num">' + (m.agentsKnown ? formatNumber(m.agents) : '<span class="ct-lfi-unavail-label">N/A</span>') + '</td>' +
+                        '<td class="is-num">' + (m.waiting !== null && m.waiting !== undefined ? formatNumber(m.waiting) : '<span class="ct-lfi-unavail-label">N/A</span>') + '</td>' +
+                        '<td class="is-num"><span class="ct-lfi-lead-pool" title="Campaign callable lead pool">' + (m.campaignLeadPool !== "UNAVAILABLE" ? formatNumber(m.campaignLeadPool) : "—") + '</span> <small class="ct-pool-tag">Callable</small></td>' +
+                        '<td class="ct-lfi-filter-cell" title="' + escapeHtml(m.assignedFilter || "None") + '"><strong>' + escapeHtml(m.assignedFilter || "None") + '</strong>' + (m.filterId ? '<div class="ct-lfi-filter-submeta">ID: #' + escapeHtml(m.filterId) + '</div>' : '') + '</td>' +
+                        '<td class="is-num">' + (m.filterCount !== null ? '<span class="ct-lfi-filter-count">' + formatNumber(m.filterCount) + '</span>' : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</td>' +
+                        '<td class="is-num">' + (m.filterTotalMatches !== null && m.filterTotalMatches !== undefined ? '<span class="ct-lfi-match-num">' + formatNumber(m.filterTotalMatches) + '</span>' : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</td>' +
                         '<td><span class="ct-lfi-source">' + escapeHtml(m.verification) + '</span></td>' +
-                        '<td>' + escapeHtml(m.lastObservedTimeStr || "—") + '</td>' +
+                        '<td class="ct-lfi-nowrap">' + escapeHtml(m.lastObservedTimeStr || "—") + '</td>' +
                         '<td><span class="ct-lfi-badge ' + freshClass + '">' + escapeHtml(freshLabel) + '</span></td>' +
                         '<td><span class="ct-lfi-badge ' + usageClass + '">' + escapeHtml(m.usageStatus) + '</span></td>' +
                     '</tr>';
                 }).join("");
             }
+            if (nextMatrixHtml !== lastRenderedMatrixHtml) {
+                const prevMatrixScroll = refs.lfiMatrixTableWrap ? refs.lfiMatrixTableWrap.scrollTop : 0;
+                refs.lfiMatrixTableBody.innerHTML = nextMatrixHtml;
+                if (refs.lfiMatrixTableWrap) refs.lfiMatrixTableWrap.scrollTop = prevMatrixScroll;
+                lastRenderedMatrixHtml = nextMatrixHtml;
+            }
         }
-
-// Verified Change History removed from dashboard per directive
-
-        // Data Health section removed from dashboard per directive
     }
 
     function updateInboundPanel() {
