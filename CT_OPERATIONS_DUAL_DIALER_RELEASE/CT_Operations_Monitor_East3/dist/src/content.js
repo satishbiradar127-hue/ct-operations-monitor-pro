@@ -22,6 +22,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     const LIVE_FILTERS_INVENTORY_KEY = "ct_east3_live_filters_inventory_v1";
     const FILTER_ID_MAP_KEY = "ct_east3_filter_id_map_v1";
     const SALES_DOM_FEED_KEY = "ct_east3_sales_dom_feed_v1";
+    const CONTACT_TAGS_CACHE_KEY = "ct_east3_contact_tags_cache_v1";
+    let lastContactTagsSig = "";
+    let lastContactTagsWriteAt = 0;
     const SALES_MONITOR_PARAM = "ct_sales_monitor";
     const SALES_IFRAME_ID = "ct-operations-hidden-sales-feed-east3";
     const SALES_PROBE_INTERVAL_MS = 30000;
@@ -51,6 +54,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         if (path === "/manager/live-filters" || path.startsWith("/manager/live-filters")) return "live_filters";
         if (path === "/manager/live-agent-report" || path.startsWith("/manager/live-agent-report")) return "live_agent_report";
         if (path === "/manager/recent-calls" || path.startsWith("/manager/recent-calls")) return "recent_calls";
+        if (path === "/manager/contacts" || path.startsWith("/manager/contacts")) return "contacts";
         if (path === "/manager/goals" || path.startsWith("/manager/goals")) return "goals";
         if (path === "/manager/opportunities" || path.startsWith("/manager/opportunities")) return "opportunities";
         return "other";
@@ -89,9 +93,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     function isCampaignEditPage() { return currentRoute() === "campaign_edit"; }
     function isQueuesPage() { return currentRoute() === "queues"; }
     function isLiveFiltersPage() { return currentRoute() === "live_filters"; }
+    function isContactsPage() { return currentRoute() === "contacts"; }
     function isSalesMonitorRoute() {
         const r = currentRoute();
-        return r === "live_agent_report" || r === "recent_calls" || r === "goals" || r === "opportunities";
+        return r === "live_agent_report" || r === "recent_calls" || r === "contacts" || r === "goals" || r === "opportunities";
     }
     function isBackgroundSalesFrame() {
         return isSalesMonitorRoute() &&
@@ -821,10 +826,74 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         return next;
     }
 
+    function readStoredContactTagsCache() {
+        try {
+            const raw = localStorage.getItem(CONTACT_TAGS_CACHE_KEY);
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (parsed && typeof parsed === "object" && parsed.items && typeof parsed.items === "object") {
+                return parsed;
+            }
+        } catch (e) {}
+        return { dialer: EDITION, version: 1, updatedAt: 0, items: {} };
+    }
+
+    function observeContactTagsDom() {
+        if (!window.CTParser || !window.CTParser.readContactTagsDialog || isCallToolsLoginPage()) return null;
+        if (isBackgroundCampaignEditFrame() || isBackgroundLiveFiltersFrame() || isBackgroundCampaignsFrame() || isBackgroundSalesFrame()) return null;
+        const obs = window.CTParser.readContactTagsDialog(document);
+        if (!obs || !obs.contactId) return null;
+
+        const now = Date.now();
+        const sig = obs.contactId + "|" + (obs.tagsObserved ? "T" : "F") + "|" + (obs.tags || []).join("|") + "|" + (obs.listIdField || "");
+        if (sig === lastContactTagsSig && (now - lastContactTagsWriteAt) < 2500) {
+            return obs;
+        }
+        lastContactTagsSig = sig;
+        lastContactTagsWriteAt = now;
+
+        const cache = readStoredContactTagsCache();
+        if (!cache.items || typeof cache.items !== "object") cache.items = {};
+        const cid = String(obs.contactId).trim();
+        const prev = cache.items[cid];
+
+        // Never overwrite verified Tags panel observations with an observation where the Tags drawer wasn't opened yet
+        if (!obs.tagsObserved && prev && prev.tagsObserved) {
+            return obs;
+        }
+
+        cache.dialer = EDITION;
+        cache.version = 1;
+        cache.updatedAt = now;
+        cache.items[cid] = {
+            dialer: EDITION,
+            contactId: cid,
+            tagsObserved: Boolean(obs.tagsObserved),
+            tags: obs.tagsObserved ? (obs.tags || []).slice() : (prev && Array.isArray(prev.tags) ? prev.tags.slice() : []),
+            listIdField: obs.listIdField || (prev && prev.listIdField) || null,
+            source: obs.source || "CONTACT_TAGS_DOM",
+            observedAt: obs.observedAt || now,
+            validationStatus: obs.validationStatus || (obs.tagsObserved ? "VERIFIED" : "TAGS_PANEL_NOT_OPEN")
+        };
+
+        try { localStorage.setItem(CONTACT_TAGS_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
+        try {
+            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.set({ [CONTACT_TAGS_CACHE_KEY]: cache });
+            }
+        } catch (e) {}
+        try {
+            window.dispatchEvent(new CustomEvent("CT_EAST_3_CONTACT_TAGS_UPDATED", { detail: cache.items[cid] }));
+            document.dispatchEvent(new CustomEvent("CT_EAST_3_CONTACT_TAGS_UPDATED", { detail: cache.items[cid] }));
+        } catch (e) {}
+        return cache.items[cid];
+    }
+
     function observeSalesDomPage() {
         const route = currentRoute();
         if (!isSalesMonitorRoute() || !window.CTParser || isCallToolsLoginPage()) return;
         const now = Date.now();
+        observeContactTagsDom();
+
         let rows = [];
         let patch = null;
         if (route === "live_agent_report" && window.CTParser.readLiveAgentReport) {
@@ -837,11 +906,36 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             };
         } else if (route === "recent_calls" && window.CTParser.readRecentCalls) {
             rows = window.CTParser.readRecentCalls(document);
-            if (!rows.length) return;
+            const rcMeta = window.CTParser.readRecentCallsMeta ? window.CTParser.readRecentCallsMeta(document) : null;
+            const tablePresent = Boolean(document.querySelector("table"));
+            if (!rows.length && !(rcMeta && (rcMeta.hasSaleDispositionFilter || rcMeta.hasTodayOnlyFilter || rcMeta.totalResultsCount === 0)) && !tablePresent) {
+                return;
+            }
+            const stored = readStoredSalesFeed();
+            const isBg = isBackgroundSalesFrame();
+            const isFilteredView = Boolean(rcMeta && (rcMeta.hasSaleDispositionFilter || rcMeta.hasTodayOnlyFilter));
+            // Protect foreground operator filtered SALE rows from being overwritten by unfiltered background iframe scans
+            let mergedRows = rows.slice(0, 250);
+            if (isBg && !isFilteredView && stored.recentCallsMeta && (stored.recentCallsMeta.hasSaleDispositionFilter || stored.recentCallsMeta.hasTodayOnlyFilter) && Array.isArray(stored.recentCallsFiltered) && stored.recentCallsFiltered.length > 0) {
+                const seenCallKey = new Set();
+                const callKeyFn = (r) => [r.callId || "", r.contactId || "", r.startTimeText || "", r.endTimeText || "", r.agentName || ""].join("|");
+                mergedRows = [];
+                stored.recentCallsFiltered.concat(rows.slice(0, 250)).forEach((r) => {
+                    if (!r) return;
+                    const k = callKeyFn(r);
+                    if (!seenCallKey.has(k)) {
+                        seenCallKey.add(k);
+                        mergedRows.push(r);
+                    }
+                });
+                mergedRows = mergedRows.slice(0, 300);
+            }
             patch = {
-                recentCalls: rows.slice(0, 120),
+                recentCalls: mergedRows,
+                recentCallsFiltered: isFilteredView ? rows.slice(0, 250) : (Array.isArray(stored.recentCallsFiltered) ? stored.recentCallsFiltered : []),
+                recentCallsMeta: (isBg && !isFilteredView && stored.recentCallsMeta && stored.recentCallsMeta.hasSaleDispositionFilter) ? stored.recentCallsMeta : rcMeta,
                 lastRecentCallsAt: now,
-                recentCallsObservedFromBg: isBackgroundSalesFrame()
+                recentCallsObservedFromBg: isBg
             };
         } else if (route === "goals" && window.CTParser.readGoalAchievements) {
             rows = window.CTParser.readGoalAchievements(document);
@@ -857,10 +951,12 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 opportunitiesRows: rows.slice(0, 100),
                 lastOppsAt: now
             };
+        } else if (route === "contacts") {
+            return;
         }
         if (!patch) return;
 
-        const sig = route + "|" + JSON.stringify(rows.slice(0, 40));
+        const sig = route + "|" + JSON.stringify(rows.slice(0, 60)) + "|" + JSON.stringify(patch.recentCallsMeta || {});
         if (sig === lastSalesSig && (now - lastSalesWriteAt) < 4000) {
             return;
         }

@@ -1549,15 +1549,29 @@ window.CTParser = {
             const startTimeText = readCol(row, ["cdk-column-start", "mat-column-start"], ["start"]);
             const endTimeText = readCol(row, ["cdk-column-end", "mat-column-end"], ["end"]);
             const durationText = readCol(row, ["cdk-column-duration", "mat-column-duration"], ["duration"]);
-            const callLengthText = readCol(row, ["cdk-column-billsec", "mat-column-billsec"], ["call length"]);
+            const callLengthText = readCol(row, ["cdk-column-billsec", "mat-column-billsec", "cdk-column-call_length", "mat-column-call-length"], ["call length"]);
             const liveFilter = readCol(row, ["cdk-column-live_filter", "mat-column-live_filter"], ["live filter"]);
             const transferredTo = readCol(row, ["cdk-column-transferred_to", "mat-column-transferred_to"], ["transferred to"]);
             const queueName = readCol(row, ["cdk-column-queue", "mat-column-queue"], ["queue"]);
             const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
             if (!contactId && !startTimeText && !createdOnText) return null;
 
+            // Extract any native immutable call identifier exposed by row attributes or action controls
+            let callId = (row.getAttribute && (row.getAttribute("data-call-id") || row.getAttribute("data-call-uuid") || row.getAttribute("data-id") || row.getAttribute("data-record-id"))) || null;
+            if (!callId && row.querySelectorAll) {
+                const ctrlEls = Array.from(row.querySelectorAll("a[href], [routerlink], [ng-reflect-router-link], button[data-id], button[data-call-id], a[data-call-id]"));
+                for (const el of ctrlEls) {
+                    const direct = (el.getAttribute && (el.getAttribute("data-call-id") || el.getAttribute("data-call-uuid") || el.getAttribute("data-id"))) || "";
+                    if (direct && /^[a-z0-9_-]{4,}$/i.test(direct.trim())) { callId = direct.trim(); break; }
+                    const hrefVal = (el.getAttribute && (el.getAttribute("href") || el.getAttribute("routerlink") || el.getAttribute("ng-reflect-router-link"))) || "";
+                    const mHref = hrefVal.match(/\/(?:calls?|recent-calls|recordings)\/([a-z0-9_-]{5,})/i);
+                    if (mHref) { callId = mHref[1]; break; }
+                }
+            }
+
             const isSaleDisposition = Boolean(callDisposition && /\b(sale|sold)\b/i.test(callDisposition));
             return {
+                callId: callId ? String(callId).trim() : null,
                 contactId: contactId || null,
                 campaignName: campaignName || null,
                 agentName: agentName || null,
@@ -1566,7 +1580,7 @@ window.CTParser = {
                 callType: callType || null,
                 startTimeText: startTimeText || null,
                 endTimeText: endTimeText || null,
-                durationText: durationText || callLengthText || null,
+                durationText: durationText || null,
                 callLengthText: callLengthText || null,
                 liveFilter: liveFilter || null,
                 transferredTo: transferredTo || null,
@@ -1577,6 +1591,243 @@ window.CTParser = {
                 source: "RECENT_CALLS_DOM"
             };
         }).filter(Boolean);
+    },
+
+    /**
+     * Read-only metadata parser for /manager/recent-calls filter chips & pagination state.
+     * Exposes whether Call Disposition: SALE and Today's Calls Only: true are visibly applied,
+     * plus visible pagination coverage so multi-page or >100 record gaps are disclosed honestly.
+     */
+    readRecentCallsMeta(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return null;
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const now = Date.now();
+
+        const chipTexts = Array.from(targetDoc.querySelectorAll("mat-chip, .mat-chip, .mat-mdc-chip, [class*='filter-chip'], [class*='mat-standard-chip']"))
+            .filter(notDash)
+            .map(el => String(el.innerText || el.textContent || "").replace(/\s*(cancel|close|✕|×)\s*$/i, "").replace(/\s+/g, " ").trim())
+            .filter(Boolean);
+
+        const hasSaleDispositionFilter = chipTexts.some(t => /call\s*disposition\s*:\s*sale\b/i.test(t));
+        const hasTodayOnlyFilter = chipTexts.some(t => /today'?s\s*calls\s*only\s*:\s*(true|yes|1)\b/i.test(t));
+
+        let totalResultsCount = null;
+        const totalEl = Array.from(targetDoc.querySelectorAll(".paginator-total, [class*='paginator-total'], .mat-paginator-range-label"))
+            .filter(notDash)[0];
+        if (totalEl) {
+            const txt = String(totalEl.innerText || totalEl.textContent || "").replace(/\s+/g, " ").trim();
+            const mRes = txt.match(/([0-9,]+)\s*results?/i) || txt.match(/of\s+([0-9,]+)/i);
+            if (mRes) {
+                const n = parseInt(mRes[1].replace(/,/g, ""), 10);
+                if (Number.isFinite(n)) totalResultsCount = n;
+            }
+        }
+
+        let currentPage = 1;
+        const pageBtns = Array.from(targetDoc.querySelectorAll(".paginator button, .paginator a, .pagination button, .pagination a"))
+            .filter(notDash);
+        for (const btn of pageBtns) {
+            const cls = String(btn.className || "").toLowerCase();
+            const txt = String(btn.innerText || btn.textContent || "").trim();
+            if ((cls.includes("active") || cls.includes("current") || cls.includes("selected") || btn.getAttribute("aria-current") === "page") && /^[0-9]+$/.test(txt)) {
+                currentPage = parseInt(txt, 10) || 1;
+                break;
+            }
+        }
+        const nextBtn = pageBtns.find(b => /next/i.test(String(b.innerText || b.getAttribute("aria-label") || "")));
+        const hasNextPage = Boolean(nextBtn && !nextBtn.disabled && nextBtn.getAttribute("aria-disabled") !== "true" && !String(nextBtn.className || "").toLowerCase().includes("disabled"));
+
+        let pageSize = null;
+        const pageControls = Array.from(targetDoc.querySelectorAll(".paginator-page-controls, .mat-paginator-page-size-select")).filter(notDash)[0];
+        if (pageControls && typeof pageControls.querySelector === "function") {
+            const activeSize = pageControls.querySelector(".mat-select-value-text, .selected, [aria-selected='true'], select");
+            const sizeTxt = activeSize ? String(activeSize.value || activeSize.innerText || activeSize.textContent || "").trim() : "";
+            if (/^[0-9]+$/.test(sizeTxt)) pageSize = parseInt(sizeTxt, 10);
+        }
+
+        const visibleRows = targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row").length;
+        const partialPagination = Boolean(hasNextPage || currentPage > 1 || (totalResultsCount !== null && totalResultsCount > visibleRows));
+
+        return {
+            dialer: "EAST-3",
+            filterChips: chipTexts,
+            hasSaleDispositionFilter,
+            hasTodayOnlyFilter,
+            totalResultsCount,
+            visibleRowCount: visibleRows,
+            currentPage,
+            pageSize,
+            hasNextPage,
+            partialPagination,
+            observedAt: now,
+            source: "RECENT_CALLS_DOM"
+        };
+    },
+
+    /**
+     * Read-only DOM parser for naturally opened CallTools Edit Contact modal / page and its right-side Tags panel.
+     * Strictly verifies exact numeric Contact ID and requires the dedicated Tags panel heading before extracting tags,
+     * preventing Phone Numbers badges (DNC, FDNC, DO NOT SMS, MOBILE) from ever being misread as contact tags.
+     */
+    readContactTagsDialog(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return null;
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east3, [id^='ct-operations-dashboard']"));
+        const now = Date.now();
+
+        const path = (typeof window !== "undefined" && window.location && window.location.pathname) ? window.location.pathname : "";
+        const dialogs = Array.from(targetDoc.querySelectorAll("mat-dialog-container, [role='dialog'], .cdk-overlay-pane .modal, .cdk-overlay-pane > *, .modal-dialog"))
+            .filter(notDash)
+            .filter(el => {
+                const txt = String(el.innerText || el.textContent || "");
+                return /edit\s*contact|contact\s*details|\btags\b/i.test(txt);
+            });
+
+        const rootContainers = dialogs.length
+            ? dialogs
+            : (/\/manager\/contacts\b/i.test(path) ? [targetDoc.body].filter(Boolean) : []);
+        if (!rootContainers.length) return null;
+
+        const cleanTagText = (raw) => String(raw || "")
+            .replace(/\s*(cancel|close|clear|remove|delete|×|✕|✖)\s*$/i, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        for (const container of rootContainers) {
+            // 1. Extract exact numeric Contact ID inside this container or URL
+            let contactId = null;
+            const urlMatch = String(path || "").match(/\/manager\/contacts\/(?:edit\/)?([0-9]{4,})/i);
+            if (urlMatch) contactId = urlMatch[1];
+
+            if (!contactId) {
+                const attrCid = container.getAttribute && (container.getAttribute("data-contact-id") || container.getAttribute("data-id"));
+                if (attrCid && /^[0-9]{4,}$/.test(attrCid.trim())) contactId = attrCid.trim();
+            }
+
+            // Look for labelled "ID" field inside Edit Contact form ("ID \n 55996367" or input[name="id"])
+            if (!contactId) {
+                const idInput = container.querySelector("input[name='id'], input[formcontrolname='id']");
+                if (idInput && /^[0-9]{4,}$/.test(String(idInput.value || "").trim())) {
+                    contactId = String(idInput.value).trim();
+                }
+            }
+            if (!contactId) {
+                const allEls = Array.from(container.querySelectorAll("div, span, p, td, th, label, mat-form-field"));
+                for (const el of allEls) {
+                    const txt = String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+                    const m = txt.match(/^(?:contact\s*)?id\s*[:#]?\s*([0-9]{5,})$/i);
+                    if (m) { contactId = m[1]; break; }
+                    if (/^(?:contact\s*)?id\s*[:#]?$/i.test(txt)) {
+                        const nextSib = el.nextElementSibling;
+                        const sibTxt = nextSib ? String(nextSib.innerText || nextSib.textContent || "").trim() : "";
+                        if (/^[0-9]{5,}$/.test(sibTxt)) { contactId = sibTxt; break; }
+                    }
+                }
+            }
+            if (!contactId) {
+                const fullText = String(container.innerText || container.textContent || "");
+                const lineMatch = fullText.match(/(?:^|\r?\n)\s*ID\s*[:\t\r\n ]+\s*([0-9]{5,})\b/i);
+                if (lineMatch) contactId = lineMatch[1];
+            }
+            if (!contactId || !/^[0-9]{4,}$/.test(contactId)) continue;
+
+            // Optional List ID input (corroborating metadata only — never replaces Tags)
+            let listIdField = null;
+            const listInput = Array.from(container.querySelectorAll("input, [data-field='list_id']")).find(inp => {
+                const nm = String((inp.getAttribute && (inp.getAttribute("name") || inp.getAttribute("formcontrolname"))) || "").toLowerCase();
+                if (nm === "list_id" || nm === "listid") return true;
+                const lbl = inp.closest && inp.closest("mat-form-field, .form-group, div") && inp.closest("mat-form-field, .form-group, div").querySelector("label, mat-label");
+                return Boolean(lbl && /^list\s*id$/i.test(String(lbl.innerText || lbl.textContent || "").trim()));
+            });
+            if (listInput) {
+                const lv = String(listInput.value !== undefined ? listInput.value : (listInput.innerText || "")).trim();
+                if (lv) listIdField = lv;
+            }
+
+            // 2. Locate dedicated right-side Tags panel ONLY (reject Phone Numbers pane!)
+            let tagsPanel = null;
+            const headingCandidates = Array.from(container.querySelectorAll("h1, h2, h3, h4, strong, .title, .panel-title, .drawer-title, [class*='header'], span, div"));
+            for (const h of headingCandidates) {
+                if (h.children && h.children.length > 2) continue;
+                const hTxt = String(h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
+                if (/^tags$/i.test(hTxt)) {
+                    const sec = h.closest("section, mat-drawer, mat-sidenav, .tags-panel, [class*='tags'], [class*='panel'], [class*='right'], .col-md-4, .col-md-3, div");
+                    if (sec && sec !== container) {
+                        const secTxt = String(sec.innerText || "");
+                        if (!/phone\s*numbers/i.test(secTxt)) {
+                            tagsPanel = sec;
+                            break;
+                        }
+                    }
+                    // Fallback: inspect direct parent if sec === container
+                    if (!tagsPanel && h.parentElement && h.parentElement !== container) {
+                        const pTxt = String(h.parentElement.innerText || "");
+                        if (!/phone\s*numbers/i.test(pTxt)) {
+                            tagsPanel = h.parentElement.parentElement && !/phone\s*numbers/i.test(String(h.parentElement.parentElement.innerText || ""))
+                                ? h.parentElement.parentElement
+                                : h.parentElement;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!tagsPanel) {
+                tagsPanel = container.querySelector("[data-tags-panel], .contact-tags-panel, .tags-drawer, app-contact-tags");
+            }
+
+            if (!tagsPanel) {
+                return {
+                    dialer: "EAST-3",
+                    contactId,
+                    tagsObserved: false,
+                    tags: [],
+                    listIdField,
+                    source: "EDIT_CONTACT_DOM",
+                    observedAt: now,
+                    validationStatus: "TAGS_PANEL_NOT_OPEN"
+                };
+            }
+
+            // Extract tag chip texts strictly within verified Tags panel
+            const chipEls = Array.from(tagsPanel.querySelectorAll(
+                "mat-chip, .mat-chip, .mat-mdc-chip, [class*='tag-chip'], [class*='tag-pill'], [class*='tag-item'], .badge, .pill"
+            ));
+            const rawTags = [];
+            const seen = new Set();
+            chipEls.forEach((el) => {
+                // Skip container elements that hold multiple chips
+                if (el.querySelector && el.querySelector("mat-chip, .mat-chip, .mat-mdc-chip")) return;
+                // Extract primary text excluding mat-icon / button children text
+                let txt = "";
+                const clone = el.cloneNode ? el.cloneNode(true) : null;
+                if (clone && clone.querySelectorAll) {
+                    clone.querySelectorAll("mat-icon, button, .mat-chip-remove, [class*='remove'], [class*='delete']").forEach(ic => ic.remove());
+                    txt = cleanTagText(clone.innerText || clone.textContent || "");
+                } else {
+                    txt = cleanTagText(el.innerText || el.textContent || "");
+                }
+                if (!txt || /^(tags|\+|cancel|close|save|edit)$/i.test(txt)) return;
+                if (/^(dnc|fdnc|do not sms|mobile)$/i.test(txt)) return;
+                const k = txt.toLowerCase();
+                if (!seen.has(k)) {
+                    seen.add(k);
+                    rawTags.push(txt);
+                }
+            });
+
+            return {
+                dialer: "EAST-3",
+                contactId,
+                tagsObserved: true,
+                tags: rawTags,
+                listIdField,
+                source: "CONTACT_TAGS_DOM",
+                observedAt: now,
+                validationStatus: rawTags.length > 0 ? "VERIFIED" : "VERIFIED_EMPTY"
+            };
+        }
+        return null;
     },
 
     /**

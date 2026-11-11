@@ -621,8 +621,147 @@ CT.normalizeLfiInventorySearch = function (raw) {
 };
 
 /**
- * Format a single verified Sales / Goal record for clipboard copy.
- * Strictly preserves NOT AVAILABLE for any unverified or unexposed field.
+ * Parse a CallTools duration string ("51:35", "01:02:15", "00:12") into integer seconds.
+ * Returns null if missing or unparseable (never coerces missing durations to 0).
+ */
+CT.parseDurationSeconds = function (raw) {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!s || /^(—|-|n\/a|unknown|unavailable|not\s+available)$/i.test(s)) return null;
+    const hms = s.match(/^([0-9]{1,3}):([0-5]?[0-9]):([0-5]?[0-9])$/);
+    if (hms) {
+        return (parseInt(hms[1], 10) * 3600) + (parseInt(hms[2], 10) * 60) + parseInt(hms[3], 10);
+    }
+    const ms = s.match(/^([0-9]{1,4}):([0-5]?[0-9])$/);
+    if (ms) {
+        return (parseInt(ms[1], 10) * 60) + parseInt(ms[2], 10);
+    }
+    const secOnly = s.match(/^([0-9]+)\s*s(?:ec(?:onds?)?)?$/i);
+    if (secOnly) return parseInt(secOnly[1], 10);
+    return null;
+};
+
+/**
+ * Extract verified 3-digit Room strictly from a genuine numeric Opener ID on the call record
+ * (e.g. "Opener 7025012" -> "702", "Opener 5775006" -> "577", "4845002" -> "484").
+ * Never derives Room from phone numbers, Contact IDs, Campaign IDs, or names without a numeric Opener ID.
+ */
+CT.extractOpenerRoom = function (agentNameOrId, context) {
+    const raw = String(agentNameOrId || "").replace(/\s+/g, " ").trim();
+    if (!raw || /^(—|-|unknown|unavailable|not\s+available|n\/a)$/i.test(raw)) {
+        return { valid: false, room: null, openerId: null, reason: "Missing Opener ID on call record" };
+    }
+    if (/\+[0-9]{10,}/.test(raw)) {
+        return { valid: false, room: null, openerId: null, reason: "Rejected phone-like string as Opener ID" };
+    }
+    const matches = [];
+    const re = /(?:^|\b(?:opener|agent|rep|closer|user)\s*#?|\s)#?([0-9]{4,9})(?=\b|$)/gi;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+        matches.push(m[1]);
+    }
+    if (!matches.length && /^[0-9]{4,9}$/.test(raw)) {
+        matches.push(raw);
+    }
+    if (!matches.length) {
+        return { valid: false, room: null, openerId: null, reason: "Opener field contains no genuine numeric Opener ID" };
+    }
+    if (matches.length > 1 && new Set(matches.map(x => x.slice(0, 3))).size > 1) {
+        return { valid: false, room: null, openerId: null, reason: "Ambiguous multiple Opener IDs: " + matches.join(", ") };
+    }
+    const openerId = matches[0];
+    if (context && context.contactId && String(context.contactId).trim() === openerId) {
+        return { valid: false, room: null, openerId: null, reason: "Numeric token matches Contact ID, not Opener ID" };
+    }
+    return {
+        valid: true,
+        room: openerId.slice(0, 3),
+        openerId: openerId,
+        reason: null
+    };
+};
+
+/**
+ * Separate Contact Tags from the CallTools Edit Contact -> Tags panel into:
+ * - categorical lead-list tags (e.g. "TS FRESH", "NP NP" -> "TS FRESH – NP NP")
+ * - numeric/descriptor tags (e.g. "64726111013 11.3k 5-10m 20261111" -> Tag "647")
+ * Flags multiple conflicting numeric tag prefixes as ambiguous for human review rather than guessing.
+ */
+CT.classifyContactTags = function (rawTags) {
+    const list = Array.isArray(rawTags) ? rawTags.map(t => String(t || "").replace(/\s+/g, " ").trim()).filter(Boolean) : [];
+    const categoricalListTags = [];
+    const numericTagCandidates = [];
+    const otherTags = [];
+
+    const PHONE_OR_SYSTEM_FLAGS = /^(dnc|fdnc|do not sms|mobile|landline|tags|none|n\/a)$/i;
+    list.forEach((tagText) => {
+        if (PHONE_OR_SYSTEM_FLAGS.test(tagText)) {
+            otherTags.push(tagText);
+            return;
+        }
+        // Numeric/descriptor tag pattern: leads with >= 5 digits OR 3+ digits with list-batch metadata (e.g. "64726111013 11.3k 5-10m 20261111")
+        const standaloneDate = /^20[2-3][0-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])$/.test(tagText);
+        const leadNumMatch = !standaloneDate ? tagText.match(/^#?([0-9]{3,})(?:\b|\s|$)/) : null;
+        const hasLongId = Boolean(leadNumMatch && leadNumMatch[1].length >= 5);
+        const hasBatchMeta = Boolean(leadNumMatch && /\b([0-9]+(?:\.[0-9]+)?k|[0-9]+-[0-9]+m|20[2-3][0-9]{5})\b/i.test(tagText));
+
+        if (leadNumMatch && (hasLongId || hasBatchMeta || /^[0-9]{3,14}$/.test(tagText))) {
+            numericTagCandidates.push({
+                rawTag: tagText,
+                numericId: leadNumMatch[1],
+                tagCode: leadNumMatch[1].slice(0, 3)
+            });
+            return;
+        }
+
+        // Categorical lead-list tag (e.g. "TS FRESH", "NP NP", "FRESH LEAD") — must contain alphabetic characters
+        if (/[a-z]{2,}/i.test(tagText)) {
+            categoricalListTags.push(tagText);
+        } else {
+            otherTags.push(tagText);
+        }
+    });
+
+    const distinctTagCodes = Array.from(new Set(numericTagCandidates.map(c => c.tagCode)));
+    const ambiguousNumericTags = distinctTagCodes.length > 1;
+    const tagCode = (!ambiguousNumericTags && distinctTagCodes.length === 1) ? distinctTagCodes[0] : null;
+    const fullNumericTag = (!ambiguousNumericTags && numericTagCandidates.length > 0) ? numericTagCandidates[0].rawTag : (numericTagCandidates.length ? numericTagCandidates.map(c => c.rawTag).join("; ") : null);
+    const combinedLeadList = categoricalListTags.length > 0 ? categoricalListTags.join(" \u2013 ") : null;
+
+    return {
+        rawTags: list,
+        categoricalListTags,
+        combinedLeadList,
+        numericTagCandidates,
+        distinctTagCodes,
+        ambiguousNumericTags,
+        tagCode,
+        fullNumericTag,
+        otherTags
+    };
+};
+
+/**
+ * Format Start–End timestamp strings cleanly for compact WhatsApp lines
+ * (e.g. "Nov 11, 2026, 11:26 AM" + "Nov 11 2026, 12:09 PM" -> "11:26 AM–12:09 PM").
+ */
+CT.formatShortCallWindow = function (startText, endText) {
+    const extractClock = (txt) => {
+        const s = String(txt || "").replace(/\s+/g, " ").trim();
+        if (!s) return null;
+        const m = s.match(/([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\s*[AP]M)\b/i);
+        if (m) return m[1].toUpperCase().replace(/\s+/, " ");
+        return s;
+    };
+    const st = extractClock(startText);
+    const en = extractClock(endText);
+    if (!st && !en) return null;
+    if (st && en) return st + "\u2013" + en;
+    return st || en;
+};
+
+/**
+ * Format a single verified Sales / Goal record for diagnostic clipboard copy.
+ * Strictly preserves NOT AVAILABLE / LEAD LIST: NOT VERIFIED for any unverified field.
  */
 CT.formatSaleEventCopy = function (sale) {
     const s = sale && typeof sale === "object" ? sale : {};
@@ -636,24 +775,28 @@ CT.formatSaleEventCopy = function (sale) {
         : (s.detectedAt && Number.isFinite(Number(s.detectedAt)) ? CT.formatOperationalTime(Number(s.detectedAt), CT.EAST3_TIMEZONE) : "NOT AVAILABLE");
     return [
         "TS DIALER \u2013 VERIFIED SALE RECORD",
+        "Eligibility: " + valOrNA(s.eligibilityDecision || "HOLD"),
+        "Call Type: " + (s.isInbound ? "INBOUND" : valOrNA(s.callType || "OUTBOUND")),
         "Campaign: " + valOrNA(s.campaignName),
-        "Agent: " + valOrNA(s.agentName),
+        "Opener / User: " + valOrNA(s.agentName),
         "Room: " + valOrNA(s.room),
         "Contact ID: " + valOrNA(s.contactId),
-        "Status / Type: " + valOrNA(s.statusLabel || s.saleType || "SALE"),
-        "Tag: " + valOrNA(s.tag),
-        "List / Lead File: " + valOrNA(s.listName || s.listId),
+        "Status / Disposition: " + valOrNA(s.statusLabel || s.callDisposition || "SALE"),
+        "Tag: " + valOrNA(s.tag) + (s.fullNumericTag ? " (" + s.fullNumericTag + ")" : ""),
+        "Lead List: " + (s.leadList ? valOrNA(s.leadList) : "LEAD LIST: NOT VERIFIED"),
         "Live Filter: " + valOrNA(s.liveFilter),
         "Start Time: " + valOrNA(s.startTimeText),
         "End Time: " + valOrNA(s.endTimeText),
-        "Duration: " + valOrNA(s.durationText),
+        "Duration (Primary): " + valOrNA(s.durationText) + (s.callLengthText ? " | Call Length: " + s.callLengthText : ""),
         "Recorded / Detected: " + recordedText,
         "Source: " + valOrNA(s.source || s.verificationCoverage || "NOT AVAILABLE")
     ].join("\n");
 };
 
 /**
- * Format full WhatsApp Sales / Goal Update payload from verified sales & aggregate disclosures.
+ * Format the compact WhatsApp Sales Update strictly from eligible verified INCLUDE sales.
+ * Excludes HOLD & EXCLUDE candidates, excludes phone numbers, omits fabricated fallbacks,
+ * preserves Type: INBOUND and associated lead lists, and discloses when eligible records are missing.
  */
 CT.formatSalesReportCopy = function (opts) {
     const cfg = opts && typeof opts === "object" ? opts : {};
@@ -664,71 +807,134 @@ CT.formatSalesReportCopy = function (opts) {
         try {
             dateLabel = new Intl.DateTimeFormat("en-US", {
                 timeZone: tz,
-                weekday: "short",
-                month: "short",
-                day: "numeric",
+                month: "2-digit",
+                day: "2-digit",
                 year: "numeric"
             }).format(new Date(now));
         } catch (e) {
             dateLabel = CT.getOperationalDateKey(now, tz);
         }
     }
-    const valOrNA = function (v) {
+
+    const allCandidates = Array.isArray(cfg.allCandidates) ? cfg.allCandidates : [];
+    const rawSales = Array.isArray(cfg.eligibleSales)
+        ? cfg.eligibleSales
+        : (Array.isArray(cfg.sales) ? cfg.sales : allCandidates);
+
+    const holdCount = Number.isFinite(Number(cfg.holdCount))
+        ? Number(cfg.holdCount)
+        : allCandidates.filter(s => s && s.eligibilityDecision === "HOLD").length;
+    const excludeCount = Number.isFinite(Number(cfg.excludeCount))
+        ? Number(cfg.excludeCount)
+        : allCandidates.filter(s => s && s.eligibilityDecision === "EXCLUDE").length;
+
+    const missingReasons = [];
+    const seenCallKeys = new Set();
+    const eligible = [];
+
+    const hasVal = (v) => {
         const str = v !== null && v !== undefined ? String(v).trim() : "";
-        if (!str || /^(—|-|unknown|unavailable|n\/a)$/i.test(str)) return "NOT AVAILABLE";
-        return str;
+        return Boolean(str && !/^(—|-|unknown|unavailable|n\/a|not\s+available|lead\s+list:\s*not\s+verified)$/i.test(str));
     };
-    const sales = Array.isArray(cfg.sales) ? cfg.sales : [];
-    const aggChanges = Array.isArray(cfg.aggregateGoalChanges) ? cfg.aggregateGoalChanges : [];
-    const lines = [
-        "TS DIALER \u2013 SALES UPDATE",
-        "\ud83d\udcc5 " + dateLabel,
-        "Verified Sales Today: " + sales.length
-    ];
-    if (cfg.trackingStartedAt && Number.isFinite(Number(cfg.trackingStartedAt))) {
-        lines.push("Tracking Active Since: " + CT.formatOperationalTime(Number(cfg.trackingStartedAt), tz));
-    }
-    if (cfg.verificationCoverage) {
-        lines.push("Verification Coverage: " + String(cfg.verificationCoverage));
+
+    rawSales.forEach((s) => {
+        if (!s || typeof s !== "object") return;
+        const dec = String(s.eligibilityDecision || (s.verifiedComplete ? "INCLUDE" : "")).toUpperCase();
+        if (dec === "HOLD" || dec === "EXCLUDE") return;
+        // Require verified Room, Tag, Start/End, Duration, Lead List unless caller passed an explicitly pre-verified INCLUDE record with complete fields
+        const timeWin = CT.formatShortCallWindow(s.startTimeText, s.endTimeText);
+        const listLabel = s.leadList || s.listName;
+        if (!hasVal(s.room) || !hasVal(s.tag) || !hasVal(timeWin) || !hasVal(s.durationText) || !hasVal(listLabel)) {
+            const missing = [];
+            if (!hasVal(s.room)) missing.push("Room");
+            if (!hasVal(s.tag)) missing.push("Tag");
+            if (!hasVal(timeWin)) missing.push("Time window");
+            if (!hasVal(s.durationText)) missing.push("Duration");
+            if (!hasVal(listLabel)) missing.push("Lead List");
+            missingReasons.push((s.contactId ? "Contact #" + s.contactId + ": " : "") + "missing " + missing.join(", "));
+            return;
+        }
+        const dedupKey = String(s.callKey || s.eventId || [s.contactId || "", s.startTimeText || "", s.endTimeText || ""].join("|"));
+        if (seenCallKeys.has(dedupKey)) return;
+        seenCallKeys.add(dedupKey);
+        eligible.push(Object.assign({}, s, { _timeWin: timeWin, _listLabel: String(listLabel).trim() }));
+    });
+
+    const numEmoji = function (n) {
+        const map = ["0️⃣", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"];
+        return (n >= 1 && n <= 10) ? map[n] : ("#" + n);
+    };
+
+    if (eligible.length === 0) {
+        const limitationParts = [];
+        if (holdCount > 0) limitationParts.push(holdCount + " candidate(s) on HOLD awaiting Contact Tags / field verification");
+        if (excludeCount > 0) limitationParts.push(excludeCount + " candidate(s) EXCLUDED");
+        if (missingReasons.length > 0) limitationParts.push(missingReasons.slice(0, 3).join("; "));
+        const errMsg = limitationParts.length > 0
+            ? "Cannot build verified WhatsApp report yet: " + limitationParts.join(" · ") + ". Open Edit Contact \u2192 Tags on Recent Calls or review candidates."
+            : "No verified eligible sales recorded yet for " + dateLabel + ".";
+        return {
+            ok: false,
+            incomplete: holdCount > 0 || missingReasons.length > 0,
+            dateLabel,
+            salesCount: 0,
+            holdCount,
+            excludeCount,
+            missingReasons,
+            error: errMsg,
+            text: ""
+        };
     }
 
-    if (sales.length === 0) {
-        if (aggChanges.length > 0) {
-            const totalAggDelta = aggChanges.reduce(function (acc, item) { return acc + (Number(item && item.increase) || 0); }, 0);
-            lines.push("");
-            lines.push("Aggregate goal counter increased (+" + totalAggDelta + ") \u2014 individual event details unavailable");
-        } else {
-            lines.push("");
-            lines.push("No verified individual sales detected yet today.");
+    // Order chronologically by start timestamp or detection order so SALE 01, SALE 02 stay stable
+    const ordered = eligible.slice().sort((a, b) => {
+        const ta = Number(a.callStartMs || a.firstDetectedAt || a.detectedAt || 0);
+        const tb = Number(b.callStartMs || b.firstDetectedAt || b.detectedAt || 0);
+        if (ta !== tb) return ta - tb;
+        return String(a.contactId || "").localeCompare(String(b.contactId || ""));
+    });
+
+    const lines = [
+        "\ud83d\udcca *TS DIALER \u2013 SALES UPDATE*",
+        "\ud83d\udcc5 *" + dateLabel + "*"
+    ];
+
+    ordered.forEach((s, idx) => {
+        const seqNum = String(idx + 1).padStart(2, "0");
+        const parts = [
+            numEmoji(idx + 1) + " *SALE " + seqNum + "*"
+        ];
+        if (s.isInbound || String(s.saleDirection || "").toUpperCase() === "INBOUND") {
+            parts.push("Type: *INBOUND*");
         }
-    } else {
-        sales.forEach(function (s, idx) {
-            const recordedText = s.eventCreatedOnText
-                ? valOrNA(s.eventCreatedOnText)
-                : (s.detectedAt && Number.isFinite(Number(s.detectedAt)) ? CT.formatOperationalTime(Number(s.detectedAt), tz) : "NOT AVAILABLE");
-            lines.push("");
-            lines.push("#" + (idx + 1) + " | " + valOrNA(s.campaignName) + " | Agent: " + valOrNA(s.agentName));
-            lines.push("Status: " + valOrNA(s.statusLabel || s.saleType || "SALE") + " | Contact ID: " + valOrNA(s.contactId));
-            lines.push("Room: " + valOrNA(s.room) + " | Tag: " + valOrNA(s.tag));
-            lines.push("Call Window: " + valOrNA(s.startTimeText) + " \u2013 " + valOrNA(s.endTimeText) + " (" + valOrNA(s.durationText) + ")");
-            lines.push("List / Lead File: " + valOrNA(s.listName || s.listId) + " | Live Filter: " + valOrNA(s.liveFilter));
-            lines.push("Recorded / Detected: " + recordedText + " [" + valOrNA(s.source) + "]");
-        });
-        if (aggChanges.length > 0) {
-            const unattributed = aggChanges.filter(function (g) { return !g.matchedToVerifiedEvent; });
-            if (unattributed.length > 0) {
-                const deltaSum = unattributed.reduce(function (acc, item) { return acc + (Number(item && item.increase) || 0); }, 0);
-                lines.push("");
-                lines.push("Aggregate goal counter increased (+" + deltaSum + ") \u2014 individual event details unavailable");
-            }
-        }
+        parts.push("Room: *" + String(s.room).trim() + "*");
+        parts.push("Tag: *" + String(s.tag).trim() + "*");
+        parts.push("Time: *" + s._timeWin + "*");
+        parts.push("Duration: *" + String(s.durationText).trim() + "*");
+        parts.push("List: *" + s._listLabel + "*");
+        lines.push("");
+        lines.push(parts.join(" | "));
+    });
+
+    let limitationNotice = null;
+    if (holdCount > 0 || missingReasons.length > 0) {
+        const notes = [];
+        if (holdCount > 0) notes.push(holdCount + " HOLD candidate(s) withheld from report");
+        if (excludeCount > 0) notes.push(excludeCount + " EXCLUDED candidate(s) omitted");
+        if (missingReasons.length > 0) notes.push("incomplete: " + missingReasons.slice(0, 2).join("; "));
+        limitationNotice = notes.join(" · ");
     }
 
     return {
         ok: true,
-        dateLabel: dateLabel,
-        salesCount: sales.length,
-        aggregateCount: aggChanges.length,
+        incomplete: false,
+        partialNotice: Boolean(limitationNotice),
+        limitationNotice,
+        dateLabel,
+        salesCount: ordered.length,
+        holdCount,
+        excludeCount,
+        missingReasons,
         text: lines.join("\n")
     };
 };

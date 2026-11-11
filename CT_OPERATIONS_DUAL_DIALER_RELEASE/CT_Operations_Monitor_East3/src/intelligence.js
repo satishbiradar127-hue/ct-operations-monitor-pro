@@ -69,7 +69,9 @@
         },
         outbound_wait_time: {
             direction: "OUTBOUND",
-            metric: "Worst Wait Time",
+            metric: "Agent Wait Time (Now)",
+            sourceField: "Agent Wait Time (Seconds) -> Now (/manager/campaigns)",
+            unit: "sec",
             minBaseline: 15,
             increaseAbs: 25,      // +25s spike AND +50% surge
             increasePct: 0.50,
@@ -79,9 +81,9 @@
             isCumulativeCounter: false,
             severity: "critical",
             confirmationsRequired: 2,
-            description: "Holding delays and queue starvation",
-            impact: "Escalating hold times degrade answer conversion and drive immediate prospect hang-ups.",
-            recommendedAction: "Focus the highest-wait campaign in Outbound Operations and check agent post-call wrap or pacing."
+            description: "Campaign holding delays and queue starvation",
+            impact: "Escalating prospect wait times degrade answer conversion and drive immediate hang-ups.",
+            recommendedAction: "Inspect agent readiness, wrap time, and dialing channels per agent on the affected campaign."
         },
         outbound_callers_waiting: {
             direction: "OUTBOUND",
@@ -218,6 +220,13 @@
             this.VERIFIED_FILTERS_KEY = this.prefix + "verified_campaign_filters_v1";
             this.CHANGE_HISTORY_KEY = this.prefix + "live_filter_change_history_v1";
             this.DAILY_LEDGER_KEY = this.prefix + "daily_filter_ledger_v1";
+            this.CONTACT_TAGS_CACHE_KEY = this.prefix + "contact_tags_cache_v1";
+            this.SALES_LEDGER_KEY = this.prefix + "sales_ledger_v1";
+            this.SALES_POLICY_DEFAULTS = {
+                shortDurationReviewSec: 60,
+                durationMismatchToleranceSec: 15,
+                contactTagsStaleMs: 12 * 60 * 60 * 1000
+            };
 
             // In-Memory State
             this.baselines = {};
@@ -1487,13 +1496,102 @@
                 this.resolveAlertsByStatus("NO AGENT CAPACITY");
             }
 
-            // Check Monitored Outbound Operational Aggregates
+            // Check Monitored Outbound Operational Aggregates + Per-Campaign Attributed Wait Time
             this.evaluateOperationalMetric("outbound_campaigns_count", activeCampaigns.length, "OUTBOUND", "ALL", "Active Campaigns", now, timeStr);
             this.evaluateOperationalMetric("outbound_leads_inventory", totalLeads, "OUTBOUND", "ALL", "Lead Inventory", now, timeStr);
             this.evaluateOperationalMetric("outbound_abandoned", totalAbandoned, "OUTBOUND", "ALL", "Total Abandoned", now, timeStr);
-            this.evaluateOperationalMetric("outbound_wait_time", worstWait, "OUTBOUND", "ALL", "Worst Wait Delay", now, timeStr);
+            this.evaluateOutboundWaitAttribution(activeCampaigns, worstWait, now, timeStr);
             this.evaluateOperationalMetric("outbound_callers_waiting", totalWaiting, "OUTBOUND", "ALL", "Callers Waiting", now, timeStr);
             this.evaluateOperationalMetric("outbound_agents_logged_in", totalAgents, "OUTBOUND", "ALL", "Total Agents Logged In", now, timeStr);
+        }
+
+        /**
+         * Evaluate outbound wait-time strictly per numeric Campaign ID wherever the DOM exposes
+         * campaign-level Agent Wait Time (Now), never attributing global wait guesses to an unrelated campaign.
+         */
+        evaluateOutboundWaitAttribution(activeCampaigns, aggregateWorstWait, now, timeStr) {
+            if (!Array.isArray(activeCampaigns) || !activeCampaigns.length) return;
+            const attributedCampaigns = [];
+            const unattributableRows = [];
+
+            activeCampaigns.forEach((c) => {
+                if (!c) return;
+                const rawWait = (c.waitNow !== undefined && c.waitNow !== null && c.waitNow !== "")
+                    ? Number(c.waitNow)
+                    : ((c.__waitNow !== undefined && c.__waitNow !== null && c.__waitNow !== "") ? Number(c.__waitNow) : null);
+                if (!Number.isFinite(rawWait)) return;
+
+                const rawIdStr = String(c.rawId || (c.id && /^[0-9]+$/.test(String(c.id)) ? c.id : "")).trim();
+                const isVerifiedCid = /^[0-9]+$/.test(rawIdStr);
+                const waiters = (c.waiting !== undefined && c.waiting !== null && c.waiting !== "" && Number.isFinite(Number(c.waiting)))
+                    ? Number(c.waiting)
+                    : ((c.__waitingAvailable && Number.isFinite(Number(c.__waiting))) ? Number(c.__waiting) : null);
+
+                if (isVerifiedCid) {
+                    attributedCampaigns.push({
+                        campaignId: rawIdStr,
+                        campaignName: String(c.name || ("Campaign " + rawIdStr)).trim(),
+                        waitNow: rawWait,
+                        waitToday: (c.waitToday !== undefined && c.waitToday !== null && c.waitToday !== "" && Number.isFinite(Number(c.waitToday))) ? Number(c.waitToday) : null,
+                        waitingCallers: waiters
+                    });
+                } else {
+                    unattributableRows.push({
+                        waitNow: rawWait,
+                        waitingCallers: waiters
+                    });
+                }
+            });
+
+            if (attributedCampaigns.length > 0) {
+                attributedCampaigns.forEach((entry) => {
+                    this.evaluateOperationalMetric(
+                        "outbound_wait_time",
+                        entry.waitNow,
+                        "OUTBOUND",
+                        entry.campaignId,
+                        entry.campaignName,
+                        now,
+                        timeStr,
+                        {
+                            attributionStatus: "VERIFIED",
+                            campaignId: entry.campaignId,
+                            campaignName: entry.campaignName,
+                            waitingCallers: entry.waitingCallers,
+                            waitMetricName: "Agent Wait Time (Now)",
+                            waitMetricSource: "CallTools /manager/campaigns DOM",
+                            unit: "sec"
+                        }
+                    );
+                });
+                return;
+            }
+
+            // Source exposed only unattributable wait value(s) without numeric Campaign ID -> explicitly disclose NOT VERIFIED
+            if (unattributableRows.length > 0 || Number.isFinite(aggregateWorstWait)) {
+                const val = unattributableRows.length > 0
+                    ? Math.max(...unattributableRows.map(x => x.waitNow))
+                    : aggregateWorstWait;
+                this.evaluateOperationalMetric(
+                    "outbound_wait_time",
+                    val,
+                    "OUTBOUND",
+                    "GLOBAL_UNATTRIBUTED",
+                    "NOT VERIFIED",
+                    now,
+                    timeStr,
+                    {
+                        attributionStatus: "NOT VERIFIED",
+                        campaignId: null,
+                        campaignName: "NOT VERIFIED",
+                        waitingCallers: null,
+                        waitMetricName: "Global / Unattributed Max Wait",
+                        waitMetricSource: "Aggregate wait observation (numeric Campaign ID not exposed)",
+                        attributionReason: "Source row did not expose a verified numeric Campaign ID; refusing to guess which campaign caused the wait increase.",
+                        unit: "sec"
+                    }
+                );
+            }
         }
 
         evaluateInbound(queues, now, timeStr) {
@@ -1682,7 +1780,7 @@
          * Evaluates an operational aggregate against its threshold profile.
          * Distinguishes cumulative midnight counters from live real-time gauges.
          */
-        evaluateOperationalMetric(profileKey, currentValue, direction, targetId, targetName, now, timeStr) {
+        evaluateOperationalMetric(profileKey, currentValue, direction, targetId, targetName, now, timeStr, meta = null) {
             // Rule-level disablement: failed-call volume alerts are strictly disabled
             if (profileKey === "outbound_failed_calls" || profileKey === "failed_calls") return;
             const profile = METRIC_THRESHOLDS[profileKey];
@@ -1758,6 +1856,8 @@
                 return;
             }
 
+            const unitSuffix = profile.unit ? ` ${profile.unit}` : "";
+
             // SUDDEN INCREASE CHECK (ENGINE B)
             if (diff > 0 && (profile.increaseAbs !== null || profile.increasePct !== null)) {
                 if (this.pendingConfirmations[pKeyDecrease]) delete this.pendingConfirmations[pKeyDecrease];
@@ -1768,13 +1868,28 @@
                     : (absOk || (previousValue >= profile.minBaseline && pctOk));
 
                 if (isAnomaly) {
-                    const pctStr = previousValue > 0 ? `+${Math.round((diff / previousValue) * 100)}%` : `+${diff}`;
+                    const pctStr = previousValue > 0 ? `+${Math.round((diff / previousValue) * 100)}%` : "N/A (0 baseline)";
+                    const mObj = meta && typeof meta === "object" ? meta : {};
+                    const isVerifiedTarget = Boolean(mObj.attributionStatus === "VERIFIED" || (targetId && targetId !== "ALL" && targetId !== "GLOBAL_UNATTRIBUTED" && /^[0-9]+$/.test(String(targetId))));
+                    const attrMsg = profileKey === "outbound_wait_time"
+                        ? (isVerifiedTarget
+                            ? `Affected campaign: ${mObj.campaignName || targetName} (#${mObj.campaignId || targetId}) · Waiting callers: ${mObj.waitingCallers !== null && mObj.waitingCallers !== undefined ? mObj.waitingCallers : "NOT AVAILABLE"} · ${mObj.waitMetricName || profile.metric}: ${previousValue}${unitSuffix} → ${currentValue}${unitSuffix} (+${diff}${unitSuffix}, ${pctStr}).`
+                            : `Affected campaign: NOT VERIFIED (${mObj.attributionReason || "global/unattributable wait value"}) · ${mObj.waitMetricName || profile.metric}: ${previousValue}${unitSuffix} → ${currentValue}${unitSuffix} (+${diff}${unitSuffix}, ${pctStr}).`)
+                        : `${this.dialer}: ${profile.metric} surged from ${previousValue}${unitSuffix} to ${currentValue}${unitSuffix} (${pctStr}).`;
+
                     const confirmed = this.confirmAndTriggerAlert({
                         key: pKeyIncrease,
                         metric: profile.metric,
                         direction,
                         targetId,
-                        targetName,
+                        targetName: isVerifiedTarget ? (mObj.campaignName || targetName) : targetName,
+                        campaignId: mObj.campaignId || (isVerifiedTarget ? String(targetId) : null),
+                        campaignName: isVerifiedTarget ? (mObj.campaignName || targetName) : (mObj.campaignName || "NOT VERIFIED"),
+                        attributionStatus: mObj.attributionStatus || (isVerifiedTarget ? "VERIFIED" : (targetId === "ALL" ? "GLOBAL" : "NOT VERIFIED")),
+                        waitingCallers: mObj.waitingCallers !== undefined ? mObj.waitingCallers : null,
+                        waitMetricName: mObj.waitMetricName || profile.metric,
+                        waitMetricSource: mObj.waitMetricSource || profile.sourceField || null,
+                        unit: profile.unit || null,
                         status: "INCREASE",
                         previous: previousValue,
                         current: currentValue,
@@ -1782,7 +1897,7 @@
                         percentDiff: pctStr,
                         severity: profile.severity,
                         confirmationsRequired: profile.confirmationsRequired,
-                        message: `${this.dialer}: ${profile.metric} surged from ${previousValue} to ${currentValue} (${pctStr}).`,
+                        message: attrMsg,
                         impact: profile.impact || profile.description,
                         recommendedAction: profile.recommendedAction || "Inspect affected campaigns in Command Summary and Outbound Focus.",
                         now,
@@ -2384,6 +2499,13 @@
                     direction: params.direction,
                     targetId: params.targetId,
                     targetName: params.targetName,
+                    campaignId: params.campaignId || null,
+                    campaignName: params.campaignName || null,
+                    attributionStatus: params.attributionStatus || null,
+                    waitingCallers: params.waitingCallers !== undefined ? params.waitingCallers : null,
+                    waitMetricName: params.waitMetricName || null,
+                    waitMetricSource: params.waitMetricSource || null,
+                    unit: params.unit || null,
                     metric: params.metric,
                     status: params.status,
                     previous: params.previous,
@@ -2462,7 +2584,7 @@
             if (exists) return;
 
             if (isOpGaugeAlert) {
-                this.activeAlerts = this.activeAlerts.filter(a => !(
+                const existingIdx = this.activeAlerts.findIndex(a =>
                     a &&
                     !a.acknowledged &&
                     a.dialer === this.dialer &&
@@ -2470,9 +2592,35 @@
                     a.metric === alertObj.metric &&
                     a.status === alertObj.status &&
                     (a.category === "SUDDEN_INCREASE" || a.category === "SUDDEN_DECREASE")
-                ));
+                );
+                if (existingIdx !== -1) {
+                    const prevIncident = this.activeAlerts[existingIdx];
+                    const obsTrail = Array.isArray(prevIncident.observations) ? prevIncident.observations.slice() : [{
+                        previous: prevIncident.previous,
+                        current: prevIncident.current,
+                        at: prevIncident.confirmedAt || prevIncident.firstDetectedAt,
+                        timestamp: prevIncident.timestamp
+                    }];
+                    obsTrail.push({
+                        previous: alertObj.previous,
+                        current: alertObj.current,
+                        at: alertObj.confirmedAt,
+                        timestamp: alertObj.timestamp
+                    });
+                    const grouped = Object.assign({}, prevIncident, alertObj, {
+                        id: prevIncident.id,
+                        firstDetectedAt: prevIncident.firstDetectedAt || alertObj.firstDetectedAt,
+                        incidentCount: (prevIncident.incidentCount || 1) + 1,
+                        observations: obsTrail.slice(-20)
+                    });
+                    this.activeAlerts[existingIdx] = grouped;
+                    this.history.unshift(Object.assign({}, alertObj, { parentIncidentId: prevIncident.id, incidentCount: grouped.incidentCount }));
+                    this.saveState();
+                    return;
+                }
             }
 
+            alertObj.incidentCount = alertObj.incidentCount || 1;
             this.activeAlerts.unshift(alertObj); // Pinned to top
             this.history.unshift(Object.assign({}, alertObj));
             this.saveState();
@@ -3146,9 +3294,28 @@
                     comparisonRationale = `Sole eligible candidate among ${allActiveAlternatives.length} non-running active filter(s)${excludedParts.length ? " (excluded: " + excludedParts.join(", ") + ")" : ""}, clearing >= ${this.MIN_ELIGIBLE_DIALS} dials & >= 5.0% 95% Wilson LCB with ${Number(best.count).toLocaleString()} callable leads.`;
                 }
 
+                const confidenceLevel = best.dialsToday >= 150 ? "HIGH" : (best.dialsToday >= 50 ? "MEDIUM" : "LOW");
+                const confidenceExplanation = best.dialsToday >= 150
+                    ? `High statistical stability (${best.dialsToday} verified dials, 95% Wilson LCB ${best.wilsonLcb.toFixed(1)}%).`
+                    : (best.dialsToday >= 50
+                        ? `Moderate sample (${best.dialsToday} verified dials); 95% Wilson LCB (${best.wilsonLcb.toFixed(1)}%) guards against small-sample luck.`
+                        : `Provisional low-tier sample (${best.dialsToday} dials; cleared ${this.MIN_ELIGIBLE_DIALS}-dial floor, prefer >= 100 dials for full stability).`);
+                const affectedFilterLabel = best.filterId ? `${best.name} (#${best.filterId})` : best.name;
+                const affectedCampaignLabel = (compatibleTarget && compatibleTarget.rawId)
+                    ? `${compatibleTarget.campaignName} (#${compatibleTarget.rawId})`
+                    : "No campaign automatically assigned (verify campaign compatibility before switching)";
+                const whatIsHappening = `Non-running active filter '${best.name}' leads eligible alternatives at ${best.wilsonLcb.toFixed(1)}% 95% Wilson LCB (${best.humanConnectsToday}/${best.dialsToday} connects, ${best.connectRate.toFixed(1)}% raw) with ${Number(best.count).toLocaleString()} callable leads.`;
+                const whereHappening = compatibleTarget && compatibleTarget.rawId
+                    ? `Inventory #${best.filterId || best.id} vs standby/target campaign ${compatibleTarget.campaignName} (#${compatibleTarget.rawId})`
+                    : `Live Filter Inventory (${this.dialer}, ${affectedFilterLabel})`;
+                const recommendedActionText = exactAssignedIdle && exactAssignedIdle.rawId
+                    ? `Decision support only (no CallTools change made): inspect standby campaign '${exactAssignedIdle.campaignName}' (#${exactAssignedIdle.rawId}), which is already verified mapped to filter #${best.filterId || best.id}, to confirm staffing and pacing.`
+                    : `Decision support only (no CallTools change made): verify campaign compatibility in CallTools /manager/campaigns/edit/${compatibleTarget && compatibleTarget.rawId ? compatibleTarget.rawId : "{id}"} before testing filter '${best.name}'${best.filterId ? " (#" + best.filterId + ")" : ""}.`;
+
                 recommendation = {
                     eligible: true,
                     status: "RECOMMENDED",
+                    title: `Consider ${affectedFilterLabel} (${best.wilsonLcb.toFixed(1)}% Wilson LCB)`,
                     headline: "RECOMMENDED ALTERNATIVE",
                     recommendationRank: 1,
                     filterId: best.filterId || best.id,
@@ -3167,6 +3334,17 @@
                     alternativesEvaluated: allActiveAlternatives.length,
                     eligibleAlternativesCount: altCandidates.length,
                     excludedBreakdown,
+                    whatIsHappening,
+                    whereHappening,
+                    affectedEntity: {
+                        campaignName: compatibleTarget && compatibleTarget.rawId ? compatibleTarget.campaignName : null,
+                        campaignId: compatibleTarget && compatibleTarget.rawId ? String(compatibleTarget.rawId) : null,
+                        filterName: best.name,
+                        filterId: best.filterId ? String(best.filterId) : null,
+                        assignmentVerified: Boolean(exactAssignedIdle)
+                    },
+                    affectedEntityText: `${affectedFilterLabel} · Target/Check: ${affectedCampaignLabel}`,
+                    evidenceSummary: `${best.dialsToday} verified dials · ${best.humanConnectsToday} human connects (${best.connectRate.toFixed(1)}% raw / ${best.wilsonLcb.toFixed(1)}% 95% LCB) · ${Number(best.count).toLocaleString()} callable leads · ${best.runsToday} run(s) · ${evidenceFreshness}`,
                     runnerUpSummary: runnerUp ? {
                         filterName: runnerUp.name,
                         filterId: runnerUp.filterId || runnerUp.id,
@@ -3180,8 +3358,11 @@
                         campaignName: compatibleTarget.campaignName,
                         state: compatibleTarget.state
                     } : null,
+                    confidenceLevel,
+                    confidenceExplanation,
                     confidenceStatus: best.dialsToday >= 100 ? "HIGH CONFIDENCE VERIFIED" : "PROVISIONAL VERIFIED (>= 30 DIALS)",
-                    reason: `Rank #1 eligible alternative with ${best.wilsonLcb.toFixed(1)}% 95% Wilson LCB across ${best.dialsToday} verified dials (${best.humanConnectsToday} human connects, ${best.connectRate.toFixed(1)}% raw connect rate), ${Number(best.count).toLocaleString()} callable leads, and ${best.runsToday} run(s) today.`,
+                    reason: `Outperforms ${altCandidates.length > 1 ? (altCandidates.length - 1) + " alternative(s)" : "currently excluded alternatives"} on statistical lower-bound connect rate (${best.wilsonLcb.toFixed(1)}% LCB across ${best.dialsToday} dials) while retaining ${Number(best.count).toLocaleString()} callable leads.`,
+                    recommendedAction: recommendedActionText,
                     limitations,
                     calculatedAt: now
                 };
@@ -3203,9 +3384,21 @@
                 recommendation = {
                     eligible: false,
                     status: "INSUFFICIENT_DATA",
+                    title: "No Reliable Filter Alternative Available",
                     headline: "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA",
+                    whatIsHappening: `Evaluated ${allActiveAlternatives.length} non-running active filter(s); zero meet statistical sample and performance floors.`,
+                    whereHappening: `Live Filter Inventory (${this.dialer})`,
+                    affectedEntityText: `${allActiveAlternatives.length} non-running active filter(s) reviewed · 0 qualified`,
+                    evidenceSummary: `${excludedBreakdown.lowSample} low-sample (<${this.MIN_ELIGIBLE_DIALS} dials), ${excludedBreakdown.belowLcbFloor} below 5.0% LCB, ${excludedBreakdown.zeroOrNoLeads} exhausted, ${excludedBreakdown.staleOrConflict} stale/conflict`,
+                    confidenceLevel: "INSUFFICIENT",
+                    confidenceExplanation: `Requires >= ${this.MIN_ELIGIBLE_DIALS} verified dials and >= 5.0% 95% Wilson LCB to prevent recommending noisy tiny samples.`,
                     reason: reasonParts.join(" "),
                     comparisonRationale: reasonParts.join(" "),
+                    recommendedAction: "Allow currently dialing filters to accrue at least 30 verified dials today before evaluating a switch in CallTools.",
+                    limitations: [
+                        dailyPerf.partialDayCoverage ? `Partial-day observation since ${fmtTime(dailyPerf.trackingStartedAt)}` : "Full-session observation active",
+                        "Decision support only — no CallTools campaign or filter setting modified"
+                    ],
                     evaluatedAlternatives: allActiveAlternatives.length,
                     alternativesEvaluated: allActiveAlternatives.length,
                     eligibleAlternativesCount: 0,
@@ -3279,14 +3472,77 @@
             return this.SALES_LEDGER_KEY || (this.prefix + "sales_ledger_v1");
         }
 
+        getContactTagsCacheKey() {
+            return this.CONTACT_TAGS_CACHE_KEY || (this.prefix + "contact_tags_cache_v1");
+        }
+
+        loadContactTagsCache() {
+            const empty = { dialer: this.dialer, version: 1, updatedAt: 0, items: {} };
+            try {
+                if (!this.storage) return empty;
+                const raw = this.storage.getItem(this.getContactTagsCacheKey());
+                const parsed = raw ? JSON.parse(raw) : null;
+                if (parsed && typeof parsed === "object" && parsed.items && typeof parsed.items === "object") {
+                    if (parsed.dialer && parsed.dialer !== this.dialer) return empty;
+                    return parsed;
+                }
+            } catch (e) {}
+            return empty;
+        }
+
+        getContactTagsForId(contactId, now = Date.now(), staleMs = null, cacheOverride = null) {
+            const cid = String(contactId || "").trim();
+            if (!cid || !/^[0-9]+$/.test(cid)) return null;
+            const cache = cacheOverride || this.loadContactTagsCache();
+            if (!cache || (cache.dialer && cache.dialer !== this.dialer) || !cache.items) return null;
+            const entry = cache.items[cid];
+            if (!entry || typeof entry !== "object") return null;
+            if (entry.dialer && entry.dialer !== this.dialer) return null;
+            if (String(entry.contactId || "").trim() !== cid) return null;
+            const limitMs = Number.isFinite(Number(staleMs)) && Number(staleMs) > 0
+                ? Number(staleMs)
+                : this.SALES_POLICY_DEFAULTS.contactTagsStaleMs;
+            const obsAt = Number(entry.observedAt || 0);
+            const ageMs = obsAt > 0 ? Math.max(0, Number(now) - obsAt) : Infinity;
+            return {
+                dialer: this.dialer,
+                contactId: cid,
+                tagsObserved: Boolean(entry.tagsObserved),
+                tags: Array.isArray(entry.tags) ? entry.tags.slice() : [],
+                listIdField: entry.listIdField || null,
+                source: entry.source || "CONTACT_TAGS_DOM",
+                observedAt: obsAt || null,
+                ageMs,
+                isStale: !obsAt || ageMs > limitMs,
+                validationStatus: entry.validationStatus || (entry.tagsObserved ? "VERIFIED" : "TAGS_PANEL_NOT_OPEN")
+            };
+        }
+
         loadSalesLedger() {
-            const empty = { version: 1, currentDateKey: null, days: {} };
+            const empty = {
+                version: 2,
+                dialer: this.dialer,
+                currentDateKey: null,
+                policy: Object.assign({}, this.SALES_POLICY_DEFAULTS),
+                reviewDecisions: {},
+                auditLog: [],
+                days: {}
+            };
             try {
                 if (!this.storage) return empty;
                 const raw = this.storage.getItem(this.getSalesLedgerKey());
                 const parsed = raw ? JSON.parse(raw) : null;
                 if (parsed && typeof parsed === "object" && parsed.days && typeof parsed.days === "object") {
-                    return parsed;
+                    if (parsed.dialer && parsed.dialer !== this.dialer) return empty;
+                    return {
+                        version: 2,
+                        dialer: this.dialer,
+                        currentDateKey: parsed.currentDateKey || null,
+                        policy: Object.assign({}, this.SALES_POLICY_DEFAULTS, parsed.policy || {}),
+                        reviewDecisions: (parsed.reviewDecisions && typeof parsed.reviewDecisions === "object") ? parsed.reviewDecisions : {},
+                        auditLog: Array.isArray(parsed.auditLog) ? parsed.auditLog.slice(0, 200) : [],
+                        days: parsed.days
+                    };
                 }
             } catch (e) {}
             return empty;
@@ -3295,9 +3551,85 @@
         saveSalesLedger(ledger) {
             try {
                 if (this.storage && ledger) {
+                    ledger.dialer = this.dialer;
+                    ledger.version = 2;
                     this.storage.setItem(this.getSalesLedgerKey(), JSON.stringify(ledger));
                 }
             } catch (e) {}
+        }
+
+        getSalesPolicy(customPolicy = null) {
+            const ledger = this.loadSalesLedger();
+            return Object.assign({}, this.SALES_POLICY_DEFAULTS, ledger.policy || {}, customPolicy || {});
+        }
+
+        setSalesPolicy(patch = {}) {
+            const ledger = this.loadSalesLedger();
+            const next = Object.assign({}, this.SALES_POLICY_DEFAULTS, ledger.policy || {});
+            if (Number.isFinite(Number(patch.shortDurationReviewSec)) && Number(patch.shortDurationReviewSec) >= 0) {
+                next.shortDurationReviewSec = Number(patch.shortDurationReviewSec);
+            }
+            if (Number.isFinite(Number(patch.durationMismatchToleranceSec)) && Number(patch.durationMismatchToleranceSec) >= 0) {
+                next.durationMismatchToleranceSec = Number(patch.durationMismatchToleranceSec);
+            }
+            if (Number.isFinite(Number(patch.contactTagsStaleMs)) && Number(patch.contactTagsStaleMs) > 0) {
+                next.contactTagsStaleMs = Number(patch.contactTagsStaleMs);
+            }
+            ledger.policy = next;
+            this.saveSalesLedger(ledger);
+            return next;
+        }
+
+        /**
+         * Persist an explicit operator review decision (INCLUDE | EXCLUDE | HOLD) keyed strictly by
+         * immutable call identity (not contact ID alone), preventing invalid excluded calls from
+         * republishing or re-alerting without blocking brand-new calls for the same contact.
+         */
+        setSaleReviewDecision({ callKey, eventId, contactId = null, decision, reason = "", selectedTagCode = null, actor = "operator", now = Date.now() } = {}) {
+            const normDec = String(decision || "").trim().toUpperCase();
+            if (!["INCLUDE", "EXCLUDE", "HOLD"].includes(normDec)) return null;
+            const key = String(callKey || eventId || "").trim();
+            if (!key) return null;
+
+            const ledger = this.loadSalesLedger();
+            const prev = ledger.reviewDecisions[key] ? Object.assign({}, ledger.reviewDecisions[key]) : null;
+            const entry = {
+                callKey: key,
+                contactId: contactId ? String(contactId).trim() : (prev && prev.contactId ? prev.contactId : null),
+                dialer: this.dialer,
+                decision: normDec,
+                reason: String(reason || (normDec === "EXCLUDE" ? "Marked invalid by operator review" : (normDec === "INCLUDE" ? "Approved in operator review" : "Held for verification"))).trim(),
+                selectedTagCode: selectedTagCode ? String(selectedTagCode).trim().slice(0, 3) : (prev && prev.selectedTagCode ? prev.selectedTagCode : null),
+                reviewedAt: Number(now) || Date.now(),
+                reviewedBy: String(actor || "operator")
+            };
+            ledger.reviewDecisions[key] = entry;
+            ledger.auditLog.unshift({
+                ts: entry.reviewedAt,
+                callKey: key,
+                contactId: entry.contactId,
+                prevDecision: prev ? prev.decision : null,
+                nextDecision: normDec,
+                reason: entry.reason,
+                actor: entry.reviewedBy
+            });
+            ledger.auditLog = ledger.auditLog.slice(0, 200);
+
+            // Immediately reflect decision onto matching ledger event(s) today
+            Object.keys(ledger.days || {}).forEach((dk) => {
+                const day = ledger.days[dk];
+                if (!day || !Array.isArray(day.events)) return;
+                day.events.forEach((ev) => {
+                    if (!ev) return;
+                    if (ev.callKey === key || ev.eventId === key) {
+                        ev.reviewDecision = entry;
+                        ev.lastUpdatedAt = entry.reviewedAt;
+                    }
+                });
+            });
+
+            this.saveSalesLedger(ledger);
+            return entry;
         }
 
         getOrCreateSalesDay(ledger, now, partialIfInitial) {
@@ -3327,7 +3659,6 @@
             if (!Array.isArray(day.aggregateChanges)) day.aggregateChanges = [];
             if (!day.sourceSnapshots || typeof day.sourceSnapshots !== "object") day.sourceSnapshots = {};
 
-            // Retain only latest 7 operational days so storage stays compact
             const keys = Object.keys(ledger.days).sort();
             while (keys.length > 7) {
                 const oldest = keys.shift();
@@ -3340,7 +3671,6 @@
             const txt = String(rawText || "").replace(/\s+/g, " ").trim();
             if (!txt) return { opDateKey: null, timestampMs: null, cleanText: "" };
             const normTZ = tz || this.EAST3_TIMEZONE || "America/New_York";
-            // Handle "Nov 11, 2026, 11:07 AM" / "Nov 11 2026, 12:03 PM" / "11/11/2026, 11:52 AM"
             let normalized = txt;
             const slashM = txt.match(/^([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{4})(?:,?\s+(.*))?$/);
             if (slashM) {
@@ -3355,7 +3685,6 @@
                     cleanText: txt
                 };
             }
-            // Fallback Month DD YYYY parser without trusting local TZ ambiguity
             const mTxt = txt.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+([0-9]{1,2}),?\s+([0-9]{4})/i);
             if (mTxt) {
                 const months = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
@@ -3371,25 +3700,215 @@
             return { opDateKey: null, timestampMs: null, cleanText: txt };
         }
 
+        evaluateSaleEligibility(ev, tagEntry, policy, reviewOverride, tz, now) {
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            const normStr = (v) => String(v || "").replace(/\s+/g, " ").trim();
+            const pol = Object.assign({}, this.SALES_POLICY_DEFAULTS, policy || {});
+            const cid = normStr(ev.contactId);
+            const hasValidCid = Boolean(cid && /^[0-9]+$/.test(cid));
+
+            const isInbound = Boolean(
+                (ev.callType && /inbound/i.test(ev.callType)) ||
+                String(ev.saleDirection || "").toUpperCase() === "INBOUND" ||
+                ev.sourceKind === "INBOUND_SALE"
+            );
+            const saleDirection = isInbound ? "INBOUND" : "OUTBOUND";
+
+            const roomInfo = (ctRef && typeof ctRef.extractOpenerRoom === "function")
+                ? ctRef.extractOpenerRoom(ev.agentName, { contactId: cid })
+                : { valid: false, room: null, openerId: null, reason: "Helper unavailable" };
+
+            const parseDur = (val) => (ctRef && typeof ctRef.parseDurationSeconds === "function")
+                ? ctRef.parseDurationSeconds(val)
+                : null;
+            const durationSec = parseDur(ev.durationText);
+            const callLengthSec = parseDur(ev.callLengthText);
+            const durationDeltaSec = (durationSec !== null && callLengthSec !== null) ? Math.abs(durationSec - callLengthSec) : null;
+            const durationMismatch = durationDeltaSec !== null && durationDeltaSec > pol.durationMismatchToleranceSec;
+            const shortDurationSignal = durationSec !== null && durationSec <= pol.shortDurationReviewSec;
+
+            const missingTransfer = !normStr(ev.transferredTo);
+
+            const hasTagsObs = Boolean(tagEntry && tagEntry.tagsObserved && !tagEntry.isStale);
+            const classified = (tagEntry && tagEntry.tagsObserved && ctRef && typeof ctRef.classifyContactTags === "function")
+                ? ctRef.classifyContactTags(tagEntry.tags)
+                : { categoricalListTags: [], combinedLeadList: null, tagCode: null, fullNumericTag: null, ambiguousNumericTags: false, distinctTagCodes: [], numericTagCandidates: [], rawTags: [] };
+
+            // Manual numeric tag tie-breaker when operator selected one of the ambiguous numeric tags during review
+            let resolvedTagCode = classified.tagCode;
+            let resolvedFullNumericTag = classified.fullNumericTag;
+            if (!resolvedTagCode && reviewOverride && reviewOverride.selectedTagCode && classified.numericTagCandidates.length > 0) {
+                const pick = classified.numericTagCandidates.find(c => c.tagCode === reviewOverride.selectedTagCode);
+                if (pick) {
+                    resolvedTagCode = pick.tagCode;
+                    resolvedFullNumericTag = pick.rawTag;
+                }
+            }
+
+            const holdReasons = [];
+            const infoFlags = [];
+
+            if (missingTransfer) {
+                infoFlags.push("Missing transfer extension (informational — does not invalidate a genuine sale)");
+            }
+            if (ev.larSlotOnly) {
+                holdReasons.push("Live Agent Report goal counter only — Recent Calls row & Contact Tags not yet observed");
+            }
+            if (!hasValidCid) {
+                holdReasons.push("Missing or non-numeric Contact ID");
+            }
+            const isVerifiedSaleDisp = Boolean(
+                ev.isSaleDisposition ||
+                (ev.callDisposition && /\b(sale|sold)\b/i.test(ev.callDisposition)) ||
+                (/\b(sale|sold)\b/i.test(String(ev.statusLabel || ev.saleType || "")) && /recent[\s_]*calls|goal/i.test(String(ev.source || ev.sourceKind || "")))
+            );
+            if (!isVerifiedSaleDisp && ev.sourceKind !== "GOAL_ACHIEVEMENTS") {
+                holdReasons.push("Call Disposition is not verified as SALE");
+            }
+            if (!normStr(ev.startTimeText) || !normStr(ev.endTimeText)) {
+                holdReasons.push("Missing exact call Start / End window");
+            }
+            if (!normStr(ev.durationText) || durationSec === null) {
+                holdReasons.push("Missing primary CallTools Duration");
+            } else {
+                if (durationMismatch) {
+                    holdReasons.push(`Duration (${ev.durationText}) differs from Call Length (${ev.callLengthText}) by ${durationDeltaSec}s (> ${pol.durationMismatchToleranceSec}s)`);
+                }
+                if (shortDurationSignal && !(reviewOverride && reviewOverride.decision === "INCLUDE")) {
+                    holdReasons.push(`Short duration (${ev.durationText} <= ${pol.shortDurationReviewSec}s configurable review signal)`);
+                }
+            }
+            if (!roomInfo.valid) {
+                holdReasons.push(`Room unverified (${roomInfo.reason})`);
+            }
+
+            if (hasValidCid) {
+                if (!tagEntry || !tagEntry.tagsObserved) {
+                    holdReasons.push(`LEAD LIST: NOT VERIFIED — Contact #${cid} Edit Contact -> Tags panel not observed`);
+                } else if (tagEntry.isStale) {
+                    holdReasons.push(`Contact #${cid} Tags observation is stale — re-open Edit Contact -> Tags to verify`);
+                } else {
+                    if (!classified.combinedLeadList) {
+                        holdReasons.push(`Contact #${cid} Tags panel missing categorical Lead List tag`);
+                    }
+                    if (classified.ambiguousNumericTags && !resolvedTagCode) {
+                        holdReasons.push(`Multiple numeric tags found (${classified.distinctTagCodes.join(", ")}) — review required to confirm Tag`);
+                    } else if (!resolvedTagCode) {
+                        holdReasons.push(`Contact #${cid} Tags panel missing numeric Tag identifier`);
+                    }
+                }
+            }
+
+            const hasCompleteWhatsAppFields = Boolean(
+                hasValidCid &&
+                roomInfo.valid &&
+                resolvedTagCode &&
+                classified.combinedLeadList &&
+                normStr(ev.startTimeText) &&
+                normStr(ev.endTimeText) &&
+                normStr(ev.durationText) &&
+                hasTagsObs
+            );
+
+            let decision = "HOLD";
+            let reviewStatus = "PENDING_VERIFICATION";
+            let reason = holdReasons.join(" · ") || "Ready for verification";
+
+            if (reviewOverride && reviewOverride.decision === "EXCLUDE") {
+                decision = "EXCLUDE";
+                reviewStatus = "REVIEWED_EXCLUDED";
+                reason = reviewOverride.reason || "Excluded by operator review";
+            } else if (reviewOverride && reviewOverride.decision === "HOLD") {
+                decision = "HOLD";
+                reviewStatus = "REVIEWED_HOLD";
+                reason = reviewOverride.reason || holdReasons.join(" · ") || "Held by operator review";
+            } else if (hasCompleteWhatsAppFields && holdReasons.length === 0) {
+                decision = "INCLUDE";
+                reviewStatus = reviewOverride && reviewOverride.decision === "INCLUDE" ? "REVIEWED_INCLUDED" : "AUTO_VERIFIED";
+                reason = "Verified Recent Calls + Opener Room + Exact Contact Tags panel";
+            } else if (reviewOverride && reviewOverride.decision === "INCLUDE") {
+                // Even with manual INCLUDE override, never fabricate missing fields
+                if (hasCompleteWhatsAppFields && !durationMismatch) {
+                    decision = "INCLUDE";
+                    reviewStatus = "REVIEWED_INCLUDED";
+                    reason = reviewOverride.reason || "Approved by operator review with verified Contact Tags";
+                } else {
+                    decision = "HOLD";
+                    reviewStatus = "BLOCKED_MISSING_FIELDS";
+                    reason = "Manual INCLUDE blocked until missing evidence is observed: " + holdReasons.join(" · ");
+                }
+            }
+
+            const startInfo = this.parseCallToolsDateInfo(ev.startTimeText || ev.createdOnText || "", tz);
+
+            return Object.assign({}, ev, {
+                dialer: this.dialer,
+                contactId: cid || null,
+                isInbound,
+                saleDirection,
+                room: roomInfo.valid ? roomInfo.room : null,
+                openerId: roomInfo.openerId || null,
+                tag: resolvedTagCode || null,
+                fullNumericTag: resolvedFullNumericTag || null,
+                leadList: classified.combinedLeadList || null,
+                listName: classified.combinedLeadList || null,
+                categoricalListTags: classified.categoricalListTags,
+                leadListStatus: classified.combinedLeadList ? "VERIFIED" : "LEAD LIST: NOT VERIFIED",
+                contactTagsObservedAt: tagEntry ? tagEntry.observedAt : null,
+                contactTagsSource: tagEntry ? tagEntry.source : null,
+                contactTagsFreshness: !tagEntry || !tagEntry.tagsObserved ? "NOT_OBSERVED" : (tagEntry.isStale ? "STALE" : "VERIFIED"),
+                durationSec,
+                callLengthSec,
+                durationDeltaSec,
+                durationMismatch,
+                shortDurationSignal,
+                missingTransfer,
+                callStartMs: startInfo.timestampMs || null,
+                eligibilityDecision: decision,
+                reviewStatus,
+                verifiedComplete: decision === "INCLUDE" && hasCompleteWhatsAppFields,
+                eligibilityReason: reason,
+                holdReasons,
+                infoFlags,
+                evidence: {
+                    recentCallsSource: ev.source || null,
+                    contactTagsObserved: Boolean(tagEntry && tagEntry.tagsObserved),
+                    contactTagsStale: Boolean(tagEntry && tagEntry.isStale),
+                    rawTags: classified.rawTags,
+                    durationText: ev.durationText || null,
+                    callLengthText: ev.callLengthText || null,
+                    systemDisposition: ev.systemDisposition || null,
+                    callType: ev.callType || null,
+                    transferredTo: ev.transferredTo || null,
+                    evaluatedAt: now
+                }
+            });
+        }
+
         /**
-         * Ingest real-time read-only CallTools DOM evidence across Campaigns, Live Agent Report,
-         * Recent Calls, Goal Achievements, and Opportunities into persistent deduplicated ledger.
-         * Never fabricates individual sale records from aggregate counters alone,
-         * and never invents unexposed fields like Room, Tag, Start/End/Duration, or List.
+         * Ingest read-only CallTools DOM evidence across Campaigns, Recent Calls, Contact Tags Cache,
+         * Live Agent Report, Goal Achievements, and Opportunities into an auditable Eligibility & Sales Ledger.
+         * Never matches contacts fuzzily, never pairs unrelated agent calls to fabricate Campaign/List,
+         * and never promotes HOLD or EXCLUDE candidates into verified WhatsApp output.
          */
-        ingestSalesEvidence({ campaigns = [], recentCalls = [], larAgents = [], goalsRows = [], opportunitiesRows = [], feedMeta = {}, now = Date.now() } = {}) {
+        ingestSalesEvidence({ campaigns = [], recentCalls = [], larAgents = [], goalsRows = [], opportunitiesRows = [], feedMeta = {}, contactTagsCache = null, policy = null, now = Date.now() } = {}) {
             const normNow = Number(now) || Date.now();
             const ledger = this.loadSalesLedger();
+            const activePolicy = Object.assign({}, this.SALES_POLICY_DEFAULTS, ledger.policy || {}, policy || {});
+            const tagsCache = contactTagsCache || this.loadContactTagsCache();
+
             const hasPreExistingAggGoals = Array.isArray(campaigns) && campaigns.some(c => c && (Number(c.goals) > 0 || Number(c.sales) > 0));
             const hasPreExistingLarGoals = Array.isArray(larAgents) && larAgents.some(a => a && Number(a.goalsCount) > 0);
             const { dateKey, tz, day } = this.getOrCreateSalesDay(ledger, normNow, hasPreExistingAggGoals || hasPreExistingLarGoals);
             const normStr = (v) => String(v || "").replace(/\s+/g, " ").trim();
             const normKey = (v) => normStr(v).toLowerCase();
 
-            // Update source coverage metadata
             const meta = feedMeta || {};
             if (meta.lastRecentCallsAt || (recentCalls && recentCalls.length)) {
                 day.sourceSnapshots.recentCallsAt = Math.max(Number(day.sourceSnapshots.recentCallsAt || 0), Number(meta.lastRecentCallsAt || normNow));
+            }
+            if (meta.recentCallsMeta) {
+                day.sourceSnapshots.recentCallsMeta = meta.recentCallsMeta;
             }
             if (meta.lastLarAt || (larAgents && larAgents.length)) {
                 day.sourceSnapshots.larAt = Math.max(Number(day.sourceSnapshots.larAt || 0), Number(meta.lastLarAt || normNow));
@@ -3400,32 +3919,32 @@
             if (meta.lastOppsAt || (opportunitiesRows && opportunitiesRows.length)) {
                 day.sourceSnapshots.oppsAt = Math.max(Number(day.sourceSnapshots.oppsAt || 0), Number(meta.lastOppsAt || normNow));
             }
+            if (tagsCache && tagsCache.updatedAt) {
+                day.sourceSnapshots.contactTagsAt = Math.max(Number(day.sourceSnapshots.contactTagsAt || 0), Number(tagsCache.updatedAt || 0));
+            }
             if (Array.isArray(campaigns) && campaigns.length > 0) {
                 day.sourceSnapshots.campaignsAt = normNow;
             }
 
-            // Helper: map live LAR contactId -> listId ONLY when active contact matches cleanly
-            const larContactListMap = new Map();
-            const larActiveByAgentKey = new Map();
-            (larAgents || []).forEach((a) => {
-                if (!a || !a.agentName) return;
-                const aKey = normKey(a.agentName);
-                larActiveByAgentKey.set(aKey, a);
-                if (a.currentContact && a.listId && /^[0-9]+$/.test(normStr(a.currentContact))) {
-                    larContactListMap.set(normStr(a.currentContact), {
-                        listId: normStr(a.listId),
-                        agentName: normStr(a.agentName),
-                        campaignName: normStr(a.campaignName)
-                    });
+            const makeCallKey = (rc) => {
+                const cid = normStr(rc.contactId);
+                if (rc.callId && normStr(rc.callId)) {
+                    return `call|${dateKey}|${normStr(rc.callId)}`;
                 }
-            });
+                const st = normKey(rc.startTimeText || rc.createdOnText);
+                const en = normKey(rc.endTimeText);
+                if (cid) {
+                    return `win|${dateKey}|${cid}|${st}|${en}`;
+                }
+                return `anon|${dateKey}|${normKey(rc.agentName)}|${st}|${en}`;
+            };
 
-            // Helper: index today's Recent Calls strictly by Contact ID and today date
             const todayCalls = (recentCalls || []).filter((rc) => {
                 if (!rc) return false;
                 const di = this.parseCallToolsDateInfo(rc.startTimeText || rc.createdOnText || "", tz);
                 return !di.opDateKey || di.opDateKey === dateKey;
             });
+
             const recentCallsByContact = new Map();
             todayCalls.forEach((rc) => {
                 const cid = normStr(rc.contactId);
@@ -3434,53 +3953,9 @@
                 recentCallsByContact.get(cid).push(rc);
             });
 
-            const matchRecentCallForGoal = (contactId, targetTsMs) => {
-                const cid = normStr(contactId);
-                if (!cid || !recentCallsByContact.has(cid)) return null;
-                const candidates = recentCallsByContact.get(cid);
-                let best = null;
-                let bestScore = Infinity;
-                for (const rc of candidates) {
-                    const rcInfo = this.parseCallToolsDateInfo(rc.startTimeText || rc.createdOnText || "", tz);
-                    const deltaMs = (targetTsMs && rcInfo.timestampMs) ? Math.abs(rcInfo.timestampMs - targetTsMs) : 0;
-                    if (targetTsMs && rcInfo.timestampMs && deltaMs > 20 * 60 * 1000) continue;
-                    // Prefer SALE disposition and assigned user over unanswered async calls
-                    const penalty = (rc.isSaleDisposition ? 0 : 1000000) + (rc.agentName ? 0 : 500000) + deltaMs;
-                    if (penalty < bestScore) {
-                        bestScore = penalty;
-                        best = rc;
-                    }
-                }
-                return best;
-            };
-
             const mergeEventIntoLedger = (incoming) => {
-                if (!incoming || !incoming.eventId) return;
-                const existingById = day.events.find(e => e.eventId === incoming.eventId);
-                // Prevent cross-source duplicate for same contactId (unless distinct verified Start timestamps > 5 min apart)
-                // OR same unmatched (agentName, larSlot)
-                const existingMatch = existingById ||
-                    (incoming.contactId ? day.events.find(e => {
-                        if (!e.contactId || normStr(e.contactId) !== normStr(incoming.contactId)) return false;
-                        if (e.startTimeText && incoming.startTimeText && normStr(e.startTimeText) !== normStr(incoming.startTimeText)) {
-                            const t1 = this.parseCallToolsDateInfo(e.startTimeText, tz).timestampMs;
-                            const t2 = this.parseCallToolsDateInfo(incoming.startTimeText, tz).timestampMs;
-                            if (t1 && t2 && Math.abs(t1 - t2) > 5 * 60 * 1000) return false;
-                        }
-                        return true;
-                    }) : null) ||
-                    (incoming.agentName && !incoming.larSlotOnly ? day.events.find(e =>
-                        e.larSlotOnly &&
-                        e.agentName &&
-                        normKey(e.agentName) === normKey(incoming.agentName) &&
-                        !e.matchedCallEventId
-                    ) : null) ||
-                    (incoming.larSlotOnly && incoming.agentName ? day.events.find(e =>
-                        !e.larSlotOnly &&
-                        e.agentName &&
-                        normKey(e.agentName) === normKey(incoming.agentName) &&
-                        !e.pairedLarSlotId
-                    ) : null);
+                if (!incoming || !incoming.callKey) return;
+                const existing = day.events.find(e => e.callKey === incoming.callKey || e.eventId === incoming.eventId);
 
                 const mergeField = (prevVal, nextVal) => {
                     const p = normStr(prevVal);
@@ -3489,169 +3964,174 @@
                     return n ? nextVal : null;
                 };
 
-                if (existingMatch) {
-                    existingMatch.campaignName = mergeField(existingMatch.campaignName, incoming.campaignName);
-                    existingMatch.agentName = mergeField(existingMatch.agentName, incoming.agentName);
-                    existingMatch.contactId = mergeField(existingMatch.contactId, incoming.contactId);
-                    existingMatch.room = mergeField(existingMatch.room, incoming.room);
-                    existingMatch.tag = mergeField(existingMatch.tag, incoming.tag);
-                    existingMatch.listId = mergeField(existingMatch.listId, incoming.listId);
-                    existingMatch.listName = mergeField(existingMatch.listName, incoming.listName);
-                    existingMatch.liveFilter = mergeField(existingMatch.liveFilter, incoming.liveFilter);
-                    existingMatch.startTimeText = mergeField(existingMatch.startTimeText, incoming.startTimeText);
-                    existingMatch.endTimeText = mergeField(existingMatch.endTimeText, incoming.endTimeText);
-                    existingMatch.durationText = mergeField(existingMatch.durationText, incoming.durationText);
-                    existingMatch.eventCreatedOnText = mergeField(existingMatch.eventCreatedOnText, incoming.eventCreatedOnText);
-                    existingMatch.statusLabel = mergeField(existingMatch.statusLabel, incoming.statusLabel);
-                    existingMatch.queueName = mergeField(existingMatch.queueName, incoming.queueName);
-                    existingMatch.transferredTo = mergeField(existingMatch.transferredTo, incoming.transferredTo);
-                    if (incoming.source && existingMatch.source && !existingMatch.source.includes(incoming.source)) {
-                        existingMatch.source = existingMatch.source + " + " + incoming.source;
+                if (existing) {
+                    existing.callId = mergeField(existing.callId, incoming.callId);
+                    existing.campaignName = mergeField(existing.campaignName, incoming.campaignName);
+                    existing.agentName = mergeField(existing.agentName, incoming.agentName);
+                    existing.contactId = mergeField(existing.contactId, incoming.contactId);
+                    existing.callDisposition = mergeField(existing.callDisposition, incoming.callDisposition);
+                    existing.systemDisposition = mergeField(existing.systemDisposition, incoming.systemDisposition);
+                    existing.callType = mergeField(existing.callType, incoming.callType);
+                    existing.liveFilter = mergeField(existing.liveFilter, incoming.liveFilter);
+                    existing.startTimeText = mergeField(existing.startTimeText, incoming.startTimeText);
+                    existing.endTimeText = mergeField(existing.endTimeText, incoming.endTimeText);
+                    existing.durationText = mergeField(existing.durationText, incoming.durationText);
+                    existing.callLengthText = mergeField(existing.callLengthText, incoming.callLengthText);
+                    existing.eventCreatedOnText = mergeField(existing.eventCreatedOnText, incoming.eventCreatedOnText);
+                    existing.statusLabel = mergeField(existing.statusLabel, incoming.statusLabel);
+                    existing.queueName = mergeField(existing.queueName, incoming.queueName);
+                    existing.transferredTo = mergeField(existing.transferredTo, incoming.transferredTo);
+                    if (incoming.isSaleDisposition || existing.isSaleDisposition) {
+                        existing.isSaleDisposition = true;
+                    } else if (existing.sourceKind === "RECENT_CALLS" && /\b(sale|sold)\b/i.test(String(existing.statusLabel || existing.callDisposition || ""))) {
+                        existing.isSaleDisposition = true;
                     }
-                    if (!incoming.larSlotOnly && existingMatch.larSlotOnly) {
-                        existingMatch.larSlotOnly = false;
-                        existingMatch.matchedCallEventId = incoming.eventId;
+                    if (!incoming.larSlotOnly && existing.larSlotOnly) {
+                        existing.larSlotOnly = false;
+                        existing.sourceKind = incoming.sourceKind || existing.sourceKind;
                     }
-                    if (incoming.larSlotOnly && !existingMatch.larSlotOnly) {
-                        existingMatch.pairedLarSlotId = incoming.eventId;
+                    if (incoming.source && existing.source && !existing.source.includes(incoming.source)) {
+                        existing.source = existing.source + " + " + incoming.source;
                     }
-                    existingMatch.lastVerifiedAt = normNow;
+                    existing.lastVerifiedAt = normNow;
                     return;
                 }
 
                 day.events.push(Object.assign({
+                    firstSeenAt: normNow,
                     firstDetectedAt: normNow,
                     lastVerifiedAt: normNow,
+                    lastUpdatedAt: normNow,
                     detectedAt: normNow,
                     dateKey,
+                    dialer: this.dialer,
                     newlyDetected: Boolean(incoming.newlyDetected)
                 }, incoming));
             };
 
-            // 1. Ingest Recent Calls where Call Disposition is explicitly SALE / SOLD today
-            todayCalls.filter(rc => rc.isSaleDisposition).forEach((rc) => {
+            // 1. Ingest Recent Calls SALE candidates strictly keyed by immutable call identity
+            const rcSaleCalls = todayCalls.filter(rc => rc.isSaleDisposition);
+            rcSaleCalls.forEach((rc) => {
                 const cid = normStr(rc.contactId);
-                const key = `rc|${dateKey}|${cid}|${normKey(rc.campaignName)}|${normKey(rc.startTimeText || rc.createdOnText)}`;
-                const listMatch = cid ? larContactListMap.get(cid) : null;
+                const cKey = makeCallKey(rc);
                 mergeEventIntoLedger({
-                    eventId: key,
+                    eventId: cKey,
+                    callKey: cKey,
+                    callId: rc.callId ? normStr(rc.callId) : null,
                     sourceKind: "RECENT_CALLS",
                     source: "Recent Calls DOM",
                     statusLabel: normStr(rc.callDisposition).toUpperCase() || "SALE",
+                    isSaleDisposition: true,
                     saleType: "SALE",
                     contactId: cid || null,
                     campaignName: rc.campaignName || null,
                     agentName: rc.agentName || null,
-                    room: null, // Not exposed read-only without Team Edit dialog
-                    tag: null,  // Not exposed in Recent Calls / LAR DOM
-                    listId: listMatch ? listMatch.listId : null,
-                    listName: listMatch ? listMatch.listId : null,
+                    callDisposition: rc.callDisposition || "SALE",
+                    systemDisposition: rc.systemDisposition || null,
+                    callType: rc.callType || null,
                     liveFilter: rc.liveFilter || null,
                     startTimeText: rc.startTimeText || null,
                     endTimeText: rc.endTimeText || null,
-                    durationText: rc.durationText || rc.callLengthText || null,
+                    durationText: rc.durationText || null,
+                    callLengthText: rc.callLengthText || null,
                     eventCreatedOnText: rc.createdOnText || rc.startTimeText || null,
                     queueName: rc.queueName || null,
                     transferredTo: rc.transferredTo || null,
+                    larSlotOnly: false,
                     newlyDetected: normNow > (day.trackingStartedAt + 10000)
                 });
             });
 
-            // 2. Ingest Goal Achievements (/manager/goals) strictly matching today's dateKey
+            // 2. Ingest Goal Achievements (/manager/goals) only joining by exact Contact ID + timestamp window
             (goalsRows || []).forEach((g) => {
                 if (!g) return;
                 const dInfo = this.parseCallToolsDateInfo(g.createdOnText, tz);
                 if (!dInfo.opDateKey || dInfo.opDateKey !== dateKey) return;
                 const cid = normStr(g.contactId);
-                const matchedRc = cid ? matchRecentCallForGoal(cid, dInfo.timestampMs) : null;
-                const listMatch = cid ? larContactListMap.get(cid) : null;
-                const key = `goal|${dateKey}|${cid}|${normKey(g.saleType || g.goalName)}|${normKey(g.createdOnText)}`;
+                const rcList = (cid && recentCallsByContact.get(cid)) ? recentCallsByContact.get(cid) : [];
+                const matchedRc = rcList.find(rc => {
+                    const rcInfo = this.parseCallToolsDateInfo(rc.startTimeText || rc.createdOnText || "", tz);
+                    return !dInfo.timestampMs || !rcInfo.timestampMs || Math.abs(rcInfo.timestampMs - dInfo.timestampMs) <= 20 * 60 * 1000;
+                }) || null;
+
+                if (matchedRc) {
+                    const matchedKey = makeCallKey(matchedRc);
+                    const existing = day.events.find(e => e.callKey === matchedKey);
+                    if (existing) {
+                        if (!existing.source.includes("Goal Achievements")) existing.source += " + Goal Achievements DOM";
+                        if (!existing.eventCreatedOnText && g.createdOnText) existing.eventCreatedOnText = g.createdOnText;
+                        existing.lastVerifiedAt = normNow;
+                        return;
+                    }
+                }
+                const gKey = `goal|${dateKey}|${cid}|${normKey(g.createdOnText)}`;
                 mergeEventIntoLedger({
-                    eventId: key,
+                    eventId: gKey,
+                    callKey: gKey,
                     sourceKind: "GOAL_ACHIEVEMENTS",
-                    source: matchedRc ? "Goal Achievements + Recent Calls" : "Goal Achievements DOM",
-                    statusLabel: normStr(g.saleType || g.goalName || "SALE").toUpperCase(),
+                    source: "Goal Achievements DOM",
+                    statusLabel: normStr(g.saleType || g.goalName || "GOAL").toUpperCase(),
+                    isSaleDisposition: true,
                     saleType: g.saleType || g.goalName || "Goal",
                     contactId: cid || null,
-                    campaignName: matchedRc ? (matchedRc.campaignName || null) : null,
-                    agentName: matchedRc ? (matchedRc.agentName || null) : null,
-                    room: null,
-                    tag: null,
-                    listId: listMatch ? listMatch.listId : null,
-                    listName: listMatch ? listMatch.listId : null,
-                    liveFilter: matchedRc ? (matchedRc.liveFilter || null) : null,
-                    startTimeText: matchedRc ? (matchedRc.startTimeText || null) : null,
-                    endTimeText: matchedRc ? (matchedRc.endTimeText || null) : null,
-                    durationText: matchedRc ? (matchedRc.durationText || null) : null,
+                    campaignName: null,
+                    agentName: null,
+                    startTimeText: null,
+                    endTimeText: null,
+                    durationText: null,
+                    callLengthText: null,
                     eventCreatedOnText: g.createdOnText || null,
+                    larSlotOnly: true,
                     newlyDetected: dInfo.timestampMs ? dInfo.timestampMs >= day.trackingStartedAt : (normNow > day.trackingStartedAt + 10000)
                 });
             });
 
-            // 3. Ingest Live Agent Report (/manager/live-agent-report) per-agent daily Goals counter & transitions
+            // 3. Reconcile Live Agent Report counter signals ONLY as HOLD placeholders when Recent Calls has not yet observed those sales
+            // Never pair LAR to overwrite an existing Recent Calls row's Campaign/List!
+            const rcCountByAgent = new Map();
+            day.events.filter(e => !e.larSlotOnly && e.agentName).forEach((e) => {
+                const ak = normKey(e.agentName);
+                rcCountByAgent.set(ak, (rcCountByAgent.get(ak) || 0) + 1);
+            });
+
             (larAgents || []).forEach((a) => {
                 if (!a || !a.agentName) return;
                 const aKey = normKey(a.agentName);
                 const currGoals = Math.max(0, Number(a.goalsCount) || 0);
                 const prevBase = day.larAgentBaselines[aKey];
                 const prevGoals = prevBase ? Math.max(0, Number(prevBase.goalsCount) || 0) : null;
+                const observedRcForAgent = rcCountByAgent.get(aKey) || 0;
 
-                if (currGoals > 0) {
-                    const startSlot = (prevGoals === null) ? 1 : (currGoals > prevGoals ? prevGoals + 1 : currGoals + 1);
-                    const isLiveIncrement = prevGoals !== null && currGoals > prevGoals;
-                    // Also check all existing slots 1..currGoals on first LAR observation today
-                    for (let slot = Math.min(startSlot, 1); slot <= currGoals; slot++) {
-                        const slotId = `lar_goal|${dateKey}|${aKey}|#${slot}`;
-                        const existingSlot = day.events.find(e => e.eventId === slotId || e.pairedLarSlotId === slotId);
-                        if (existingSlot) continue;
-                        // Try finding matching SALE call in todayCalls ONLY for this exact agentName (never unrelated agents)
-                        const agentSaleCalls = todayCalls.filter(rc => rc.isSaleDisposition && rc.agentName && normKey(rc.agentName) === aKey);
-                        const pairedRc = agentSaleCalls[slot - 1] || null;
-                        // Check if an existing un-paired event already represents this agent's Nth sale slot
-                        const existingAgentEvents = day.events.filter(e => e.agentName && normKey(e.agentName) === aKey);
-                        const unPairedExisting = existingAgentEvents.find(e => !e.pairedLarSlotId) || (existingAgentEvents.length >= slot ? existingAgentEvents[slot - 1] : null);
-                        // Only capture LAR List Id / Current Contact on synchronous transition if non-empty right now or Last Call Disposition is SALE
-                        const isSaleDispNow = Boolean(a.lastCallDisposition && /\b(sale|sold)\b/i.test(a.lastCallDisposition));
-                        const safeCurrentContact = (isLiveIncrement || isSaleDispNow) && a.currentContact ? normStr(a.currentContact) : null;
-                        const safeListId = (isLiveIncrement || (safeCurrentContact && a.listId)) && a.listId ? normStr(a.listId) : null;
-
-                        if (unPairedExisting) {
-                            unPairedExisting.pairedLarSlotId = slotId;
-                            if (!unPairedExisting.listId && safeListId) {
-                                unPairedExisting.listId = safeListId;
-                                unPairedExisting.listName = safeListId;
-                            }
-                            if (!unPairedExisting.campaignName && a.campaignName) unPairedExisting.campaignName = a.campaignName;
-                            if (unPairedExisting.source && !unPairedExisting.source.includes("Live Agent Report")) {
-                                unPairedExisting.source += " + Live Agent Report";
-                            }
-                            unPairedExisting.lastVerifiedAt = normNow;
-                            continue;
-                        }
-
+                if (currGoals > observedRcForAgent) {
+                    const isLiveInc = prevGoals !== null && currGoals > prevGoals;
+                    for (let slot = observedRcForAgent + 1; slot <= currGoals; slot++) {
+                        const slotKey = `lar_slot|${dateKey}|${aKey}|#${slot}`;
+                        const isSaleNow = Boolean(a.lastCallDisposition && /\b(sale|sold)\b/i.test(a.lastCallDisposition));
+                        const safeCid = (isLiveInc || isSaleNow) && a.currentContact && /^[0-9]+$/.test(normStr(a.currentContact)) ? normStr(a.currentContact) : null;
                         mergeEventIntoLedger({
-                            eventId: slotId,
-                            larSlotOnly: !pairedRc,
-                            pairedLarSlotId: slotId,
+                            eventId: slotKey,
+                            callKey: slotKey,
+                            larSlotOnly: true,
                             sourceKind: "LIVE_AGENT_REPORT",
-                            source: pairedRc ? "Live Agent Report + Recent Calls" : "Live Agent Report DOM",
-                            statusLabel: "GOAL / SALE",
-                            saleType: pairedRc ? "SALE" : "Goal",
-                            contactId: pairedRc ? pairedRc.contactId : safeCurrentContact,
-                            campaignName: pairedRc ? (pairedRc.campaignName || a.campaignName) : (a.campaignName || null),
+                            source: "Live Agent Report DOM",
+                            statusLabel: "LAR GOAL SIGNAL",
+                            isSaleDisposition: false,
+                            saleType: "Goal",
+                            contactId: safeCid,
+                            campaignName: a.campaignName || null,
                             agentName: a.agentName,
-                            room: null,
-                            tag: null,
-                            listId: safeListId,
-                            listName: safeListId,
-                            liveFilter: pairedRc ? (pairedRc.liveFilter || null) : null,
-                            startTimeText: pairedRc ? (pairedRc.startTimeText || null) : null,
-                            endTimeText: pairedRc ? (pairedRc.endTimeText || null) : null,
-                            durationText: pairedRc ? (pairedRc.durationText || null) : null,
-                            eventCreatedOnText: pairedRc ? (pairedRc.createdOnText || pairedRc.startTimeText) : null,
-                            newlyDetected: isLiveIncrement
+                            startTimeText: null,
+                            endTimeText: null,
+                            durationText: null,
+                            callLengthText: null,
+                            eventCreatedOnText: null,
+                            newlyDetected: isLiveInc
                         });
                     }
+                }
+                // Retire superseded lar_slot placeholders once Recent Calls observed enough verified rows for that exact agent
+                if (observedRcForAgent > 0) {
+                    day.events = day.events.filter(e => !(e.larSlotOnly && normKey(e.agentName) === aKey && Number((String(e.callKey || "").match(/#([0-9]+)$/) || [])[1] || 999) <= observedRcForAgent));
                 }
 
                 if (!prevBase || currGoals !== prevGoals) {
@@ -3676,7 +4156,6 @@
                 const prevEntry = day.campaignGoalBaselines[cid];
                 if (!prevEntry) {
                     day.campaignGoalBaselines[cid] = { val: gVal, campaignName: cName, updatedAt: normNow };
-                    // If day starts with existing campaign goal(s) and zero event records for that campaign, disclose pre-existing aggregate count
                     if (gVal > 0) {
                         const aggId = `agg|${dateKey}|${cid}|goals|boot_${gVal}`;
                         if (!day.aggregateChanges.some(a => a.id === aggId)) {
@@ -3720,9 +4199,11 @@
                 }
             });
 
-            // Reconcile aggregate changes against verified event counts per campaign cleanly
+            // Reconcile aggregate changes against non-EXCLUDED call candidates per campaign cleanly
             const verifiedCountByCamp = new Map();
             day.events.forEach((e) => {
+                const ov = ledger.reviewDecisions[e.callKey || e.eventId];
+                if (ov && ov.decision === "EXCLUDE") return;
                 const ck = normKey(e.campaignName || "__unknown__");
                 verifiedCountByCamp.set(ck, (verifiedCountByCamp.get(ck) || 0) + 1);
             });
@@ -3739,70 +4220,135 @@
             });
 
             this.saveSalesLedger(ledger);
-            return this.getSalesIntelligenceSummary(normNow);
+            return this.getSalesIntelligenceSummary(normNow, activePolicy, tagsCache);
         }
 
-        getSalesIntelligenceSummary(now = Date.now()) {
+        getSalesIntelligenceSummary(now = Date.now(), policyOverride = null, cacheOverride = null) {
             const normNow = Number(now) || Date.now();
             const tz = this.EAST3_TIMEZONE || "America/New_York";
             const dateKey = this.getOperationalDateKey(normNow, tz);
             const ledger = this.loadSalesLedger();
+            const activePolicy = Object.assign({}, this.SALES_POLICY_DEFAULTS, ledger.policy || {}, policyOverride || {});
+            const tagsCache = cacheOverride || this.loadContactTagsCache();
             const day = (ledger.days && ledger.days[dateKey]) ? ledger.days[dateKey] : null;
-            const fmtTime = (ts) => (CT && typeof CT.formatOperationalTime === "function" && ts)
-                ? CT.formatOperationalTime(ts, tz)
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            const fmtTime = (ts) => (ctRef && typeof ctRef.formatOperationalTime === "function" && ts)
+                ? ctRef.formatOperationalTime(ts, tz)
                 : (ts ? new Date(ts).toLocaleTimeString("en-US") : null);
 
             if (!day) {
                 return {
+                    dialer: this.dialer,
                     dateKey,
                     timezone: tz,
+                    policy: activePolicy,
                     trackingStartedAt: normNow,
                     trackingStartedTimeStr: fmtTime(normNow),
                     partialDayCoverage: false,
                     todaysVerifiedSalesCount: 0,
+                    eligibleCount: 0,
+                    holdCount: 0,
+                    excludeCount: 0,
                     newlyDetectedCount: 0,
                     totalVerifiedEvents: 0,
                     lastObservedSaleAt: null,
                     lastObservedSaleTimeStr: "None today",
-                    verificationCoverage: "Awaiting Sales DOM observation",
+                    verificationCoverage: "Awaiting Recent Calls + Contact Tags DOM observation",
+                    eligibleSales: [],
+                    holdSales: [],
+                    excludedSales: [],
+                    allCandidates: [],
                     verifiedSales: [],
                     aggregateOnlyChanges: [],
-                    unavailableDetailsSummary: "Room & Tag are not exposed read-only on CallTools Goal/Recent Calls tables without modal interaction; shown as NOT AVAILABLE unless verified."
+                    contactTagsCacheCount: Object.keys((tagsCache && tagsCache.items) || {}).length,
+                    recentCallsMeta: null,
+                    whatsappReport: { ok: false, incomplete: false, salesCount: 0, holdCount: 0, excludeCount: 0, error: "No sales observed today.", text: "" },
+                    unavailableDetailsSummary: "Open /manager/recent-calls (Call Disposition: SALE, Today's Calls Only: true) and open each contact's Edit Contact -> Tags panel."
                 };
             }
 
-            const sortedSales = (day.events || []).slice().sort((a, b) => (Number(b.detectedAt || 0) - Number(a.detectedAt || 0)));
-            const newlyDetectedCount = sortedSales.filter(e => e.newlyDetected).length;
-            const lastEvent = sortedSales[0] || null;
+            const evaluated = (day.events || []).map((ev) => {
+                const cKey = ev.callKey || ev.eventId;
+                const tagEntry = ev.contactId
+                    ? this.getContactTagsForId(ev.contactId, normNow, activePolicy.contactTagsStaleMs, tagsCache)
+                    : null;
+                const reviewOverride = ledger.reviewDecisions[cKey] || null;
+                return this.evaluateSaleEligibility(ev, tagEntry, activePolicy, reviewOverride, tz, normNow);
+            });
+
+            const eligibleSales = evaluated.filter(e => e.eligibilityDecision === "INCLUDE").sort((a, b) => {
+                const ta = Number(a.callStartMs || a.firstDetectedAt || 0);
+                const tb = Number(b.callStartMs || b.firstDetectedAt || 0);
+                return ta - tb;
+            });
+            const holdSales = evaluated.filter(e => e.eligibilityDecision === "HOLD").sort((a, b) => Number(b.detectedAt || 0) - Number(a.detectedAt || 0));
+            const excludedSales = evaluated.filter(e => e.eligibilityDecision === "EXCLUDE").sort((a, b) => Number(b.detectedAt || 0) - Number(a.detectedAt || 0));
+
+            // Suppress EXCLUDE and unapproved HOLD alerts from newlyDetectedCount alert banners
+            const newlyDetectedCount = eligibleSales.filter(e => e.newlyDetected).length;
+            const lastEligible = eligibleSales.length ? eligibleSales[eligibleSales.length - 1] : null;
             const unmatchedAggs = (day.aggregateChanges || []).filter(a => !a.matchedToVerifiedEvent);
             const snaps = day.sourceSnapshots || {};
             const covered = [];
             if (snaps.campaignsAt) covered.push("Campaigns");
-            if (snaps.larAt) covered.push("Live Agent Report");
             if (snaps.recentCallsAt) covered.push("Recent Calls");
+            if (snaps.contactTagsAt || Object.keys((tagsCache && tagsCache.items) || {}).length > 0) covered.push("Contact Tags");
+            if (snaps.larAt) covered.push("Live Agent Report");
             if (snaps.goalsAt) covered.push("Goal Achievements");
             if (snaps.oppsAt) covered.push("Opportunities");
+
+            let dateLabel = dateKey;
+            try {
+                dateLabel = new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "2-digit", day: "2-digit", year: "numeric" }).format(new Date(normNow));
+            } catch (e) {}
+
+            const whatsappReport = (ctRef && typeof ctRef.formatSalesReportCopy === "function")
+                ? ctRef.formatSalesReportCopy({
+                    eligibleSales,
+                    allCandidates: evaluated,
+                    holdCount: holdSales.length,
+                    excludeCount: excludedSales.length,
+                    timezone: tz,
+                    dateLabel,
+                    now: normNow
+                })
+                : { ok: false, error: "Formatter unavailable", text: "" };
+
+            const rcMeta = snaps.recentCallsMeta || null;
             const verificationCoverage = covered.length > 0
-                ? `${covered.join(" · ")}${!snaps.recentCallsAt ? " (Recent Calls call-window awaiting sync)" : ""}`
+                ? `${covered.join(" · ")}${rcMeta && rcMeta.partialPagination ? " (Multi-page Recent Calls — inspect remaining pages)" : (!snaps.recentCallsAt ? " (Awaiting Recent Calls DOM)" : "")}`
                 : "Awaiting Sales DOM observation";
 
             return {
+                dialer: this.dialer,
                 dateKey,
                 timezone: tz,
+                policy: activePolicy,
                 trackingStartedAt: day.trackingStartedAt,
                 trackingStartedTimeStr: fmtTime(day.trackingStartedAt),
                 partialDayCoverage: Boolean(day.partialDayCoverage),
-                todaysVerifiedSalesCount: sortedSales.length,
+                todaysVerifiedSalesCount: eligibleSales.length,
+                eligibleCount: eligibleSales.length,
+                holdCount: holdSales.length,
+                excludeCount: excludedSales.length,
                 newlyDetectedCount,
-                totalVerifiedEvents: sortedSales.length,
-                lastObservedSaleAt: lastEvent ? (lastEvent.lastVerifiedAt || lastEvent.detectedAt) : null,
-                lastObservedSaleTimeStr: lastEvent ? (lastEvent.eventCreatedOnText || fmtTime(lastEvent.detectedAt) || "Observed") : "None today",
+                totalVerifiedEvents: eligibleSales.length,
+                lastObservedSaleAt: lastEligible ? (lastEligible.lastVerifiedAt || lastEligible.detectedAt) : null,
+                lastObservedSaleTimeStr: lastEligible ? (lastEligible.eventCreatedOnText || fmtTime(lastEligible.detectedAt) || "Observed") : "None verified yet",
                 verificationCoverage,
                 sourcesObserved: snaps,
-                verifiedSales: sortedSales,
+                recentCallsMeta: rcMeta,
+                contactTagsCacheCount: Object.keys((tagsCache && tagsCache.items) || {}).length,
+                eligibleSales,
+                holdSales,
+                excludedSales,
+                allCandidates: evaluated,
+                verifiedSales: eligibleSales,
                 aggregateOnlyChanges: unmatchedAggs,
                 allAggregateChanges: day.aggregateChanges || [],
-                unavailableDetailsSummary: "Room & Tag are not exposed read-only on CallTools Campaign, Live Agent Report, Recent Calls, or Goal tables; Start/End/Duration require a matched Recent Calls row and remain NOT AVAILABLE otherwise."
+                whatsappReport,
+                auditLog: (ledger.auditLog || []).slice(0, 50),
+                unavailableDetailsSummary: "Confirmed WhatsApp lines publish ONLY verified INCLUDE calls with Opener Room, Contact Tags panel Lead List & Tag, Duration, and Call Window. Unverified candidates remain in HOLD review."
             };
         }
 

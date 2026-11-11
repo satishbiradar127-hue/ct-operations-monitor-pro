@@ -6,7 +6,20 @@ const crypto = require('crypto');
 console.log('--- PACKAGING EAST-3 ONLY (EAST-2 STRICTLY UNTOUCHED) ---');
 
 const e3Dir = path.resolve('CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3');
+const e3Src = path.join(e3Dir, 'src');
 const e3Dist = path.join(e3Dir, 'dist');
+const e3DistSrc = path.join(e3Dist, 'src');
+
+// Sync manifest.json + src/* into dist/ strictly inside EAST-3 (src === dist parity)
+fs.mkdirSync(e3DistSrc, { recursive: true });
+fs.copyFileSync(path.join(e3Dir, 'manifest.json'), path.join(e3Dist, 'manifest.json'));
+for (const entry of fs.readdirSync(e3Src)) {
+    const srcFile = path.join(e3Src, entry);
+    if (fs.statSync(srcFile).isFile()) {
+        fs.copyFileSync(srcFile, path.join(e3DistSrc, entry));
+    }
+}
+console.log('Synced manifest.json & src/* -> dist/ for EAST-3.');
 
 function buildZip(sourceDir, zipPath) {
     if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
