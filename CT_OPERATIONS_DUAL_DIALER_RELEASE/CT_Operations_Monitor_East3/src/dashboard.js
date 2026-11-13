@@ -9692,8 +9692,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '<td class="ct-lfi-nowrap is-num">' + rateCell + '</td>' +
                         '<td class="ct-lfi-perf-cell" title="' + escapeHtml(f.performanceReason || "") + '"><span class="ct-lfi-badge ' + escapeHtml(f.performanceTone || "is-neutral") + '">' + escapeHtml(f.performanceClass || "NOT AVAILABLE") + '</span>' + (perfSub ? '<div class="ct-lfi-perf-sub">' + escapeHtml(perfSub) + '</div>' : '') + '</td>' +
                         '<td class="ct-lfi-nowrap" title="Last observed run timestamp">' + escapeHtml(f.lastRunTimeStr || "Never today") + '</td>' +
-                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-btn ct-btn-text ct-lfi-report-btn" data-lfi-report-key="' + escapeHtml(rowKey) + '" title="Open 25-point Live Filter Operational Report">Show Report</button></td>
-                        <td class="ct-lfi-nowrap"><button type="button" class="ct-lfi-row-copy-btn' + btnCls + '" data-lfi-copy-id="' + escapeHtml(rowKey) + '" title="Copy 9-line Live Filter intelligence summary"><span class="ct-copy-label">' + escapeHtml(btnLabel) + '</span></button></td>' +
+                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-btn ct-btn-text ct-lfi-report-btn" data-lfi-report-key="' + escapeHtml(rowKey) + '" title="Open 25-point Live Filter Operational Report">Show Report</button></td>' +
+                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-lfi-row-copy-btn' + btnCls + '" data-lfi-copy-id="' + escapeHtml(rowKey) + '" title="Copy 9-line Live Filter intelligence summary"><span class="ct-copy-label">' + escapeHtml(btnLabel) + '</span></button></td>' +
                     '</tr>';
                 }).join("");
             }
