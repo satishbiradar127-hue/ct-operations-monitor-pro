@@ -3749,6 +3749,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 </div>
                             </div>
 
+                            <!-- Quick Metric Guide -->
+                            <div class="ct-lfi-quick-metric-guide">
+                                <span class="ct-lfi-guide-chip" title="Contacts callable now under timezone & suppression"><strong>Available Leads:</strong> Callable now</span>
+                                <span class="ct-lfi-guide-chip" title="Queued contacts shown on campaign row (/manager/campaigns)"><strong>Campaign Pool:</strong> Queued count</span>
+                                <span class="ct-lfi-guide-chip" title="Total contacts matching filter rules with timezone restrictions ignored"><strong>Total Matches:</strong> Raw filter match</span>
+                                <span class="ct-lfi-guide-chip" title="Statistical lower bound on conversion rate with >=30 dials threshold"><strong>Wilson LCB:</strong> 95% Confidence rating</span>
+                            </div>
+
                             <!-- Expandable Help & Methodology Disclosure -->
                             <details class="ct-lfi-definitions-panel" data-ref="lfiDefinitionsLegend">
                                 <summary class="ct-lfi-definitions-summary">Help, Metric Definitions &amp; Ranking Methodology</summary>
@@ -8009,6 +8017,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
         });
 
+        // 7-Feed Independent Health reconciliation:
+        // Surface secondary degraded feeds in Action Center so Header Degraded count matches active incidents.
+        const feedRows = computeFeedHealthMatrix(now);
+        feedRows.forEach(function (f) {
+            if (f.health === "SOURCE ERROR" || f.health === "AUTH LOST") {
+                const sev = f.key === "campaigns" ? "critical" : "warning";
+                upsert("FEED:" + f.key.toUpperCase() + ":DEGRADED", f.name, sev, "FEED DEGRADED", f.name + " is currently " + f.health + (f.errorReason ? " (" + f.errorReason + ")" : "") + ".", "Verify " + f.name + " source and authorization.", "", ALERT_LOGIC_VERSION + "|" + sev + "|FEED|" + f.key + "|" + f.health);
+            }
+        });
+
         state.recentAlerts.forEach(function (a) {
             if (a && a.conditionKey && !activeKeys.has(a.conditionKey) && a.conditionKey !== "SOURCE_STALE" && a.conditionKey !== "SOURCE_RECOVERY") {
                 state.dismissedConditions.delete(a.conditionKey);
@@ -8842,7 +8860,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             // This is derived from existing parser/content status only; no
             // synthetic campaign data is introduced.
             prepared.__integrityIssue = hasCampaignDataIntegrityIssue(prepared);
-            prepared.__dataCheck = prepared.__active === null || state.sourceState !== "LIVE" || prepared.__integrityIssue;
+            prepared.__dataCheck = prepared.__active === null || (state.outboundState ? state.outboundState !== "LIVE" : state.sourceState !== "LIVE") || prepared.__integrityIssue;
             prepared.__score = prepared.__operational ? healthScore(prepared) : 100;
             prepared.__health = prepared.__operational ? scoreHealth(prepared.__score) : "excellent";
 

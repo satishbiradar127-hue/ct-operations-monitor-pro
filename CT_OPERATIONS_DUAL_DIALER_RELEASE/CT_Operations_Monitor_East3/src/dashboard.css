@@ -2500,3 +2500,26 @@
 #ct-operations-dashboard-east3 [data-report-copy-btn]:hover {
     background: linear-gradient(135deg, #0369a1 0%, #075985 100%);
 }
+
+/* Concise Metric Guide Chips */
+#ct-operations-dashboard-east3 .ct-lfi-quick-metric-guide {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0 12px;
+    padding: 6px 12px;
+    background: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(51, 65, 85, 0.45);
+    border-radius: 6px;
+}
+#ct-operations-dashboard-east3 .ct-lfi-guide-chip {
+    font-size: 11px;
+    color: #94a3b8;
+    background: rgba(30, 41, 59, 0.5);
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid rgba(71, 85, 105, 0.3);
+}
+#ct-operations-dashboard-east3 .ct-lfi-guide-chip strong {
+    color: #cbd5e1;
+}
