@@ -1677,7 +1677,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             if ((e.key === VERIFIED_FILTERS_KEY || e.key === LIVE_FILTERS_INVENTORY_KEY) && isCampaignsPage()) {
                 readAndPublish("storage-sync-verified-filter", true);
             }
-            if (e.key === SALES_DOM_FEED_KEY && isTopLevelCampaignsPage()) {
+            if ((e.key === SALES_DOM_FEED_KEY || e.key === CONTACT_TAGS_CACHE_KEY) && isTopLevelCampaignsPage()) {
                 window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
                 document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
             }
@@ -1688,7 +1688,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY]) && isCampaignsPage()) {
                     readAndPublish("chrome-storage-verified-filter", true);
                 }
-                if (changes && changes[SALES_DOM_FEED_KEY] && isTopLevelCampaignsPage()) {
+                if (changes && (changes[SALES_DOM_FEED_KEY] || changes[CONTACT_TAGS_CACHE_KEY]) && isTopLevelCampaignsPage()) {
                     window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                     document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                 }

@@ -66,5 +66,19 @@ const sums = [
 
 fs.writeFileSync(path.join(pkgDir, 'SHA256SUMS.txt'), sums, 'utf8');
 fs.writeFileSync('CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3/SHA256SUMS.txt', sums, 'utf8');
+
+// Copy to releases/v11.4.0
+const rel114Dir = path.resolve('releases/v11.4.0');
+if (fs.existsSync(rel114Dir)) {
+    const rel114Zip = path.join(rel114Dir, 'CT_Operations_Monitor_East3_v11.4.0.zip');
+    fs.copyFileSync(e3Zip, rel114Zip);
+    const e2Hash114 = 'f35bd1446e4beb26aa901cb102505a7bdd6a356f28a3af22d3f24c908286eccc';
+    const relSums = [
+        e2Hash114 + ' *CT_Operations_Monitor_East2_v11.3.9.zip',
+        rE3.sha256 + ' *CT_Operations_Monitor_East3_v11.4.0.zip'
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(rel114Dir, 'SHA256SUMS.txt'), relSums, 'utf8');
+}
+
 console.log('✔ East-3 packages and checksums updated successfully.');
 

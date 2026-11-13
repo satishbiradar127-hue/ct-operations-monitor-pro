@@ -1662,12 +1662,23 @@ window.CTParser = {
         const now = Date.now();
 
         const path = (typeof window !== "undefined" && window.location && window.location.pathname) ? window.location.pathname : "";
-        const dialogs = Array.from(targetDoc.querySelectorAll("mat-dialog-container, [role='dialog'], .cdk-overlay-pane .modal, .cdk-overlay-pane > *, .modal-dialog"))
+        const dialogs = Array.from(targetDoc.querySelectorAll("mat-dialog-container, [role='dialog'], .cdk-overlay-pane, .modal-dialog, .modal, [class*='modal'], [class*='dialog'], app-contact-edit, app-contact-detail, app-contact-dialog"))
             .filter(notDash)
             .filter(el => {
                 const txt = String(el.innerText || el.textContent || "");
                 return /edit\s*contact|contact\s*details|\btags\b/i.test(txt);
             });
+
+        // Corroborate with Edit Contact heading if present
+        const editContactHeadings = Array.from(targetDoc.querySelectorAll("h1, h2, h3, h4, h5, .title, [class*='title'], [class*='header'], div, span"))
+            .filter(notDash)
+            .filter(el => /^\s*edit\s*contact\s*$/i.test(String(el.innerText || el.textContent || "").trim()));
+        for (const h of editContactHeadings) {
+            const wrap = h.closest && h.closest(".modal-dialog, .modal, [role='dialog'], mat-dialog-container, .cdk-overlay-pane, [class*='dialog'], [class*='modal'], [class*='drawer']");
+            if (wrap && notDash(wrap) && !dialogs.includes(wrap)) {
+                dialogs.push(wrap);
+            }
+        }
 
         const rootContainers = dialogs.length
             ? dialogs
@@ -1712,7 +1723,8 @@ window.CTParser = {
             }
             if (!contactId) {
                 const fullText = String(container.innerText || container.textContent || "");
-                const lineMatch = fullText.match(/(?:^|\r?\n)\s*ID\s*[:\t\r\n ]+\s*([0-9]{5,})\b/i);
+                // Match ID preceded by newline or space, but NOT preceded by List/Source/Campaign
+                const lineMatch = fullText.match(/(?:^|\r?\n|[\s,;|])(?<!(?:list|source|campaign|queue|user)\s*)ID\s*[:\t\r\n ]+\s*([0-9]{5,})\b/i);
                 if (lineMatch) contactId = lineMatch[1];
             }
             if (!contactId || !/^[0-9]{4,}$/.test(contactId)) continue;
@@ -1732,28 +1744,31 @@ window.CTParser = {
 
             // 2. Locate dedicated right-side Tags panel ONLY (reject Phone Numbers pane!)
             let tagsPanel = null;
-            const headingCandidates = Array.from(container.querySelectorAll("h1, h2, h3, h4, strong, .title, .panel-title, .drawer-title, [class*='header'], span, div"));
+            const CHIP_SELECTOR = "mat-chip, mat-chip-row, mat-basic-chip, .mat-chip, .mat-mdc-chip, .mat-mdc-chip-row, [class*='tag-chip'], [class*='tag-pill'], [class*='tag-item'], [class*='tag-badge'], [class*='tag'], [class*='chip'], .badge, .pill";
+            const headingCandidates = Array.from(container.querySelectorAll("h1, h2, h3, h4, h5, strong, .title, .panel-title, .drawer-title, [class*='header'], span, div"));
             for (const h of headingCandidates) {
                 if (h.children && h.children.length > 2) continue;
                 const hTxt = String(h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
                 if (/^tags$/i.test(hTxt)) {
-                    const sec = h.closest("section, mat-drawer, mat-sidenav, .tags-panel, [class*='tags'], [class*='panel'], [class*='right'], .col-md-4, .col-md-3, div");
-                    if (sec && sec !== container) {
-                        const secTxt = String(sec.innerText || "");
-                        if (!/phone\s*numbers/i.test(secTxt)) {
-                            tagsPanel = sec;
+                    // Walk up parents to find the tags panel containing the chips or drawer container
+                    let cur = h.parentElement;
+                    let candidatePanel = null;
+                    while (cur && cur !== container) {
+                        const curTxt = String(cur.innerText || cur.textContent || "");
+                        if (/phone\s*numbers/i.test(curTxt)) break; // Skip phone pane
+                        const chips = cur.querySelectorAll ? cur.querySelectorAll(CHIP_SELECTOR) : [];
+                        if (chips.length > 0) {
+                            candidatePanel = cur;
                             break;
                         }
+                        if (!candidatePanel && cur.parentElement === container) {
+                            candidatePanel = cur;
+                        }
+                        cur = cur.parentElement;
                     }
-                    // Fallback: inspect direct parent if sec === container
-                    if (!tagsPanel && h.parentElement && h.parentElement !== container) {
-                        const pTxt = String(h.parentElement.innerText || "");
-                        if (!/phone\s*numbers/i.test(pTxt)) {
-                            tagsPanel = h.parentElement.parentElement && !/phone\s*numbers/i.test(String(h.parentElement.parentElement.innerText || ""))
-                                ? h.parentElement.parentElement
-                                : h.parentElement;
-                            break;
-                        }
+                    if (candidatePanel) {
+                        tagsPanel = candidatePanel;
+                        break;
                     }
                 }
             }
@@ -1775,14 +1790,12 @@ window.CTParser = {
             }
 
             // Extract tag chip texts strictly within verified Tags panel
-            const chipEls = Array.from(tagsPanel.querySelectorAll(
-                "mat-chip, .mat-chip, .mat-mdc-chip, [class*='tag-chip'], [class*='tag-pill'], [class*='tag-item'], .badge, .pill"
-            ));
+            const chipEls = Array.from(tagsPanel.querySelectorAll(CHIP_SELECTOR));
             const rawTags = [];
             const seen = new Set();
             chipEls.forEach((el) => {
                 // Skip container elements that hold multiple chips
-                if (el.querySelector && el.querySelector("mat-chip, .mat-chip, .mat-mdc-chip")) return;
+                if (el.querySelector && el.querySelector(CHIP_SELECTOR)) return;
                 // Extract primary text excluding mat-icon / button children text
                 let txt = "";
                 const clone = el.cloneNode ? el.cloneNode(true) : null;

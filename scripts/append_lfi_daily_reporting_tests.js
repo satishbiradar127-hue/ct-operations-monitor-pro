@@ -99,3 +99,4 @@ if (!suiteSrc.includes("EAST-3 UPGRADE 368")) {
 } else {
     console.log('UPGRADE 368 already present');
 }
+

@@ -54,3 +54,4 @@
   The latest fully validated report persisted to storage. If a filter becomes unassigned, stops dialing, or if an observation fails, this snapshot remains accessible and uncorrupted.
 - **State C: Historical Daily Reports**
   Historical reports partitioned by `dateKey` (`YYYY-MM-DD`). Retains up to 14 operational days for audit, verification, and performance comparison.
+
