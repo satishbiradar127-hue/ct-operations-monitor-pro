@@ -1559,38 +1559,43 @@
                             campaignName: entry.campaignName,
                             waitingCallers: entry.waitingCallers,
                             waitMetricName: "Agent Wait Time (Now)",
-                            waitMetricSource: "CallTools /manager/campaigns DOM",
+                            waitMetricSource: "CallTools /manager/campaigns DOM -> Agent Wait Time (Seconds) Now",
                             unit: "sec"
                         }
                     );
                 });
-                return;
             }
 
-            // Source exposed only unattributable wait value(s) without numeric Campaign ID -> explicitly disclose NOT VERIFIED
-            if (unattributableRows.length > 0 || Number.isFinite(aggregateWorstWait)) {
-                const val = unattributableRows.length > 0
+            // Evaluate unattributable rows too (never silently drop a wait spike because another row had an ID)
+            if (unattributableRows.length > 0 || (attributedCampaigns.length === 0 && Number.isFinite(aggregateWorstWait))) {
+                const maxUnattrWait = unattributableRows.length > 0
                     ? Math.max(...unattributableRows.map(x => x.waitNow))
                     : aggregateWorstWait;
+                const knownWaiters = unattributableRows
+                    .filter(x => x.waitingCallers !== null && Number.isFinite(x.waitingCallers))
+                    .reduce((acc, x) => (acc === null ? x.waitingCallers : acc + x.waitingCallers), null);
                 this.evaluateOperationalMetric(
                     "outbound_wait_time",
-                    val,
+                    maxUnattrWait,
                     "OUTBOUND",
                     "GLOBAL_UNATTRIBUTED",
-                    "NOT VERIFIED",
+                    "CAMPAIGN ATTRIBUTION UNVERIFIED",
                     now,
                     timeStr,
                     {
-                        attributionStatus: "NOT VERIFIED",
+                        attributionStatus: "CAMPAIGN ATTRIBUTION UNVERIFIED",
                         campaignId: null,
-                        campaignName: "NOT VERIFIED",
-                        waitingCallers: null,
+                        campaignName: "CAMPAIGN ATTRIBUTION UNVERIFIED",
+                        waitingCallers: knownWaiters,
                         waitMetricName: "Global / Unattributed Max Wait",
-                        waitMetricSource: "Aggregate wait observation (numeric Campaign ID not exposed)",
+                        waitMetricSource: "CallTools /manager/campaigns DOM (numeric Campaign ID unavailable)",
                         attributionReason: "Source row did not expose a verified numeric Campaign ID; refusing to guess which campaign caused the wait increase.",
                         unit: "sec"
                     }
                 );
+            } else if (Array.isArray(this.activeAlerts)) {
+                // All current rows are verified by numeric ID — resolve any lingering unattributed wait alert
+                this.activeAlerts = this.activeAlerts.filter(a => !(a && !a.acknowledged && a.dialer === this.dialer && a.targetId === "GLOBAL_UNATTRIBUTED" && a.metric === "Agent Wait Time (Now)"));
             }
         }
 
@@ -1788,17 +1793,21 @@
 
             const bKey = `metric_${profileKey}_${targetId}`;
             const baseline = this.baselines[bKey];
+            const pKeyIncrease = `${profileKey}_increase_${targetId}`;
+            const pKeyDecrease = `${profileKey}_decrease_${targetId}`;
 
-            // 1. Cold start baseline establishment: NO FALSE ALERTS
-            if (!baseline) {
-                this.baselines[bKey] = { val: currentValue, updatedAt: now };
+            // 1. Cold start or STALE baseline (>60s observation gap on live gauges): establish clean baseline with 0 false alerts
+            const baselineAgeGapMs = baseline ? (now - Number(baseline.lastObservedAt || baseline.updatedAt || 0)) : 0;
+            if (!baseline || (!profile.isCumulativeCounter && baselineAgeGapMs > 60000)) {
+                this.baselines[bKey] = { val: currentValue, updatedAt: now, lastObservedAt: now };
+                if (this.pendingConfirmations[pKeyIncrease]) delete this.pendingConfirmations[pKeyIncrease];
+                if (this.pendingConfirmations[pKeyDecrease]) delete this.pendingConfirmations[pKeyDecrease];
                 return;
             }
+            baseline.lastObservedAt = now;
 
             const previousValue = baseline.val;
             const diff = currentValue - previousValue;
-            const pKeyIncrease = `${profileKey}_increase_${targetId}`;
-            const pKeyDecrease = `${profileKey}_decrease_${targetId}`;
 
             // 2. Midnight / Counter Reset Handling (Strictly ONLY for true cumulative daily counters!)
             if (profile.isCumulativeCounter && currentValue === 0 && previousValue > 0) {
@@ -1833,19 +1842,38 @@
 
             // Auto-resolve wait/queue surge or recovered drop alerts once live metrics return within healthy range
             const beforeRecover = this.activeAlerts.length;
+            const recoveredAlertIds = [];
             this.activeAlerts = this.activeAlerts.filter((a) => {
                 if (!a || a.acknowledged || a.dialer !== this.dialer || a.targetId !== targetId || a.metric !== profile.metric) return true;
                 if (a.category === "SUDDEN_INCREASE" && a.status === "INCREASE" &&
-                    (profileKey === "outbound_wait_time" || profileKey === "outbound_callers_waiting" || profileKey === "inbound_max_wait" || profileKey === "inbound_callers_waiting") &&
-                    currentValue <= Math.max(0, (profile.minBaseline || 1) - 1)) {
-                    return false;
+                    (profileKey === "outbound_wait_time" || profileKey === "outbound_callers_waiting" || profileKey === "inbound_max_wait" || profileKey === "inbound_callers_waiting")) {
+                    const resolveFloor = (profileKey === "outbound_wait_time" && a.severity === "warning")
+                        ? 29
+                        : Math.max(0, (profile.minBaseline || 1) - 1);
+                    if (currentValue <= resolveFloor) {
+                        recoveredAlertIds.push(a.id);
+                        return false;
+                    }
                 }
                 if (a.category === "SUDDEN_DECREASE" && a.status === "DECREASE" && Number.isFinite(Number(a.previous)) && currentValue >= Number(a.previous)) {
+                    recoveredAlertIds.push(a.id);
                     return false;
                 }
                 return true;
             });
+            if (recoveredAlertIds.length > 0 && Array.isArray(this.history)) {
+                this.history.forEach(h => {
+                    if (h && (recoveredAlertIds.includes(h.id) || recoveredAlertIds.includes(h.parentIncidentId))) {
+                        h.resolved = true;
+                        h.resolvedAt = timeStr;
+                        h.resolvedTimestamp = now;
+                    }
+                });
+            }
             if (this.activeAlerts.length !== beforeRecover) {
+                baseline.val = currentValue;
+                baseline.updatedAt = now;
+                if (this.pendingConfirmations[pKeyIncrease]) delete this.pendingConfirmations[pKeyIncrease];
                 this.saveState();
             }
 
@@ -1856,6 +1884,17 @@
                 return;
             }
 
+            // On healthy downward movement with no active alert, lower baseline so future surges measure accurately
+            const hasActiveWaitAlert = this.activeAlerts.some(a =>
+                a && !a.acknowledged && a.dialer === this.dialer && a.targetId === targetId && a.metric === profile.metric
+            );
+            if (!profile.isCumulativeCounter && diff < 0 && profile.decreaseAbs === null && !hasActiveWaitAlert) {
+                if (profileKey !== "outbound_wait_time" || currentValue < 30) {
+                    baseline.val = currentValue;
+                    baseline.updatedAt = now;
+                }
+            }
+
             const unitSuffix = profile.unit ? ` ${profile.unit}` : "";
 
             // SUDDEN INCREASE CHECK (ENGINE B)
@@ -1863,18 +1902,27 @@
                 if (this.pendingConfirmations[pKeyDecrease]) delete this.pendingConfirmations[pKeyDecrease];
                 const absOk = profile.increaseAbs !== null && diff >= profile.increaseAbs;
                 const pctOk = profile.increasePct !== null && (previousValue > 0 ? (diff / previousValue) >= profile.increasePct : absOk);
-                const isAnomaly = profile.requireBothAbsAndPct
+                const surgeAnomaly = profile.requireBothAbsAndPct
                     ? (absOk && (previousValue >= profile.minBaseline ? pctOk : true))
                     : (absOk || (previousValue >= profile.minBaseline && pctOk));
+
+                // Outbound Wait-Time also honors operational tier crossings (>= 60s critical Queue Delay, >= 30s warning High Wait) over a comparable increase (>= 10s)
+                const isWaitCriticalCross = profileKey === "outbound_wait_time" && currentValue >= 60 && previousValue < 60 && diff >= 10;
+                const isWaitWarningCross = profileKey === "outbound_wait_time" && currentValue >= 30 && previousValue < 30 && diff >= 10;
+                const isAnomaly = surgeAnomaly || isWaitCriticalCross || isWaitWarningCross;
+                const resolvedSeverity = (profileKey === "outbound_wait_time" && !surgeAnomaly && !isWaitCriticalCross && isWaitWarningCross)
+                    ? "warning"
+                    : profile.severity;
 
                 if (isAnomaly) {
                     const pctStr = previousValue > 0 ? `+${Math.round((diff / previousValue) * 100)}%` : "N/A (0 baseline)";
                     const mObj = meta && typeof meta === "object" ? meta : {};
                     const isVerifiedTarget = Boolean(mObj.attributionStatus === "VERIFIED" || (targetId && targetId !== "ALL" && targetId !== "GLOBAL_UNATTRIBUTED" && /^[0-9]+$/.test(String(targetId))));
+                    const waitAttrLabel = "CAMPAIGN ATTRIBUTION UNVERIFIED";
                     const attrMsg = profileKey === "outbound_wait_time"
                         ? (isVerifiedTarget
                             ? `Affected campaign: ${mObj.campaignName || targetName} (#${mObj.campaignId || targetId}) · Waiting callers: ${mObj.waitingCallers !== null && mObj.waitingCallers !== undefined ? mObj.waitingCallers : "NOT AVAILABLE"} · ${mObj.waitMetricName || profile.metric}: ${previousValue}${unitSuffix} → ${currentValue}${unitSuffix} (+${diff}${unitSuffix}, ${pctStr}).`
-                            : `Affected campaign: NOT VERIFIED (${mObj.attributionReason || "global/unattributable wait value"}) · ${mObj.waitMetricName || profile.metric}: ${previousValue}${unitSuffix} → ${currentValue}${unitSuffix} (+${diff}${unitSuffix}, ${pctStr}).`)
+                            : `${waitAttrLabel} (${mObj.attributionReason || "numeric Campaign ID missing"}) · ${mObj.waitMetricName || profile.metric}: ${previousValue}${unitSuffix} → ${currentValue}${unitSuffix} (+${diff}${unitSuffix}, ${pctStr}).`)
                         : `${this.dialer}: ${profile.metric} surged from ${previousValue}${unitSuffix} to ${currentValue}${unitSuffix} (${pctStr}).`;
 
                     const confirmed = this.confirmAndTriggerAlert({
@@ -1882,10 +1930,10 @@
                         metric: profile.metric,
                         direction,
                         targetId,
-                        targetName: isVerifiedTarget ? (mObj.campaignName || targetName) : targetName,
-                        campaignId: mObj.campaignId || (isVerifiedTarget ? String(targetId) : null),
-                        campaignName: isVerifiedTarget ? (mObj.campaignName || targetName) : (mObj.campaignName || "NOT VERIFIED"),
-                        attributionStatus: mObj.attributionStatus || (isVerifiedTarget ? "VERIFIED" : (targetId === "ALL" ? "GLOBAL" : "NOT VERIFIED")),
+                        targetName: isVerifiedTarget ? (mObj.campaignName || targetName) : waitAttrLabel,
+                        campaignId: isVerifiedTarget ? String(mObj.campaignId || targetId) : null,
+                        campaignName: isVerifiedTarget ? (mObj.campaignName || targetName) : waitAttrLabel,
+                        attributionStatus: mObj.attributionStatus || (isVerifiedTarget ? "VERIFIED" : waitAttrLabel),
                         waitingCallers: mObj.waitingCallers !== undefined ? mObj.waitingCallers : null,
                         waitMetricName: mObj.waitMetricName || profile.metric,
                         waitMetricSource: mObj.waitMetricSource || profile.sourceField || null,
@@ -1895,7 +1943,7 @@
                         current: currentValue,
                         absoluteDiff: diff,
                         percentDiff: pctStr,
-                        severity: profile.severity,
+                        severity: resolvedSeverity,
                         confirmationsRequired: profile.confirmationsRequired,
                         message: attrMsg,
                         impact: profile.impact || profile.description,
@@ -2781,22 +2829,11 @@
                 const isRunning = this._isCampaignOperational(c);
                 if (isRunning) runningCampaignsCount++;
 
-                // Lookup verified assignment by real numeric ID, OR exact unambiguous campaignName only when table DOM omits IDs
-                let entry = null;
-                if (realId && verifiedRegistry[realId]) {
-                    entry = verifiedRegistry[realId];
-                } else if (!realId && cName && cName !== "Unnamed Campaign") {
-                    const normName = cName.toLowerCase();
-                    const matches = Object.values(verifiedRegistry).filter(e =>
-                        e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId).trim()) &&
-                        e.campaignName && String(e.campaignName).trim().toLowerCase() === normName
-                    );
-                    if (matches.length === 1) {
-                        entry = matches[0];
-                        realId = String(entry.campaignId).trim();
-                    }
-                }
-                const displayId = realId || "Awaiting ID";
+                // Lookup verified assignment strictly by immutable numeric Campaign ID (never guess by campaignName)
+                const entry = (realId && /^[0-9]+$/.test(realId) && verifiedRegistry[realId])
+                    ? verifiedRegistry[realId]
+                    : null;
+                const displayId = (realId && /^[0-9]+$/.test(realId)) ? realId : "Awaiting ID";
 
                 let assignedFilter = null;
                 let rawFilter = null;
@@ -2880,7 +2917,7 @@
                 }
                 const filterTotalMatches = invMatch && invMatch.totalCount !== null && invMatch.totalCount !== undefined
                     ? Number(invMatch.totalCount)
-                    : (invMatch && invMatch.count !== null && invMatch.count !== undefined ? Number(invMatch.count) : null);
+                    : null;
 
                 if (assignmentConflict) {
                     usageStatus = "CONFLICT";
@@ -2891,7 +2928,7 @@
                         usageStatus = "UNASSIGNED";
                         verification = "VERIFIED (None)";
                     } else {
-                        usageStatus = isRunning ? "UNKNOWN" : "IDLE";
+                        usageStatus = isRunning ? "UNVERIFIED" : "IDLE";
                         if (isRunning) missingVerificationCount++;
                     }
                 } else if (invMatch && invMatch.active === false && isRunning) {
@@ -3265,7 +3302,7 @@
                     ((m.filterId && best.filterId && String(m.filterId) === String(best.filterId)) ||
                      (m.assignedFilter && best.name && m.assignedFilter.toLowerCase() === best.name.toLowerCase()))
                 );
-                const compatibleTarget = exactAssignedIdle || matrix.find(m => m.isRunning && m.rawId) || matrix.find(m => m.rawId && m.usageStatus !== "CONFLICT") || matrix[0] || null;
+                const compatibleTarget = exactAssignedIdle || matrix.find(m => m.isRunning && m.rawId) || matrix.find(m => m.rawId && m.usageStatus !== "CONFLICT") || null;
                 const limitations = [];
                 if (best.dialsToday < 100) limitations.push(`Provisional evidence (${best.dialsToday} verified dials; >= 100 preferred for high stability)`);
                 if (dailyPerf.partialDayCoverage) limitations.push(`Partial-day tracking since ${fmtTime(dailyPerf.trackingStartedAt)}`);

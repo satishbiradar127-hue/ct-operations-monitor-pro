@@ -72,5 +72,26 @@
 
     syncCampaignRowIds();
     window.setInterval(syncCampaignRowIds, 1000);
+
+    // Attach throttled DOM observer so newly rendered Angular campaign rows get numeric IDs immediately
+    let syncTimer = null;
+    function scheduleSync() {
+        if (syncTimer) return;
+        syncTimer = window.setTimeout(function () {
+            syncTimer = null;
+            syncCampaignRowIds();
+        }, 60);
+    }
+    if (typeof MutationObserver === "function" && document.body) {
+        const bridgeObserver = new MutationObserver(function (mutations) {
+            for (let i = 0; i < mutations.length; i++) {
+                const t = mutations[i] && mutations[i].target;
+                if (t && t.closest && t.closest("#ct-operations-dashboard-east3")) continue;
+                scheduleSync();
+                break;
+            }
+        });
+        bridgeObserver.observe(document.body, { childList: true, subtree: true });
+    }
 })();
 

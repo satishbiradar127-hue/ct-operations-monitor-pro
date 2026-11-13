@@ -2426,6 +2426,17 @@
     text-transform: uppercase;
     margin-bottom: 2px;
 }
+@media (max-width: 1200px) {
+    #ct-operations-dashboard-east3 .ct-inbound-total-strip {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    }
+    #ct-operations-dashboard-east3 .ct-inbound-kpi-label {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+        line-height: 1.2;
+    }
+}
 @media (max-width: 1100px) {
     #ct-operations-dashboard-east3 .ct-lfi-search-input {
         min-width: 170px;

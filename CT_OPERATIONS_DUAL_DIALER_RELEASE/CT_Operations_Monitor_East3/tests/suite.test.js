@@ -4750,7 +4750,7 @@ test("EAST-3 UPGRADE 219: Assignment matrix correctly flags STALE when verified 
     assert.strictEqual(summary.health.staleCount, 1);
 });
 
-test("EAST-3 UPGRADE 220: Assignment matrix correctly assigns UNKNOWN and increments missing verification count when filter source is unavailable", () => {
+test("EAST-3 UPGRADE 220: Assignment matrix correctly assigns UNVERIFIED and increments missing verification count when filter source is unavailable", () => {
     const mockStorage = new TestStorage();
     const engine = new CTDataIntelligenceEngine({
         dialer: "EAST-3",
@@ -4764,7 +4764,7 @@ test("EAST-3 UPGRADE 220: Assignment matrix correctly assigns UNKNOWN and increm
         ]
     });
 
-    assert.strictEqual(summary.assignmentMatrix[0].usageStatus, "UNKNOWN");
+    assert.strictEqual(summary.assignmentMatrix[0].usageStatus, "UNVERIFIED");
     assert.strictEqual(summary.assignmentMatrix[0].assignedFilter, "Filter Unavailable");
     assert.strictEqual(summary.assignmentMatrix[0].verification, "DOM_UNAVAILABLE");
     assert.strictEqual(summary.health.missingVerificationCount, 1);
@@ -6854,12 +6854,11 @@ test("EAST-3 UPGRADE 321: Native <select formcontrolname='live_filter'> extracts
     }
 });
 
-test("EAST-3 UPGRADE 322: Exact unambiguous campaignName -> numeric ID backfill in readCampaigns() and getLiveFilterIntelligenceSummary()", () => {
+test("EAST-3 UPGRADE 322: readCampaigns() strictly requires native numeric Campaign ID (never guesses by campaignName)", () => {
     const dom = createCallToolsCampaignsDOM([
         { name: "TS FRESH DATA", active: true, contacts: "21835", outbound: "33427", human: "1243", agentConnect: "1243" },
         { name: "TS FIRE DATA", active: false, contacts: "0", outbound: "0", human: "0", agentConnect: "0" }
     ]);
-    // Strip synthetic mock IDs to reproduce real Angular mat-table DOM without ID attributes
     dom.tbody.querySelectorAll("tr").forEach(tr => {
         delete tr.attrs["data-campaign-id"];
         delete tr.attrs["data-id"];
@@ -6874,36 +6873,25 @@ test("EAST-3 UPGRADE 322: Exact unambiguous campaignName -> numeric ID backfill 
             filterCount: 62826,
             source: "CAMPAIGN_EDIT_DOM",
             timestamp: Date.now()
-        },
-        "1717": {
-            campaignId: "1717",
-            campaignName: "TS FIRE DATA",
-            liveFilter: "TS FIRE DATA",
-            filterId: "3682",
-            filterCount: null,
-            source: "CAMPAIGN_EDIT_DOM",
-            timestamp: Date.now()
         }
     };
     global.localStorage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify(verifiedRegistry));
     global.document = dom.document;
 
-    const campaigns = global.CTParser.readCampaigns();
-    assert.strictEqual(campaigns.length, 2);
-    assert.strictEqual(campaigns[0].id, "1716", "readCampaigns must backfill numeric ID by exact unique campaignName");
-    assert.strictEqual(campaigns[0].rawId, "1716");
-    assert.strictEqual(campaigns[0].liveFilterId, "4125");
-    assert.strictEqual(campaigns[0].liveFilterCount, 62826);
-    assert.strictEqual(campaigns[1].id, "1717");
-    assert.strictEqual(campaigns[1].liveFilterId, "3682");
+    const unverified = global.CTParser.readCampaigns();
+    assert.strictEqual(unverified.length, 2);
+    assert.strictEqual(unverified[0].id, "", "Rows without native numeric ID must remain unverified instead of guessing by campaignName");
+    assert.strictEqual(unverified[0].rawId, null);
 
-    // Verify ambiguous duplicate registry names do NOT backfill
-    global.localStorage.setItem("ct_east3_verified_campaign_filters_v1", JSON.stringify({
-        "1716": { campaignId: "1716", campaignName: "TS FRESH DATA", liveFilter: "Filter A" },
-        "9999": { campaignId: "9999", campaignName: "TS FRESH DATA", liveFilter: "Filter B" }
-    }));
-    const ambiguous = global.CTParser.readCampaigns();
-    assert.strictEqual(ambiguous[0].id, "", "Ambiguous campaignName matches must never guess or backfill an ID");
+    // When ng_bridge attaches data-ct-east3-campaign-id, readCampaigns resolves strictly by numeric ID
+    const tr0 = dom.tbody.querySelectorAll("tr")[0];
+    tr0.attrs["data-ct-east3-campaign-id"] = "1716";
+    const resolved = global.CTParser.readCampaigns();
+    assert.strictEqual(resolved[0].id, "1716");
+    assert.strictEqual(resolved[0].rawId, "1716");
+    assert.strictEqual(resolved[0].liveFilterId, "4125");
+    assert.strictEqual(resolved[0].liveFilterCount, 62826);
+    assert.strictEqual(resolved[1].id, "", "Second row without numeric ID must remain unverified");
 });
 
 test("EAST-3 UPGRADE 323: CTDataIntelligenceEngine.recordTargetingTransition records baseline, history, and alert immediately", () => {
@@ -6939,7 +6927,7 @@ test("EAST-3 UPGRADE 323: CTDataIntelligenceEngine.recordTargetingTransition rec
     assert.strictEqual(engine.filterBaselines["campaign_filter_1716"].filter, "TS FRESH DATA - 4 ATT 5 or Less Consecutive No Contact Attempts");
 });
 
-test("EAST-3 UPGRADE 324: getLiveFilterIntelligenceSummary backfills IDs cleanly and exposes filterId & filterCount in Assignment Matrix", () => {
+test("EAST-3 UPGRADE 324: getLiveFilterIntelligenceSummary joins strictly by numeric ID & leaves non-ID rows Awaiting ID", () => {
     const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
     const store = new Map();
     const storage = {
@@ -6963,75 +6951,33 @@ test("EAST-3 UPGRADE 324: getLiveFilterIntelligenceSummary backfills IDs cleanly
     const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
     const summary = engine.getLiveFilterIntelligenceSummary({
         campaigns: [
-            { id: "", name: "TS FRESH DATA", active: true, loggedIn: 23, contacts: 21835 },
-            { id: "", name: "RES CRED MAIN", active: false, loggedIn: 0, contacts: 0, liveFilter: "All Contacts 0 Dials (Count: 9500)", liveFilterId: "3480", liveFilterTimestamp: now }
+            { id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, loggedIn: 23, contacts: 21835 },
+            { id: "", name: "NO ID CAMPAIGN", active: true, loggedIn: 4, contacts: 100 },
+            { id: "1718", rawId: "1718", name: "RES CRED MAIN", active: false, loggedIn: 0, contacts: 0, liveFilter: "All Contacts 0 Dials (Count: 9500)", liveFilterId: "3480", liveFilterTimestamp: now }
         ]
     });
 
-    assert.strictEqual(summary.assignmentMatrix.length, 2);
+    assert.strictEqual(summary.assignmentMatrix.length, 3);
     const row1 = summary.assignmentMatrix[0];
-    assert.strictEqual(row1.campaignId, "1716", "Matrix must backfill campaignId for exact unique campaignName");
-    assert.strictEqual(row1.filterId, "4125", "Matrix must expose filterId from verified registry");
-    assert.strictEqual(row1.filterCount, 62826, "Matrix must expose filterCount from verified registry");
+    assert.strictEqual(row1.campaignId, "1716");
+    assert.strictEqual(row1.filterId, "4125");
+    assert.strictEqual(row1.filterCount, 62826);
 
     const row2 = summary.assignmentMatrix[1];
-    assert.strictEqual(row2.filterId, "3480", "Matrix must preserve liveFilterId on c.liveFilter fallback");
-    assert.strictEqual(row2.filterCount, 9500, "Matrix must extract filterCount from c.liveFilter fallback");
+    assert.strictEqual(row2.campaignId, "Awaiting ID", "Row without numeric ID must NEVER backfill by name");
+    assert.strictEqual(row2.usageStatus, "UNVERIFIED");
+
+    const row3 = summary.assignmentMatrix[2];
+    assert.strictEqual(row3.filterId, "3480", "Matrix must preserve liveFilterId on c.liveFilter fallback");
+    assert.strictEqual(row3.filterCount, 9500, "Matrix must extract filterCount from c.liveFilter fallback");
 });
 
-test("EAST-3 UPGRADE 325: Legacy non-numeric operating campaign selection upgrades safely to numeric ID in dashboard reconcile logic", () => {
+test("EAST-3 UPGRADE 325: Operating campaign selection and order persistence strictly enforce numeric Campaign IDs", () => {
     const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
-    assert.ok(dashboardSrc.includes("One-time safe upgrade of legacy non-numeric operating campaign names"), "dashboard.js must include legacy selection migration");
-
-    const storedWrites = {};
-    const state = {
-        campaigns: [{ id: "", rawId: "", name: "TS FRESH DATA", active: true }],
-        operatingCampaigns: ["ts fresh data"],
-        operatingCampaign: "ts fresh data"
-    };
-    const registry = {
-        "1716": {
-            campaignId: "1716",
-            campaignName: "TS FRESH DATA",
-            liveFilter: "TS FRESH DATA - 4 ATT 5 or Less Consecutive No Contact Attempts",
-            filterId: "4125",
-            filterCount: 62826,
-            source: "CAMPAIGN_EDIT_DOM",
-            timestamp: 1794300000000
-        }
-    };
-
-    // Execute the same unambiguous name->numeric ID upgrade contract verified in dashboard.js
-    const legacyMap = new Map();
-    state.campaigns.forEach(c => {
-        const normName = String(c.name || "").trim().toLowerCase();
-        const matches = Object.values(registry).filter(e => e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId)) && String(e.campaignName || "").trim().toLowerCase() === normName);
-        if (matches.length === 1) {
-            c.id = String(matches[0].campaignId);
-            c.rawId = String(matches[0].campaignId);
-            legacyMap.set(normName, c.id);
-        }
-    });
-    let migrated = false;
-    const upgraded = state.operatingCampaigns.map(sel => {
-        const s = String(sel || "").trim();
-        if (!/^[0-9]+$/.test(s) && legacyMap.has(s.toLowerCase())) {
-            migrated = true;
-            return legacyMap.get(s.toLowerCase());
-        }
-        return s;
-    });
-    if (migrated) {
-        state.operatingCampaigns = Array.from(new Set(upgraded.filter(Boolean)));
-        state.operatingCampaign = state.operatingCampaigns[0] || "";
-        storedWrites["ct_east3_operating_campaigns"] = JSON.stringify(state.operatingCampaigns);
-        storedWrites["ct_east3_operating_campaign"] = state.operatingCampaign;
-    }
-
-    assert.strictEqual(migrated, true);
-    assert.deepStrictEqual(state.operatingCampaigns, ["1716"]);
-    assert.strictEqual(state.operatingCampaign, "1716");
-    assert.strictEqual(storedWrites["ct_east3_operating_campaigns"], '["1716"]');
+    assert.ok(dashboardSrc.includes("Strictly persist and resolve numeric CallTools Campaign IDs only"), "dashboard.js must enforce strict numeric operating Campaign IDs");
+    assert.strictEqual(dashboardSrc.includes("legacyNameToNumericId"), false, "dashboard.js must not match or migrate campaigns by name");
+    const mReadOp = dashboardSrc.match(/function readOperatingCampaigns\(\)[\s\S]*?\n    \}/);
+    assert.ok(mReadOp && mReadOp[0].includes("/^[0-9]+$/"), "readOperatingCampaigns must enforce /^[0-9]+$/");
 });
 
 test("EAST-3 UPGRADE 326: Suppresses synthetic (Not Active) transitions, cleans header tag, and avoids undefined delta display", () => {
@@ -7444,7 +7390,7 @@ test("EAST-3 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
             "Gauges must never emit UNEXPECTED RESET"
         );
 
-        // 2. Minor wait variance (24 -> 36) and minor agent variance (27 -> 23) below combined abs+pct gate must NOT fire
+        // 2. Minor wait jitter below 30s HIGH WAIT (24 -> 29) and minor agent variance (27 -> 23) below combined abs+pct gate must NOT fire
         const e2 = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: mkMemStorage() });
         e2.processSnapshot({
             isCampaignsRoute: true,
@@ -7460,7 +7406,7 @@ test("EAST-3 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
                 isCampaignsRoute: true,
                 campaignTableFound: true,
                 campaigns: [
-                    { id: "101", name: "Camp A", active: true, loggedIn: 23, waiting: 1, waitNow: 36, abandoned: 50, contacts: 5000 }
+                    { id: "101", name: "Camp A", active: true, loggedIn: 23, waiting: 1, waitNow: 29, abandoned: 50, contacts: 5000 }
                 ],
                 queues: []
             });
@@ -8925,8 +8871,8 @@ test("EAST-3 UPGRADE 360 (GROUP D & GROUP E): Outbound Wait-Time exact campaign 
         engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 10 }], 10, t0, "1:00:00 PM");
         engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 55 }], 55, t0 + 5000, "1:00:05 PM");
         engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 55 }], 55, t0 + 10000, "1:00:10 PM");
-        assert.strictEqual(engGlob.activeAlerts[0].attributionStatus, "NOT VERIFIED");
-        assert.strictEqual(engGlob.activeAlerts[0].campaignName, "NOT VERIFIED");
+        assert.strictEqual(engGlob.activeAlerts[0].attributionStatus, "CAMPAIGN ATTRIBUTION UNVERIFIED");
+        assert.strictEqual(engGlob.activeAlerts[0].campaignName, "CAMPAIGN ATTRIBUTION UNVERIFIED");
         assert.strictEqual(engGlob.activeAlerts[0].campaignId, null);
 
         // 4. Stale source suspends wait comparisons cleanly
@@ -8981,3 +8927,182 @@ test("EAST-3 UPGRADE 361 (GROUP F): Action Center repeated dedup & history prese
         assert.strictEqual(/\.click\s*\(/i.test(cleaned), false, `${fname} must never call DOM .click() on CallTools elements`);
     });
 });
+
+test("EAST-3 UPGRADE 362: Wait-Time dual thresholds (30s warning / 60s critical), downward recovery baseline reset, stale baseline protection, mixed attribution & no duplicate dashboard :WAIT alerts", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-3.calltools.io", origin: "https://east-3.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+        const t0 = Date.UTC(2026, 10, 11, 19, 0, 0);
+
+        // 1. 30s warning tier crossing (20s -> 35s) triggers warning HIGH WAIT, then escalates cleanly in-place to 65s critical QUEUE DELAY
+        eng.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 20, waiting: 2 }] });
+        eng.processSnapshot({ now: t0 + 5000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 35, waiting: 4 }] });
+        eng.processSnapshot({ now: t0 + 10000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 35, waiting: 4 }] });
+
+        let waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1);
+        assert.strictEqual(waitAlerts[0].severity, "warning", "Crossing 30s must raise warning alert");
+
+        eng.processSnapshot({ now: t0 + 15000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 65, waiting: 8 }] });
+        eng.processSnapshot({ now: t0 + 20000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 65, waiting: 8 }] });
+        waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1, "Escalation must update single unified alert in place without duplicating");
+        assert.strictEqual(waitAlerts[0].severity, "critical", "Crossing 60s must escalate severity to critical");
+
+        // 2. Recovery downward to 10s resolves alert and lowers baseline so second surge (10s -> 45s) fires cleanly
+        eng.processSnapshot({ now: t0 + 25000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 10, waiting: 0 }] });
+        assert.strictEqual(eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)").length, 0, "Recovery to 10s must resolve active alert");
+        assert.strictEqual(eng.baselines["metric_outbound_wait_time_1716"].val, 10, "Recovery must reset wait baseline downward to 10s");
+
+        eng.processSnapshot({ now: t0 + 30000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 45, waiting: 5 }] });
+        eng.processSnapshot({ now: t0 + 35000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 45, waiting: 5 }] });
+        waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1, "Second surge after recovery must fire cleanly");
+        assert.strictEqual(waitAlerts[0].previous, 10);
+        assert.strictEqual(waitAlerts[0].current, 45);
+
+        // 3. Stale baseline (>60s observation gap) must re-seed cleanly without emitting false alert
+        const engStale = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engStale.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 5, waiting: 1 }] });
+        engStale.processSnapshot({ now: t0 + 75000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 70, waiting: 9 }] });
+        engStale.processSnapshot({ now: t0 + 80000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 70, waiting: 9 }] });
+        assert.strictEqual(engStale.activeAlerts.filter(a => a.campaignId === "1720" && a.metric === "Agent Wait Time (Now)").length, 0, "Stale >60s baseline gap must re-seed without false alert");
+
+        // 4. Mixed attributed + unattributed rows keep BOTH paths and auto-clear GLOBAL_UNATTRIBUTED when numeric IDs return
+        const engMix = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engMix.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 12, waiting: 2 }
+            ]
+        });
+        engMix.processSnapshot({
+            now: t0 + 5000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 55, waiting: 6 }
+            ]
+        });
+        engMix.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 55, waiting: 6 }
+            ]
+        });
+        const unattrAlerts = engMix.activeAlerts.filter(a => a.attributionStatus === "CAMPAIGN ATTRIBUTION UNVERIFIED");
+        assert.strictEqual(unattrAlerts.length, 1, "Unattributable wait spike must surface even when another row has numeric ID");
+        engMix.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "1799", rawId: "1799", name: "Mystery Resolved", active: true, waitNow: 15, waiting: 2 }
+            ]
+        });
+        assert.strictEqual(engMix.activeAlerts.filter(a => a.targetId === "GLOBAL_UNATTRIBUTED").length, 0, "GLOBAL_UNATTRIBUTED alert must clear once all rows carry numeric IDs");
+
+        // 5. Verify dashboard addCurrentStateAlerts no longer emits duplicate :WAIT alerts (inbound WAIT untouched)
+        const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+        const mAddCur = dashSrc.match(/function addCurrentStateAlerts\([\s\S]*?\n    \}/);
+        assert.ok(mAddCur && !mAddCur[0].includes(':WAIT"'), "dashboard.js addCurrentStateAlerts must not emit duplicate outbound :WAIT alerts");
+        assert.ok(dashSrc.includes("CAMPAIGN ATTRIBUTION UNVERIFIED"), "dashboard.js Action Center must display CAMPAIGN ATTRIBUTION UNVERIFIED");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-3 UPGRADE 363: Live Filter strict metric separation (Available Leads vs Callable Pool vs Total Matching Contacts), zero false refill timestamps & ambiguous prefix safety", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+
+    // 1. Verify dashboard fTotalMatches never falls back to fCount and fTime never fabricates new Date()
+    assert.strictEqual(dashSrc.includes("Number(directInvRec.totalCount) : fCount"), false, "dashboard fTotalMatches must NEVER mix Edit dropdown Available Leads (fCount)");
+    assert.ok(dashSrc.includes('targetCamp.liveFilterTimestamp ? new Date(targetCamp.liveFilterTimestamp).toLocaleTimeString() : "Awaiting DOM"'), "dashboard fTime must show Awaiting DOM instead of fabricating clock time");
+
+    // 2. Verify intelligence.js filterTotalMatches never falls back to invMatch.count
+    const store = new Map();
+    const storage = { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    const now = Date.now();
+    store.set("ct_east3_verified_campaign_filters_v1", JSON.stringify({
+        "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "501", filterCount: 420, source: "CAMPAIGN_EDIT_DOM", timestamp: now }
+    }));
+    store.set("ct_east3_live_filters_inventory_v1", JSON.stringify({
+        items: { "501": { id: "501", rawId: "501", name: "Filter Alpha", active: true, count: 420, totalCount: null, observedAt: now } },
+        lastObservedAt: now
+    }));
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+    const summary = eng.getLiveFilterIntelligenceSummary({ campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, contacts: 999, loggedIn: 5 }] });
+    assert.strictEqual(summary.assignmentMatrix[0].campaignLeadPool, 999);
+    assert.strictEqual(summary.assignmentMatrix[0].filterCount, 420);
+    assert.strictEqual(summary.assignmentMatrix[0].filterTotalMatches, null, "filterTotalMatches must stay null when totalCount is unexposed instead of copying Available Leads count");
+    assert.strictEqual(summary.assignmentMatrix[0].lastRefill, "Not exposed by available source");
+
+    // 3. STALE_REGISTRY in parser.js sets STALE confidence and ambiguous prefix does not guess longest name
+    assert.ok(parserSrc.includes('filterSource === "STALE_REGISTRY" ? "STALE" : "VERIFIED"'), "parser.js STALE_REGISTRY must set liveFilterConfidence = STALE");
+    const mAmbig = parserSrc.match(/bestMatches\[0\][\s\S]{0,120}name\.length/);
+    assert.strictEqual(mAmbig, null, "parser.js must not guess longest name on ambiguous prefix matches");
+});
+
+test("EAST-3 UPGRADE 364: Sync & Performance safeguards (throttled render/snapshot, listener cleanup, feedHeartbeatStale wiring, cross-tab storage & ng_bridge MutationObserver)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const bridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
+
+    assert.ok(dashSrc.includes("if (now - (state.lastRenderAt || 0) >= 15000)"), "freshnessTimer must throttle periodic render instead of 1s full renders");
+    const mRunway = dashSrc.match(/const runwayTimer = setInterval\([\s\S]*?\}, \d+\);/);
+    assert.ok(mRunway && !mRunway[0].includes("addCurrentStateAlerts"), "runwayTimer must not invoke addCurrentStateAlerts every second");
+    assert.ok(dashSrc.includes("window.removeEventListener(\"resize\", onWindowResize)"), "Cleanup must remove window resize listener");
+    assert.ok(dashSrc.includes("document.removeEventListener(\"CT_EAST_3_VERIFIED_FILTER_CHANGED\", onLiveFilterSyncEvent)"), "Cleanup must remove filter change listener");
+    assert.ok(dashSrc.includes("document.removeEventListener(\"CT_EAST_3_INVENTORY_UPDATED\", onLiveFilterSyncEvent)"), "Cleanup must remove inventory updated listener");
+    assert.ok(dashSrc.includes("state.feedHeartbeatStale = nextFeedStale"), "updateConnectionState must wire state.feedHeartbeatStale");
+    assert.ok(dashSrc.includes("if (event.key === ORDER_KEY)") && dashSrc.includes("if (event.key === SELECTED_CAMPAIGNS_KEY)"), "onStorage must sync campaign order & selection across tabs");
+    assert.ok(bridgeSrc.includes("MutationObserver") && bridgeSrc.includes("scheduleSync"), "ng_bridge.js must attach MutationObserver for immediate campaign ID stamping");
+});
+
+test("EAST-3 UPGRADE 365: Strict Numeric Operating Campaign IDs, zero PINNED_ORDER name pinning, explicit Unavailable/No-Selection states", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(dashSrc.includes("const PINNED_ORDER = []"), "Hardcoded PINNED_ORDER name pinning must be removed");
+    const mCid = dashSrc.match(/function campaignId\(campaign\)[\s\S]*?\n    \}/);
+    assert.ok(mCid && !mCid[0].includes("name.toLowerCase()"), "campaignId() must never fall back to name.toLowerCase()");
+    assert.ok(dashSrc.includes("No Campaign Selected"), "Must show explicit No Campaign Selected state when empty");
+    assert.ok(dashSrc.includes("(Unavailable)") && dashSrc.includes("UNAVAILABLE IN CURRENT FEED"), "Must render explicit Unavailable state when saved numeric Campaign ID is absent from live feed");
+    const mFocus = dashSrc.match(/function focusCampaign\([\s\S]*?\n    \}/);
+    assert.ok(mFocus && !mFocus[0].includes("prepared[0]"), "focusCampaign must never fall back to prepared[0]");
+});
+
+test("EAST-3 UPGRADE 366: Dashboard Usability decluttering, 1024px .ct-inbound-kpi-label wrap & Matrix NOT AVAILABLE", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
+
+    assert.strictEqual(dashSrc.includes('class="ct-lfi-kpi-explain"'), false, "Verbose .ct-lfi-kpi-explain paragraphs must be removed from LFI KPI cards");
+    assert.ok(/<details class="ct-lfi-definitions-panel"[\s\S]*?data-ref="lfiCoverageBar"/.test(dashSrc), "LFI Coverage and Ranking Methodology must live inside collapsible <details> help");
+    assert.ok(dashSrc.includes(".ct-inbound-kpi-label { font-size:8px; text-transform:uppercase; letter-spacing:.06em; color:var(--ct-muted); white-space:normal;"), "Inline CSS must allow .ct-inbound-kpi-label to wrap without truncation");
+    assert.ok(cssSrc.includes("@media (max-width: 1200px)") && cssSrc.includes("#ct-operations-dashboard-east3 .ct-inbound-kpi-label"), "dashboard.css must unwrap .ct-inbound-kpi-label under <=1200px");
+    assert.strictEqual(dashSrc.includes('>N/A</span>'), false, "Matrix must use explicit NOT AVAILABLE instead of N/A");
+});
+
+test("EAST-3 UPGRADE 367: All 6 src JS files strict read-only audit (no fetch/XHR/WS/.submit/.click) & EAST-2 isolation untouched", () => {
+    const srcFiles = ["ng_bridge.js", "helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js"];
+    srcFiles.forEach((fname) => {
+        const code = fs.readFileSync(path.resolve(__dirname, "../src", fname), "utf-8");
+        assert.strictEqual(/\bfetch\s*\(|new\s+XMLHttpRequest\b|new\s+WebSocket\b|\.submit\s*\(/i.test(code), false, fname + " must remain strictly read-only");
+        const cleaned = code.replace(/refs\.refreshBtn\.click\s*\(\)/g, "");
+        assert.strictEqual(/\.click\s*\(/i.test(cleaned), false, fname + " must never programmatically .click() CallTools UI elements");
+        assert.strictEqual(/east[-_]?2/i.test(code), false, fname + " must contain zero EAST-2 contamination");
+    });
+});
+

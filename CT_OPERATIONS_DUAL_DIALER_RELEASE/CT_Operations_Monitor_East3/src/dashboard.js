@@ -37,7 +37,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     const EMPTY = "-";
     const MAX_ALERTS = 12;
         const ORDER_VERSION = 4;
-    const PINNED_ORDER = ["RES CRED MAIN", "REALTIME 126", "REALTIME 484"];
+    const PINNED_ORDER = [];
     const FRESHNESS_WARN_MS = 30000;
     const FRESHNESS_CRITICAL_MS = 60000;
     const RUNWAY_WINDOW_MS = 5 * 60 * 1000;
@@ -256,6 +256,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         lastDataChangeAt: null,
         lastDataSignature: "",
         routeVisible: true,
+        feedHeartbeatStale: false,
+        lastRenderAt: 0,
+        lastIntelProcessAt: 0,
+        _intelPending: false,
         lastRecoveryAt: 0,
         dismissedConditions: readDismissedConditions(),
         persistentGoalBaselines: readPersistentGoalBaselines(),
@@ -290,7 +294,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         monitoringIntervalSeconds: 15,
         runwayHistory: new Map(),
         inboundHistory: [],
-        selectedCampaignIds: new Set(readJsonStorage(SELECTED_CAMPAIGNS_KEY, []))
+        selectedCampaignIds: new Set((readJsonStorage(SELECTED_CAMPAIGNS_KEY, []) || []).map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); }))
     };
 
     function readJsonStorage(key, fallback) {
@@ -352,19 +356,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     }
 
     function readOperatingCampaigns() {
-        // v11.1.19 stores a set so multiple operating campaigns can be monitored.
-        // Migrate the prior single-campaign value without losing the user's selection.
+        // Strictly persist and resolve numeric CallTools Campaign IDs only.
         const raw = readStorage("ct_east3_operating_campaigns", "");
         try {
             const parsed = raw ? JSON.parse(raw) : [];
-            if (Array.isArray(parsed)) return Array.from(new Set(parsed.map(function (v) { return String(v || "").trim(); }).filter(Boolean)));
+            if (Array.isArray(parsed)) {
+                return Array.from(new Set(parsed.map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); })));
+            }
         } catch (e) {}
         const legacy = String(readStorage("ct_east3_operating_campaign", "") || "").trim();
-        return legacy ? [legacy] : [];
+        return /^[0-9]+$/.test(legacy) ? [legacy] : [];
     }
 
     function operatingSelectionKey(ids) {
-        return Array.from(new Set((ids || []).map(function (v) { return String(v || "").trim(); }).filter(Boolean))).sort().join("|");
+        return Array.from(new Set((ids || []).map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); }))).sort().join("|");
     }
 
     function readOperatingBaseline() {
@@ -390,8 +395,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             return;
         }
         const counts = {};
-        campaigns.forEach(function (campaign, index) {
-            const id = campaign && campaign.__id ? String(campaign.__id) : campaignId(campaign || {}, index);
+        campaigns.forEach(function (campaign) {
+            const id = campaignId(campaign || {});
+            if (!id) return;
             counts[id] = Math.max(0, numberValue(campaign.__loggedIn ?? campaign.loggedIn));
         });
         state.operatingBaseline = { selectionKey: selectionKey, counts: counts, capturedAt: Date.now() };
@@ -408,7 +414,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     }
 
     function writeOperatingCampaigns(ids) {
-        const clean = Array.from(new Set((ids || []).map(function (v) { return String(v || "").trim(); }).filter(Boolean)));
+        const clean = Array.from(new Set((ids || []).map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); })));
         const changed = operatingSelectionKey(clean) !== operatingSelectionKey(state.operatingCampaigns || []);
         state.operatingCampaigns = clean;
         state.operatingCampaign = clean[0] || "";
@@ -497,7 +503,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         installGlobalInteractions();
         scheduleRender();
     }
-    window.addEventListener("resize", function () {
+    const onWindowResize = function () {
         if (!root) return;
         const next = normalizeLayout(state.layout);
         state.layout.left = next.left;
@@ -506,7 +512,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         state.layout.height = next.height;
         applyLayout(state.layout);
         persistLayout();
-    });
+    };
+    window.addEventListener("resize", onWindowResize);
 
     function hydrateInboundFromExtensionStorage() {
         if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
@@ -532,6 +539,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         state.queueLastUpdated = new Date(Number(data.updatedAt) || Date.now());
                         recordInboundHistory(nextQueues, Number(data.updatedAt) || Date.now());
                         addInboundAlerts(nextQueues);
+                        state._intelPending = true;
                     }
                     if (data.updatedAt && nextQueues.length > 0) {
                         state.lastSuccessfulInboundAt = Number(data.updatedAt);
@@ -564,30 +572,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         const list = Array.isArray(targetCampaignList) ? targetCampaignList : state.campaigns;
         let changed = false;
-        let migratedSelection = false;
-        const legacyNameToNumericId = new Map();
 
         if (Array.isArray(list)) {
             list.forEach(function (c) {
                 if (!c) return;
-                let cid = String(c.rawId || c.id || (c.__id && !String(c.__id).startsWith("campaign-") ? c.__id : "") || "").trim();
-                let entry = (cid && /^[0-9]+$/.test(cid) && registry[cid]) ? registry[cid] : null;
-                if (!entry && (!cid || !/^[0-9]+$/.test(cid)) && c.name) {
-                    const normName = String(c.name).trim().toLowerCase();
-                    const matches = Object.values(registry).filter(function (e) {
-                        return e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId).trim()) &&
-                            e.campaignName && String(e.campaignName).trim().toLowerCase() === normName;
-                    });
-                    if (matches.length === 1) {
-                        entry = matches[0];
-                        cid = String(entry.campaignId).trim();
-                        if (!c.id) { c.id = cid; changed = true; }
-                        if (!c.rawId) { c.rawId = cid; changed = true; }
-                        legacyNameToNumericId.set(normName, cid);
-                    }
-                } else if (entry && entry.campaignName) {
-                    legacyNameToNumericId.set(String(entry.campaignName).trim().toLowerCase(), cid);
-                }
+                const rawCand = String(c.rawId || c.id || (c.__id && /^[0-9]+$/.test(String(c.__id).trim()) ? c.__id : "") || "").trim();
+                const cid = /^[0-9]+$/.test(rawCand) ? rawCand : "";
+                const entry = (cid && registry[cid]) ? registry[cid] : null;
 
                 if (entry) {
                     const baselineKey = "campaign_filter_" + cid;
@@ -668,26 +659,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             });
         }
 
-        // One-time safe upgrade of legacy non-numeric operating campaign names ("ts fresh data" -> "1716")
-        if (legacyNameToNumericId.size > 0 && Array.isArray(state.operatingCampaigns) && state.operatingCampaigns.length > 0) {
-            const upgraded = state.operatingCampaigns.map(function (selId) {
-                const s = String(selId || "").trim();
-                if (!/^[0-9]+$/.test(s)) {
-                    const mappedId = legacyNameToNumericId.get(s.toLowerCase());
-                    if (mappedId) {
-                        migratedSelection = true;
-                        return mappedId;
-                    }
-                }
-                return s;
-            });
-            if (migratedSelection) {
-                state.operatingCampaigns = Array.from(new Set(upgraded.filter(Boolean)));
-                state.operatingCampaign = state.operatingCampaigns[0] || "";
-                writeStorage("ct_east3_operating_campaigns", JSON.stringify(state.operatingCampaigns));
-                writeStorage("ct_east3_operating_campaign", state.operatingCampaign);
-            }
-        }
         return changed;
     }
 
@@ -820,7 +791,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
 
         updateConnectionState(now);
-        scheduleRender();
+        // Avoid full DOM re-render and intelligence snapshotting every 1s; render on incoming updates or >= 15s cadence
+        if (now - (state.lastRenderAt || 0) >= 15000) {
+            scheduleRender();
+        }
     }, 1000);
     const routeTimer = setInterval(function () {
         const path = window.location.pathname.replace(/\/+$/, "");
@@ -851,11 +825,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     // when the native Leads number is temporarily unchanged.
     const runwayTimer = setInterval(function () {
         if (state.campaigns && state.campaigns.length) {
-            const now = Date.now();
-            recordRunwaySamples(state.campaigns, now);
-            if (state.sourceState === "LIVE") addCurrentStateAlerts(state.campaigns);
+            recordRunwaySamples(state.campaigns, Date.now());
         }
-    }, 1000);
+    }, 5000);
 
     if (window.__CTOperationsDashboardCleanup_EAST3) {
         window.__CTOperationsDashboardCleanup_EAST3();
@@ -875,12 +847,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const meta = (detail && detail.meta) || {};
         if (meta.authRequired) {
             state.authRequired = true;
+            state._intelPending = true;
             updateConnectionState(now);
             scheduleRender();
             return;
         }
         if (meta.tableMissing) {
             state.tableMissing = true;
+            state._intelPending = true;
             updateConnectionState(now);
             scheduleRender();
             return;
@@ -903,6 +877,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 recordInboundHistory(nextQueues, obsTime);
                 addInboundAlerts(nextQueues);
                 persistLastKnownQueues(nextQueues, obsTime);
+                state._intelPending = true;
             }
             updateConnectionState(now);
             scheduleRender();
@@ -937,6 +912,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             recordRunwaySamples(nextCampaigns, obsTime);
         }
 
+        state._intelPending = true;
         updateConnectionState(now);
         scheduleRender();
     };
@@ -1002,15 +978,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     document.addEventListener(FEED_STATUS_EVENT, onCtFeedStatus);
     function onLiveFilterSyncEvent() {
         reconcileCampaignsWithVerifiedRegistry();
-        if (root) {
-            if (state.pendingRender) { cancelAnimationFrame(state.pendingRender); state.pendingRender = 0; }
-            render();
-        }
+        state._intelPending = true;
+        scheduleRender();
     }
     document.addEventListener("CT_EAST_3_VERIFIED_FILTER_CHANGED", onLiveFilterSyncEvent);
-    window.addEventListener("CT_EAST_3_VERIFIED_FILTER_CHANGED", onLiveFilterSyncEvent);
     document.addEventListener("CT_EAST_3_INVENTORY_UPDATED", onLiveFilterSyncEvent);
-    window.addEventListener("CT_EAST_3_INVENTORY_UPDATED", onLiveFilterSyncEvent);
 
 
     const onStorage = function (event) {
@@ -1074,6 +1046,33 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
             return;
         }
+        if (event.key === ORDER_KEY) {
+            state.manualOrder = readCampaignOrder();
+            state.sortedIds = state.manualOrder.slice();
+            scheduleRender();
+            return;
+        }
+        if (event.key === SELECTED_CAMPAIGNS_KEY) {
+            state.selectedCampaignIds = new Set((readJsonStorage(SELECTED_CAMPAIGNS_KEY, []) || []).map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); }));
+            scheduleRender();
+            return;
+        }
+        if (event.key === OPERATING_BASELINE_KEY) {
+            state.operatingBaseline = readOperatingBaseline();
+            scheduleRender();
+            return;
+        }
+        if (intelligenceEngine && (
+            event.key === intelligenceEngine.ALERTS_KEY ||
+            event.key === intelligenceEngine.HISTORY_KEY ||
+            event.key === intelligenceEngine.BASELINES_KEY ||
+            event.key === intelligenceEngine.FILTER_BASELINES_KEY ||
+            event.key === intelligenceEngine.CHANGE_HISTORY_KEY
+        )) {
+            if (typeof intelligenceEngine.loadState === "function") intelligenceEngine.loadState();
+            scheduleRender();
+            return;
+        }
         if (event.key === DAILY_LEDGER_KEY) {
             if (intelligenceEngine && intelligenceEngine.reloadDailyLedgerFromStorage) {
                 intelligenceEngine.reloadDailyLedgerFromStorage(event.newValue);
@@ -1135,8 +1134,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     window.__CTOperationsDashboardCleanup_EAST3 = function () {
         document.removeEventListener(UPDATE_EVENT, onCtUpdate);
         document.removeEventListener(FEED_STATUS_EVENT, onCtFeedStatus);
+        document.removeEventListener("CT_EAST_3_VERIFIED_FILTER_CHANGED", onLiveFilterSyncEvent);
+        document.removeEventListener("CT_EAST_3_INVENTORY_UPDATED", onLiveFilterSyncEvent);
         document.removeEventListener("visibilitychange", onVisibilityChange);
         window.removeEventListener("storage", onStorage);
+        window.removeEventListener("resize", onWindowResize);
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
             chrome.storage.onChanged.removeListener(onInboundExtensionStorageChanged);
         }
@@ -3057,7 +3059,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             #${DASHBOARD_ID} .ct-inbound-hero-note { margin-top:4px; font-size:8px; line-height:1.25; color:var(--ct-muted); white-space:normal; }
             #${DASHBOARD_ID} .ct-inbound-total-strip { margin-top:7px; display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px; }
             #${DASHBOARD_ID} .ct-inbound-kpi { min-width:0; padding:7px 8px; border:1px solid var(--ct-border); border-radius:8px; background:var(--ct-surface-2); }
-            #${DASHBOARD_ID} .ct-inbound-kpi-label { font-size:8px; text-transform:uppercase; letter-spacing:.08em; color:var(--ct-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+            #${DASHBOARD_ID} .ct-inbound-kpi-label { font-size:8px; text-transform:uppercase; letter-spacing:.06em; color:var(--ct-muted); white-space:normal; overflow:visible; text-overflow:clip; line-height:1.2; }
             #${DASHBOARD_ID} .ct-inbound-kpi-value { margin-top:3px; font-size:15px; font-weight:850; line-height:1.05; color:var(--ct-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
             #${DASHBOARD_ID} .ct-inbound-kpi-note { margin-top:3px; font-size:8px; line-height:1.25; color:var(--ct-muted); white-space:normal; }
             #${DASHBOARD_ID} .ct-inbound-staffing { margin-top:7px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
@@ -3712,53 +3714,47 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </div>
 
                         <div class="ct-lfi-body" data-ref="lfiBody">
-                            <!-- A. Summary KPIs -->
+                            <!-- A. Summary KPIs (Crisp Operational Readout) -->
                             <div class="ct-lfi-kpi-grid" aria-label="Live Filter Summary KPIs">
-                                <div class="ct-lfi-kpi-card is-total-tone">
+                                <div class="ct-lfi-kpi-card is-total-tone" title="All Live Filters observed on /manager/live-filters (active + inactive rules)">
                                     <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">TOTAL FILTERS</div><span class="ct-lfi-kpi-group is-inventory">INVENTORY</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiTotalFilters">—</div>
                                     <div class="ct-lfi-kpi-sub" data-ref="lfiTotalFiltersSub">Known filter inventory</div>
-                                    <div class="ct-lfi-kpi-explain">All Live Filters observed on /manager/live-filters (active + inactive rules).</div>
                                 </div>
-                                <div class="ct-lfi-kpi-card is-active-tone">
+                                <div class="ct-lfi-kpi-card is-active-tone" title="Live Filters currently enabled & callable in CallTools">
                                     <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">ACTIVE FILTERS</div><span class="ct-lfi-kpi-group is-inventory">INVENTORY</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiActiveFilters">—</div>
                                     <div class="ct-lfi-kpi-sub" data-ref="lfiActiveFiltersSub">Active targeting rules</div>
-                                    <div class="ct-lfi-kpi-explain">Live Filters currently enabled &amp; callable in CallTools (<code>status = ACTIVE</code>).</div>
                                 </div>
-                                <div class="ct-lfi-kpi-card is-inactive-tone">
+                                <div class="ct-lfi-kpi-card is-inactive-tone" title="Disabled or retired filters excluded from active dialing">
                                     <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">INACTIVE FILTERS</div><span class="ct-lfi-kpi-group is-inventory">INVENTORY</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiInactiveFilters">—</div>
-                                    <div class="ct-lfi-kpi-sub" data-ref="lfiInactiveFiltersSub">Dormant / disabled rules</div>
-                                    <div class="ct-lfi-kpi-explain">Disabled or retired filters excluded from active dialing (<code>status = INACTIVE</code>).</div>
+                                    <div class="ct-lfi-kpi-sub" data-ref="lfiInactiveFiltersSub">Dormant rules</div>
                                 </div>
-                                <div class="ct-lfi-kpi-card is-contacts-tone">
+                                <div class="ct-lfi-kpi-card is-contacts-tone" title="Ready callable leads across active filters">
                                     <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">AVAILABLE CONTACTS</div><span class="ct-lfi-kpi-group is-inventory">INVENTORY</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiAvailableContacts">—</div>
-                                    <div class="ct-lfi-kpi-sub" data-ref="lfiAvailableContactsSub">Contacts in matching filters</div>
-                                    <div class="ct-lfi-kpi-explain">Sum of ready callable leads (<code>Count</code>) across active filters (distinct from campaign pool).</div>
+                                    <div class="ct-lfi-kpi-sub" data-ref="lfiAvailableContactsSub">Callable leads</div>
                                 </div>
-                                <div class="ct-lfi-kpi-card is-running-tone">
+                                <div class="ct-lfi-kpi-card is-running-tone" title="Outbound campaigns verified actively running">
                                     <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">RUNNING CAMPAIGNS</div><span class="ct-lfi-kpi-group is-activity">ACTIVITY</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiRunningCampaigns">—</div>
-                                    <div class="ct-lfi-kpi-sub" data-ref="lfiRunningCampaignsSub">Actively dialing campaigns</div>
-                                    <div class="ct-lfi-kpi-explain">Outbound campaigns verified actively running (<code>active</code> with live agents, queued callers, or calls in progress).</div>
+                                    <div class="ct-lfi-kpi-sub" data-ref="lfiRunningCampaignsSub">Actively dialing</div>
                                 </div>
-                                <div class="ct-lfi-kpi-card is-highlight">
-                                    <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">VERIFIED ACTIVE CONFIGURATIONS</div><span class="ct-lfi-kpi-group is-verification">VERIFICATION</span></div>
+                                <div class="ct-lfi-kpi-card is-highlight" title="Active campaigns whose Live Filter and Filter ID are verified from Edit DOM">
+                                    <div class="ct-lfi-kpi-top"><div class="ct-lfi-kpi-label">VERIFIED ACTIVE</div><span class="ct-lfi-kpi-group is-verification">VERIFIED</span></div>
                                     <div class="ct-lfi-kpi-value" data-ref="lfiVerifiedConfigs">—</div>
                                     <div class="ct-lfi-kpi-sub" data-ref="lfiVerifiedConfigsSub">Confirmed filter in use</div>
-                                    <div class="ct-lfi-kpi-explain">Active campaigns whose assigned Live Filter and numeric Filter ID are confirmed from Campaign Edit DOM.</div>
                                 </div>
                             </div>
 
-                            <!-- Operational Coverage Disclosure + Metric Definitions Panel -->
-                            <div class="ct-lfi-methodology-strip" data-ref="lfiCoverageBar">
-                                <div class="ct-lfi-methodology-item"><strong>TRACKING COVERAGE:</strong> <span data-ref="lfiCoverageText">Initializing daily operational ledger (America/New_York)…</span></div>
-                                <div class="ct-lfi-methodology-item"><strong>RANKING METHODOLOGY:</strong> <span data-ref="lfiMethodologyText">Active filters sorted by 6-tier reliability &amp; 95% Wilson Lower Confidence Bound (minimum 30 verified dials to clear low-sample gate).</span></div>
-                            </div>
+                            <!-- Expandable Help & Methodology Disclosure -->
                             <details class="ct-lfi-definitions-panel" data-ref="lfiDefinitionsLegend">
-                                <summary class="ct-lfi-definitions-summary">Metric Definitions &amp; Methodology Guide (Available Leads vs Campaign Pool vs Total Contacts, Dials, Connects, Wilson LCB, Runs)</summary>
+                                <summary class="ct-lfi-definitions-summary">Help, Metric Definitions &amp; Ranking Methodology</summary>
+                                <div class="ct-lfi-methodology-strip" data-ref="lfiCoverageBar">
+                                    <div class="ct-lfi-methodology-item"><strong>TRACKING COVERAGE:</strong> <span data-ref="lfiCoverageText">Initializing daily operational ledger (America/New_York)…</span></div>
+                                    <div class="ct-lfi-methodology-item"><strong>RANKING METHODOLOGY:</strong> <span data-ref="lfiMethodologyText">Active filters sorted by 6-tier reliability &amp; 95% Wilson Lower Confidence Bound (minimum 30 verified dials to clear low-sample gate).</span></div>
+                                </div>
                                 <div class="ct-lfi-definitions-grid">
                                     <div class="ct-lfi-def-item"><strong>Available Leads (Inventory)</strong><span>Callable contacts matching this Live Filter right now (respects timezone, suppression &amp; DNC rules).</span></div>
                                     <div class="ct-lfi-def-item"><strong>Campaign Callable Pool</strong><span>Total queued/callable contacts shown on the Campaign row itself (/manager/campaigns).</span></div>
@@ -4736,7 +4732,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             });
         }
         refs.orderReset.addEventListener("click", function () {
-            const sourceOrder = state.campaigns.map(function (campaign, index) { return campaignId(campaign, index); });
+            const sourceOrder = state.campaigns.map(function (campaign, index) { return campaignDomKey(campaign, index); });
             state.manualOrder = defaultCampaignOrder(state.campaigns, sourceOrder);
             persistCampaignOrder();
             state.sortedIds = [];
@@ -4753,7 +4749,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 return;
             }
             if (type === "reset") {
-                const sourceOrder = state.campaigns.map(function (campaign, index) { return campaignId(campaign, index); });
+                const sourceOrder = state.campaigns.map(function (campaign, index) { return campaignDomKey(campaign, index); });
                 state.manualOrder = defaultCampaignOrder(state.campaigns, sourceOrder);
                 persistCampaignOrder();
                 state.sortedIds = [];
@@ -4785,21 +4781,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         function resolveCurrentNumericOperatingCampaignId() {
             const list = state.campaigns || [];
             const operating = getOperatingCampaigns(prepareCampaigns(list))[0] || null;
-            let candId = operating && /^[0-9]+$/.test(String(operating.rawId || operating.id || ""))
-                ? String(operating.rawId || operating.id).trim()
-                : "";
+            let candId = operating ? campaignId(operating) : "";
             if (!candId && state.operatingCampaigns && state.operatingCampaigns.length > 0) {
                 const rawSel = String(state.operatingCampaigns[0] || "").trim();
-                if (/^[0-9]+$/.test(rawSel)) {
-                    candId = rawSel;
-                } else {
-                    const match = list.find(function (c) {
-                        return c && c.name && String(c.name).trim().toLowerCase() === rawSel.toLowerCase();
-                    });
-                    if (match && /^[0-9]+$/.test(String(match.rawId || match.id || ""))) {
-                        candId = String(match.rawId || match.id).trim();
-                    }
-                }
+                if (/^[0-9]+$/.test(rawSel)) candId = rawSel;
             }
             return candId;
         }
@@ -5067,8 +5052,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             refs.activeSummaryRows.addEventListener("change", function (event) {
                 const cb = event.target.closest(".ct-table-select-cb");
                 if (!cb) return;
-                const id = cb.dataset.campaignId;
-                if (!id) return;
+                const id = String(cb.dataset.campaignId || "").trim();
+                if (!/^[0-9]+$/.test(id)) {
+                    cb.checked = false;
+                    showActionNotice("Numeric Campaign ID not verified yet for this row.");
+                    return;
+                }
 
                 if (!state.selectedCampaignIds) state.selectedCampaignIds = new Set();
                 if (cb.checked) {
@@ -5410,22 +5399,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const id = String(cardNode.dataset.id || "").trim();
                     const prepared = prepareCampaigns(state.campaigns);
                     const match = prepared.find(function (c) {
-                        return (c.__id && String(c.__id).trim() === id) ||
+                        return (c.__domKey && String(c.__domKey).trim() === id) ||
+                               (c.__id && String(c.__id).trim() === id) ||
                                (c.rawId && String(c.rawId).trim() === id) ||
                                (c.id && String(c.id).trim() === id);
                     });
-                    const canonicalId = match ? String(match.rawId || match.id || match.__id || id) : id;
-                    const next = new Set((state.operatingCampaigns || []).map(function (v) { return String(v || "").trim(); }).filter(Boolean));
+                    const canonicalId = match ? campaignId(match) : (/^[0-9]+$/.test(id) ? id : "");
+                    if (!canonicalId) {
+                        showActionNotice("Numeric Campaign ID not verified for this campaign yet.");
+                        return;
+                    }
+                    const next = new Set((state.operatingCampaigns || []).map(function (v) { return String(v || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); }));
                     const already = match ? isCampaignSelected(match, next) : next.has(canonicalId);
                     if (already) {
-                        if (match) {
-                            if (match.rawId) next.delete(String(match.rawId).trim());
-                            if (match.id) next.delete(String(match.id).trim());
-                            if (match.__id) next.delete(String(match.__id).trim());
-                            if (match.name) next.delete(String(match.name).trim().toLowerCase());
-                        }
                         next.delete(canonicalId);
-                        next.delete(id);
                     } else {
                         next.add(canonicalId);
                     }
@@ -5838,8 +5825,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function persistCampaignOrder() {
         state.manualOrder = Array.isArray(state.manualOrder) ? state.manualOrder.filter(Boolean) : [];
-        writeStorage(ORDER_KEY, JSON.stringify(state.manualOrder));
-        writeStorage(ORDER_META_KEY, JSON.stringify({ version: ORDER_VERSION, updatedAt: Date.now(), count: state.manualOrder.length }));
+        const numericOrder = state.manualOrder.filter(function (id) { return /^[0-9]+$/.test(String(id || "").trim()); });
+        if (numericOrder.length > 0 || state.manualOrder.length === 0) {
+            writeStorage(ORDER_KEY, JSON.stringify(numericOrder));
+            writeStorage(ORDER_META_KEY, JSON.stringify({ version: ORDER_VERSION, updatedAt: Date.now(), count: numericOrder.length }));
+        }
     }
 
     function refreshOrderNumbers() {
@@ -6001,6 +5991,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function render() {
         if (!root) return;
+        const nowRender = Date.now();
+        state.lastRenderAt = nowRender;
         const prepared = prepareCampaigns(state.campaigns);
         const ordered = orderCampaigns(prepared);
         const filtered = filterCampaigns(ordered);
@@ -6010,14 +6002,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         updateSummary(stats, filtered.length, ordered);
         updateInsights(stats);
         checkPersistentGoalAlerts(state.campaigns, state.queues);
-            if (intelligenceEngine && (
-                (state.campaigns && state.campaigns.length > 0) ||
-                state.authRequired ||
-                state.tableMissing ||
-                state.feedHeartbeatStale ||
-                state.queueFeedStatus === "AUTH_REQUIRED"
-            )) {
-                intelligenceEngine.processSnapshot({
+        const intelDue = Boolean(state._intelPending) || (nowRender - (state.lastIntelProcessAt || 0) >= 15000);
+        if (intelligenceEngine && intelDue && (
+            (state.campaigns && state.campaigns.length > 0) ||
+            state.authRequired ||
+            state.tableMissing ||
+            state.feedHeartbeatStale ||
+            state.queueFeedStatus === "AUTH_REQUIRED"
+        )) {
+            state._intelPending = false;
+            state.lastIntelProcessAt = nowRender;
+            intelligenceEngine.processSnapshot({
                     campaigns: state.campaigns,
                     queues: state.queues,
                     isCampaignsRoute: Boolean(window.location && window.location.pathname && window.location.pathname.includes("/manager/campaigns")),
@@ -6028,11 +6023,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             : document.querySelector("mat-table, table.mat-table, table.mat-mdc-table, table[mat-table], table.cdk-table, tr.mat-row, tr.mat-mdc-row, mat-row");
                         return Boolean(nativeTable || (state.campaigns && state.campaigns.length > 0) || document.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
                     })(),
-                    isStale: state.feedHeartbeatStale,
-                    authLost: state.authRequired,
-                    inboundAuthLost: state.queueFeedStatus === "AUTH_REQUIRED"
-                });
-            }
+                isStale: state.feedHeartbeatStale,
+                authLost: state.authRequired,
+                inboundAuthLost: state.queueFeedStatus === "AUTH_REQUIRED"
+            });
+        }
         updateInboundPanel();
         updateAlerts();
         updateLiveFilterIntelligence(stats);
@@ -6125,10 +6120,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             setClass(refs.campaignSectionState, "ct-campaigns-state " + (state.sourceState === "LIVE" ? "is-live" : state.sourceState === "STALE" ? "is-critical" : state.sourceState === "DATA CHECK" || state.sourceState === "DELAYED" || state.sourceState === "RECOVERING" ? "is-warning" : ""));
         }
 
+        const storedOperatingIds = (state.operatingCampaigns || []).map(function (id) { return String(id || "").trim(); }).filter(function (id) { return /^[0-9]+$/.test(id); });
         const operatingSet = getOperatingCampaigns(stats.campaigns || state.campaigns);
         const operating = operatingSet[0] || null;
-        setText(refs.operatingCampaign, operatingSet.length > 1 ? operatingSet.length + " Campaigns" : operating ? safeValue(operating.name) : "Select Campaign");
-        setClass(refs.operatingCampaign, "ct-command-value " + (operating && operating.__health === "critical" ? "is-critical" : operating && operating.__health === "warning" ? "is-warning" : "is-good"));
+        const operatingHeaderLabel = storedOperatingIds.length === 0
+            ? "No Campaign Selected"
+            : operatingSet.length > 1
+                ? operatingSet.length + " Campaigns"
+                : operating
+                    ? safeValue(operating.name)
+                    : storedOperatingIds.length === 1
+                        ? ("Campaign #" + storedOperatingIds[0] + " (Unavailable)")
+                        : (storedOperatingIds.length + " Campaigns Unavailable");
+        setText(refs.operatingCampaign, operatingHeaderLabel);
+        setClass(refs.operatingCampaign, "ct-command-value " + (operating && operating.__health === "critical" ? "is-critical" : operating && operating.__health === "warning" ? "is-warning" : (!operating && storedOperatingIds.length > 0 ? "is-warning" : "is-good")));
         setText(refs.topWait, stats.highestWait ? safeValue(stats.highestWait.waitNow) + "s" : "0s");
         setClass(refs.topWait, "ct-command-value " + (stats.highestWait && stats.highestWait.__wait >= 60 ? "is-critical" : stats.highestWait && stats.highestWait.__wait >= 30 ? "is-warning" : "is-good"));
         setText(refs.queueLoad, formatNumber(stats.waiting) + " waiting");
@@ -6145,10 +6150,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (refs.topLiveFilterPanel || refs.topFilterCampaign) {
             const allCampList = stats.campaigns || state.campaigns || [];
             let targetCamp = operating;
-            if (!targetCamp && state.operatingCampaigns && state.operatingCampaigns.length > 0) {
-                const targetId = String(state.operatingCampaigns[0]).trim();
+            if (!targetCamp && storedOperatingIds.length > 0) {
+                const targetId = storedOperatingIds[0];
                 targetCamp = allCampList.find(function(c) {
-                    return String(c.rawId || c.id || c.__id || "") === targetId;
+                    return campaignId(c) === targetId;
                 }) || null;
             }
 
@@ -6206,20 +6211,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 }
                 if (!invMatch && !fId && fName && invList.length > 0) {
                     const normFName = String(fName).trim().toLowerCase();
-                    invMatch = invList.find(function (inv) {
+                    const exactInv = invList.filter(function (inv) {
                         return inv && String(inv.name || "").trim().toLowerCase() === normFName;
-                    }) || null;
-                    if (invMatch && /^[0-9]+$/.test(String(invMatch.id || invMatch.rawId || ""))) {
-                        fId = String(invMatch.id || invMatch.rawId);
+                    });
+                    if (exactInv.length === 1) {
+                        invMatch = exactInv[0];
+                        if (/^[0-9]+$/.test(String(invMatch.id || invMatch.rawId || ""))) {
+                            fId = String(invMatch.id || invMatch.rawId);
+                        }
                     }
                 }
                 if (invMatch && invMatch.name && fName && String(invMatch.name).trim().toLowerCase() !== String(fName).trim().toLowerCase()) {
-                    // Reject mismatched inventory record rather than attributing another filter's count
                     invMatch = null;
                 }
                 if (directInvRec && directInvRec.name && fName && window.CT && window.CT.cleanCanonicalFilterName &&
                     window.CT.cleanCanonicalFilterName(directInvRec.name).toLowerCase() !== String(fName).trim().toLowerCase()) {
-                    // Canonical name mismatch — do not mix filter counts
                     invMatch = null;
                 }
                 const fAvailContacts = (directInvRec && directInvRec.count !== null && directInvRec.count !== undefined && Number.isFinite(Number(directInvRec.count)))
@@ -6229,11 +6235,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         : null);
                 const fTotalMatches = (invMatch && invMatch.totalCount !== undefined && invMatch.totalCount !== null)
                     ? Number(invMatch.totalCount)
-                    : ((directInvRec && directInvRec.totalCount !== null && directInvRec.totalCount !== undefined) ? Number(directInvRec.totalCount) : fCount);
+                    : ((directInvRec && directInvRec.totalCount !== null && directInvRec.totalCount !== undefined) ? Number(directInvRec.totalCount) : null);
 
                 const fSource = targetCamp.liveFilterSource || "DOM_UNAVAILABLE";
                 const fTimeMs = targetCamp.liveFilterTimestamp || null;
-                const fTime = targetCamp.liveFilterTimestamp ? new Date(targetCamp.liveFilterTimestamp).toLocaleTimeString() : (fName ? new Date().toLocaleTimeString() : "Awaiting DOM");
+                const fTime = targetCamp.liveFilterTimestamp ? new Date(targetCamp.liveFilterTimestamp).toLocaleTimeString() : "Awaiting DOM";
                 const targetingFreshness = evaluateFreshness(fTimeMs, Date.now());
 
                 const transSnap = (window.CT && window.CT.resolveAuthoritativeTransitionCopy && cId)
@@ -6403,13 +6409,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     }
                 }
             } else {
-                if (refs.topFilterCampaign) setText(refs.topFilterCampaign, "—");
-                if (refs.topFilterName) setText(refs.topFilterName, "—");
+                const unavailId = storedOperatingIds.length > 0 ? storedOperatingIds[0] : "";
+                if (refs.topFilterCampaign) setText(refs.topFilterCampaign, unavailId ? ("Campaign #" + unavailId + " (Unavailable)") : "No Campaign Selected");
+                if (refs.topFilterName) setText(refs.topFilterName, unavailId ? "Campaign unavailable in current feed" : "Select an operating campaign");
                 if (refs.topFilterStatus) {
-                    setText(refs.topFilterStatus, "UNAVAILABLE");
+                    setText(refs.topFilterStatus, unavailId ? "CAMPAIGN UNAVAILABLE" : "NO SELECTION");
                     setClass(refs.topFilterStatus, "ct-lft-status-pill is-unavailable");
                 }
-                if (refs.topFilterId) setText(refs.topFilterId, "ID: —");
+                if (refs.topFilterId) setText(refs.topFilterId, unavailId ? ("Campaign ID: #" + unavailId + " · Filter ID: —") : "Campaign ID: — · Filter ID: —");
                 if (refs.topFilterPool) setText(refs.topFilterPool, "—");
                 if (refs.topFilterAvailableContacts) setText(refs.topFilterAvailableContacts, "—");
                 if (refs.topFilterMatch) setText(refs.topFilterMatch, "—");
@@ -6725,16 +6732,24 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const measured = runwayLabels.filter(function (r) { return r.measured; });
         const alignment = getOperatingAlignmentState(allCampaigns);
 
+        const storedList = (state.operatingCampaigns || []).map(function (id) { return String(id || "").trim(); }).filter(function (id) { return /^[0-9]+$/.test(id); });
+        const feedIsLive = state.sourceState === "LIVE" || allCampaigns.length > 0;
         setText(refs.operatingEyebrow, selectedStoredCount === 1 ? "OPERATING CAMPAIGN" : "OPERATING CAMPAIGNS");
-        setText(refs.operatingCampaignName, selectedStoredCount === 0 ? "No campaign selected" : selectedStoredCount === 1 && campaign ? safeValue(campaign.name) : selectedStoredCount + " campaigns selected");
-        setText(refs.operatingStatus, selectedStoredCount ? activeCount + "/" + selectedStoredCount + " LIVE" : "—");
+        setText(refs.operatingCampaignName, selectedStoredCount === 0
+            ? "No campaign selected"
+            : selectedStoredCount === 1 && campaign
+                ? safeValue(campaign.name)
+                : selectedStoredCount === 1 && !campaign && storedList[0]
+                    ? ("Campaign #" + storedList[0] + " (UNAVAILABLE)")
+                    : selectedStoredCount + " campaigns selected");
+        setText(refs.operatingStatus, selectedStoredCount ? (selected.length === 0 && feedIsLive ? "UNAVAILABLE" : (activeCount + "/" + selectedStoredCount + " LIVE")) : "—");
         setClass(refs.operatingStatus, "ct-operating-live " + (selectedStoredCount && activeCount ? "is-live" : "is-neutral"));
         setText(refs.operatingStatusText, selectedStoredCount ? selectedStoredCount + " selected" : "—");
-        setText(refs.operatingActiveSince, selectedStoredCount ? activeCount + " active" : "—");
+        setText(refs.operatingActiveSince, selectedStoredCount ? (selected.length === 0 && feedIsLive ? "0 in feed" : activeCount + " active") : "—");
         setText(refs.operatingPriority, selectedStoredCount > 1 ? "MULTI" : selectedStoredCount ? "SINGLE" : "—");
 
         if (refs.operatingSelectedList) {
-            if (selected.length === 1) {
+            if (selected.length === 1 && storedList.length === 1) {
                 const c = selected[0];
                 const active = c.__active === true;
                 const status = active ? "LIVE" : c.__active === false ? "INACTIVE" : "CHECK";
@@ -6745,9 +6760,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const status = active ? "LIVE" : c.__active === false ? "INACTIVE" : "CHECK";
                     return '<span class="ct-operating-chip ' + (active ? 'is-live' : 'is-neutral') + '"><b>' + escapeHtml(safeValue(c.name, 'Unnamed Campaign')) + '</b><small>' + status + ' · ' + formatNumber(c.__loggedIn) + ' agents</small></span>';
                 });
-                const presentIds = new Set(selected.map(function (c) { return c.__id; }));
-                const missing = (state.operatingCampaigns || []).filter(function (id) { return !presentIds.has(id); }).map(function (id) {
-                    return '<span class="ct-operating-chip is-neutral"><b>' + escapeHtml(String(id || 'Selected campaign')) + '</b><small>AWAITING CURRENT FEED</small></span>';
+                const presentIds = new Set(selected.map(function (c) { return campaignId(c); }).filter(Boolean));
+                const missing = storedList.filter(function (id) { return !presentIds.has(id); }).map(function (id) {
+                    const missTag = feedIsLive ? "UNAVAILABLE IN CURRENT FEED" : "AWAITING CURRENT FEED";
+                    return '<span class="ct-operating-chip is-neutral"><b>Campaign #' + escapeHtml(id) + '</b><small>' + missTag + '</small></span>';
                 });
                 refs.operatingSelectedList.innerHTML = present.length || missing.length ? present.concat(missing).join('') : '<span class="ct-operating-empty">Choose one or more campaigns from the selector above.</span>';
             }
@@ -7345,10 +7361,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const inboundState = getInboundState(now);
         const globalState = getGlobalState(outboundState, inboundState);
 
+        const prevFeedStale = Boolean(state.feedHeartbeatStale);
+        const nextFeedStale = (outboundState === "STALE");
+        state.feedHeartbeatStale = nextFeedStale;
         state.outboundSourceState = outboundState;
         state.inboundSourceState = inboundState;
         state.connectionState = globalState;
         state.sourceState = globalState;
+        if (nextFeedStale !== prevFeedStale && intelligenceEngine) {
+            state._intelPending = true;
+            scheduleRender();
+        }
 
         // Ages
         const outAgeSec = state.lastSuccessfulOutboundAt ? Math.max(0, Math.floor((now - state.lastSuccessfulOutboundAt) / 1000)) : null;
@@ -7472,47 +7495,52 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     }
 
     function focusCampaign(identifier, setOperating) {
-        const raw = String(identifier || "").trim().toLowerCase();
+        const rawOrig = String(identifier || "").trim();
+        const raw = rawOrig.toLowerCase();
         const prepared = prepareCampaigns(state.campaigns);
-        let match = prepared.find(function(c){
-            return (c.__id && String(c.__id).trim().toLowerCase() === raw) ||
-                   (c.id && String(c.id).trim().toLowerCase() === raw) ||
-                   (c.rawId && String(c.rawId).trim().toLowerCase() === raw) ||
-                   (c.name && String(c.name).trim().toLowerCase() === raw);
-        });
-        if (!match && (!raw || raw === "all" || raw === "dialer outbound coverage" || raw === "worst wait delay" || raw === "callers waiting" || raw === "total abandoned" || raw === "total agents logged in" || raw === "active campaigns")) {
-            const activePrepared = prepared.filter(function(c){ return c.__active === true; })
-                .sort(function(a, b){ return (b.__wait - a.__wait) || (b.__waiting - a.__waiting) || (b.__loggedIn - a.__loggedIn); });
-            match = activePrepared[0] || prepared[0] || null;
-            if (!match && refs && refs.activeCommandSummary) {
-                refs.activeCommandSummary.scrollIntoView({ behavior: "smooth", block: "center" });
-                refs.activeCommandSummary.classList.add("ct-focus-flash");
-                window.setTimeout(function(){ refs.activeCommandSummary.classList.remove("ct-focus-flash"); }, 1200);
-                showActionNotice("Viewing " + DIALER + " Active Campaigns Command Summary.");
+        const shouldOperate = setOperating !== false;
+        let match = null;
+        if (/^[0-9]+$/.test(rawOrig)) {
+            match = prepared.find(function (c) { return campaignId(c) === rawOrig; }) || null;
+        } else if (!shouldOperate && rawOrig.startsWith("unverified:")) {
+            match = prepared.find(function (c) { return c.__domKey === rawOrig; }) || null;
+        }
+        if (!match) {
+            if (!raw || raw === "all" || raw === "global_unattributed" || raw === "dialer outbound coverage" || raw === "worst wait delay" || raw === "callers waiting" || raw === "total abandoned" || raw === "total agents logged in" || raw === "active campaigns") {
+                if (refs && refs.activeCommandSummary) {
+                    refs.activeCommandSummary.scrollIntoView({ behavior: "smooth", block: "center" });
+                    refs.activeCommandSummary.classList.add("ct-focus-flash");
+                    window.setTimeout(function(){ refs.activeCommandSummary.classList.remove("ct-focus-flash"); }, 1200);
+                }
+                showActionNotice(raw === "global_unattributed"
+                    ? "CAMPAIGN ATTRIBUTION UNVERIFIED: viewing Active Campaigns overview."
+                    : ("Viewing " + DIALER + " Active Campaigns Command Summary."));
                 return;
             }
+            showActionNotice(/^[0-9]+$/.test(rawOrig)
+                ? ("Campaign #" + rawOrig + " is unavailable in the current feed.")
+                : "Numeric Campaign ID not verified for this action.");
+            return;
         }
-        if (!match) return;
-        const primaryId = match.rawId || match.id || match.__id || String(match.name || "").trim().toLowerCase();
-        const shouldOperate = setOperating !== false;
+        const primaryId = campaignId(match);
         if (shouldOperate) {
-            const next = new Set((state.operatingCampaigns || []).map(function(id) { return String(id || "").trim(); }).filter(Boolean));
+            if (!primaryId) {
+                showActionNotice("Numeric Campaign ID not verified for " + safeValue(match.name) + " yet.");
+                return;
+            }
+            const next = new Set((state.operatingCampaigns || []).map(function(id) { return String(id || "").trim(); }).filter(function (v) { return /^[0-9]+$/.test(v); }));
             const alreadySelected = isCampaignSelected(match, next);
             if (!alreadySelected) {
                 next.add(primaryId);
-                showActionNotice(safeValue(match.name) + " selected as operating campaign.");
+                showActionNotice(safeValue(match.name) + " (#" + primaryId + ") selected as operating campaign.");
             } else {
-                if (match.rawId) next.delete(String(match.rawId));
-                if (match.id) next.delete(String(match.id));
-                if (match.__id) next.delete(String(match.__id));
-                if (match.name) next.delete(String(match.name).trim().toLowerCase());
                 next.delete(primaryId);
-                showActionNotice(safeValue(match.name) + " removed from operating set.");
+                showActionNotice(safeValue(match.name) + " (#" + primaryId + ") removed from operating set.");
             }
             writeOperatingCampaigns(Array.from(next));
             addCurrentStateAlerts(state.campaigns);
         } else {
-            showActionNotice("Viewing " + safeValue(match.name) + ".");
+            showActionNotice("Viewing " + safeValue(match.name) + (primaryId ? (" (#" + primaryId + ")") : "") + ".");
         }
         state.query = "";
         if (refs.search) refs.search.value = "";
@@ -7520,7 +7548,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (state.pendingRender) { cancelAnimationFrame(state.pendingRender); state.pendingRender = 0; }
         render();
         window.requestAnimationFrame(function () {
-            const card = refs.list.querySelector('.ct-card[data-id="' + CSS.escape(match.__id) + '"]');
+            const card = refs.list.querySelector('.ct-card[data-id="' + CSS.escape(match.__domKey || match.__id) + '"]');
             if (card) {
                 const drawer = card.closest ? card.closest("details.ct-directory-drawer") : null;
                 if (!shouldOperate || !drawer || drawer.open) {
@@ -7882,12 +7910,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
             if (c.__waitingAvailable && c.__loggedInAvailable && c.__waiting > 0 && c.__loggedIn === 0) {
                 upsert(c.__id + ":CAPACITY", name, "critical", "NO AGENT CAPACITY", c.__waiting + " waiting with 0 logged-in agents" + (c.__wait ? " and " + c.__wait + "s wait." : ".") + ((alertChangeText(c, "waiting", "Waiting", "") || alertChangeText(c, "waitNow", "Wait", "s")) ? " " + [alertChangeText(c, "waiting", "Waiting", ""), alertChangeText(c, "waitNow", "Wait", "s")].filter(Boolean).join("; ") + "." : ""), "Check agent readiness, queue membership, and campaign assignment.", c.__id);
-            } else if (c.__wait >= 60) {
-                const waitDetail = (c.__waitingAvailable && c.__waiting > 0) ? (" · Waiting callers: " + c.__waiting) : "";
-                upsert(c.__id + ":WAIT", name, "critical", "QUEUE DELAY", c.__wait + " sec Agent Wait Time (Now) on " + name + (/^[0-9]+$/.test(String(c.__id || "")) ? " (#" + c.__id + ")" : " (Campaign ID: NOT VERIFIED)") + waitDetail + ((alertChangeText(c, "waitNow", "Wait", "s") || alertChangeText(c, "waiting", "Waiting", "")) ? " · " + [alertChangeText(c, "waitNow", "Wait", "s"), alertChangeText(c, "waiting", "Waiting", "")].filter(Boolean).join("; ") : ""), "Focus " + name + " and review available agent capacity and wrap states.", c.__id, ALERT_LOGIC_VERSION + "|critical|QUEUE_DELAY|tier:60");
-            } else if (c.__wait >= 30) {
-                const waitDetail = (c.__waitingAvailable && c.__waiting > 0) ? (" · Waiting callers: " + c.__waiting) : "";
-                upsert(c.__id + ":WAIT", name, "warning", "HIGH WAIT", c.__wait + " sec Agent Wait Time (Now) on " + name + (/^[0-9]+$/.test(String(c.__id || "")) ? " (#" + c.__id + ")" : " (Campaign ID: NOT VERIFIED)") + waitDetail + ((alertChangeText(c, "waitNow", "Wait", "s") || alertChangeText(c, "waiting", "Waiting", "")) ? " · " + [alertChangeText(c, "waitNow", "Wait", "s"), alertChangeText(c, "waiting", "Waiting", "")].filter(Boolean).join("; ") : ""), "Monitor " + name + " wait growth and intervene if wait approaches 60 sec.", c.__id, ALERT_LOGIC_VERSION + "|warning|HIGH_WAIT|tier:30");
             }
 
             // Queue saturation is a distinct condition from wait time. It catches
@@ -8277,10 +8299,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     }
                 } else {
                     const source = (state.campaigns || []).find(function(c, i){
-                        const cid = c.__id || campaignId(c, i);
-                        return String(cid).trim().toLowerCase() === target ||
-                               String(c.name || "").trim().toLowerCase() === target ||
-                               String(c.id || "").trim().toLowerCase() === target;
+                        const numCid = campaignId(c);
+                        const domKey = campaignDomKey(c, i);
+                        return (numCid && numCid === target) || domKey.toLowerCase() === target;
                     });
                     if (source && resolveActiveState(source) === false) return false;
                 }
@@ -8352,14 +8373,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const targetCidStr = (alert.campaignId || alert.targetId) ? String(alert.campaignId || alert.targetId).trim() : "";
                 const hasNumericCid = /^[0-9]+$/.test(targetCidStr);
                 const isWaitAlert = alert.metric === "Agent Wait Time (Now)" || alert.metric === "Worst Wait Time";
-                const isGlobalUnverified = !hasNumericCid || targetCidStr === "ALL" || targetCidStr === "GLOBAL_UNATTRIBUTED" || alert.attributionStatus === "NOT VERIFIED";
+                const isGlobalUnverified = !hasNumericCid || targetCidStr === "ALL" || targetCidStr === "GLOBAL_UNATTRIBUTED" || alert.attributionStatus === "NOT VERIFIED" || alert.attributionStatus === "CAMPAIGN ATTRIBUTION UNVERIFIED";
                 const hasSpecificTarget = Boolean(!isGlobalUnverified && (alert.campaignName || alert.targetName));
                 const resolvedCampName = isWaitAlert
-                    ? (hasSpecificTarget ? safeValue(alert.campaignName || alert.targetName) : "NOT VERIFIED")
+                    ? (hasSpecificTarget ? safeValue(alert.campaignName || alert.targetName) : "CAMPAIGN ATTRIBUTION UNVERIFIED")
                     : (hasSpecificTarget ? safeValue(alert.targetName) : null);
 
                 const campaignPillHtml = isWaitAlert
-                    ? '<span class="ct-goal-campaign-tag">' + escapeHtml(hasSpecificTarget ? (resolvedCampName + " · #" + targetCidStr) : "Affected campaign: NOT VERIFIED") + '</span>'
+                    ? '<span class="ct-goal-campaign-tag">' + escapeHtml(hasSpecificTarget ? (resolvedCampName + " · #" + targetCidStr) : "CAMPAIGN ATTRIBUTION UNVERIFIED") + '</span>'
                     : (hasSpecificTarget
                         ? '<span class="ct-goal-campaign-tag">' + escapeHtml(alert.targetName) + (hasNumericCid ? ' · #' + escapeHtml(targetCidStr) : '') + '</span>'
                         : '');
@@ -8380,9 +8401,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                       '</div>' +
                       '<div class="ct-wait-attr-grid">' +
                         '<div class="ct-wait-attr-item"><strong>Affected campaign</strong><span>' + escapeHtml(resolvedCampName) + '</span></div>' +
-                        '<div class="ct-wait-attr-item"><strong>Campaign ID</strong><span>' + escapeHtml(hasNumericCid ? ("#" + targetCidStr) : "NOT VERIFIED") + '</span></div>' +
+                        '<div class="ct-wait-attr-item"><strong>Campaign ID</strong><span>' + escapeHtml(hasNumericCid ? ("#" + targetCidStr) : "CAMPAIGN ATTRIBUTION UNVERIFIED") + '</span></div>' +
                         '<div class="ct-wait-attr-item"><strong>Waiting callers</strong><span>' + escapeHtml(alert.waitingCallers !== null && alert.waitingCallers !== undefined ? formatNumber(alert.waitingCallers) : "NOT AVAILABLE") + '</span></div>' +
-                        '<div class="ct-wait-attr-item"><strong>Wait metric</strong><span>' + escapeHtml((alert.waitMetricName || alert.metric) + (alert.waitMetricSource ? " (" + alert.waitMetricSource + ")" : "")) + '</span></div>' +
+                        '<div class="ct-wait-attr-item"><strong>Wait metric</strong><span>' + escapeHtml((alert.waitMetricName || alert.metric) + " — " + (alert.waitMetricSource || "CallTools /manager/campaigns DOM")) + '</span></div>' +
                       '</div>'
                     : statBarHtml;
 
@@ -8748,8 +8769,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const prepared = Object.assign({}, campaign || {});
 
             prepared.__index = index;
-            prepared.__id = campaignId(prepared, index);
-            prepared.__previous = state.previousById.get(prepared.__id) || null;
+            prepared.__numericId = campaignId(prepared);
+            prepared.__domKey = campaignDomKey(prepared, index);
+            prepared.__id = prepared.__numericId || prepared.__domKey;
+            prepared.__previous = state.previousById.get(prepared.__domKey) || state.previousById.get(prepared.__id) || null;
             prepared.__wait = numberValue(prepared.waitNow);
             prepared.__waitToday = numberValue(prepared.waitToday);
             prepared.__contacts = numberValue(prepared.contacts);
@@ -8792,28 +8815,23 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         return order.map(function (id) { return byId.get(id); }).filter(Boolean);
     }
 
-    function isPinnedCampaignId(id) {
-        const normalized = String(id || "").toLowerCase();
-        return PINNED_ORDER.some(function (name) { return name.toLowerCase() === normalized; });
+    function isPinnedCampaignId() {
+        return false;
     }
 
     function defaultCampaignOrder(campaigns, sourceIds) {
-        const valid = new Set((campaigns || []).map(function (c, index) { return c.__id || campaignId(c, index); }));
+        const valid = new Set((campaigns || []).map(function (c, index) { return c.__id || campaignDomKey(c, index); }));
         const available = Array.from(valid);
-        const pinned = PINNED_ORDER.map(function (name) {
-            const id = name.toLowerCase();
-            return valid.has(id) ? id : null;
-        }).filter(Boolean);
-        const seen = new Set(pinned);
-        const rest = [];
+        const seen = new Set();
+        const result = [];
         (sourceIds || available).forEach(function (id) {
-            if (!seen.has(id)) { seen.add(id); rest.push(id); }
+            if (valid.has(id) && !seen.has(id)) { seen.add(id); result.push(id); }
         });
-        return pinned.concat(rest);
+        return result;
     }
 
     function normalizePinnedOrder(order, campaigns, sourceIds) {
-        const valid = new Set((campaigns || []).map(function (c, index) { return c.__id || campaignId(c, index); }));
+        const valid = new Set((campaigns || []).map(function (c, index) { return c.__id || campaignDomKey(c, index); }));
         const available = Array.from(valid);
         const input = Array.isArray(order) ? order.filter(function (id) { return valid.has(id); }) : [];
 
@@ -9226,7 +9244,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const map = new Map();
 
         campaigns.forEach(function (campaign, index) {
-            map.set(campaignId(campaign || {}, index), Object.assign({}, campaign || {}));
+            map.set(campaignDomKey(campaign || {}, index), Object.assign({}, campaign || {}));
         });
 
         return map;
@@ -9234,27 +9252,33 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function isCampaignSelected(campaign, selectedSet) {
         if (!campaign || !selectedSet || !(selectedSet instanceof Set) || selectedSet.size === 0) return false;
-        const rawId = campaign.rawId || campaign.id;
-        if (rawId && selectedSet.has(String(rawId).trim())) return true;
-        if (campaign.__id && selectedSet.has(String(campaign.__id).trim())) return true;
-        return false;
+        const numId = campaignId(campaign);
+        return Boolean(numId && selectedSet.has(numId));
     }
 
     function campaignId(campaign) {
         if (campaign) {
             const rawId = campaign.rawId || campaign.id;
-            if (rawId && String(rawId).trim()) {
+            if (rawId && /^[0-9]+$/.test(String(rawId).trim())) {
                 return String(rawId).trim();
             }
-            if (campaign.__id && String(campaign.__id).trim() && !String(campaign.__id).startsWith("campaign-")) {
-                return String(campaign.__id).trim();
+            if (campaign.__numericId && /^[0-9]+$/.test(String(campaign.__numericId).trim())) {
+                return String(campaign.__numericId).trim();
             }
-            const name = String(campaign.name || "").trim();
-            if (name) {
-                return name.toLowerCase();
+            if (campaign.__id && /^[0-9]+$/.test(String(campaign.__id).trim())) {
+                return String(campaign.__id).trim();
             }
         }
         return "";
+    }
+
+    function campaignDomKey(campaign, index) {
+        const numId = campaignId(campaign);
+        if (numId) return numId;
+        if (campaign && campaign.__domKey && String(campaign.__domKey).trim()) {
+            return String(campaign.__domKey).trim();
+        }
+        return "unverified:" + (Number.isFinite(Number(index)) ? Number(index) : 0);
     }
 
     function utilizationPercent(loggedIn, onCall) {
@@ -9631,7 +9655,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             '<div class="ct-kv-item"><span class="ct-kv-label">Campaign Lead Pool</span><span class="ct-kv-val ct-lfi-lead-pool">' + (m.campaignLeadPool !== "UNAVAILABLE" ? escapeHtml(formatNumber(m.campaignLeadPool)) + ' Callable' : "NOT AVAILABLE") + '</span></div>' +
                             '<div class="ct-kv-item"><span class="ct-kv-label">Filter Avail. Leads</span><span class="ct-kv-val ct-lfi-avail-num">' + (m.filterCount !== null ? escapeHtml(formatNumber(m.filterCount)) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</span></div>' +
                             '<div class="ct-kv-item"><span class="ct-kv-label">Filter Total Matches</span><span class="ct-kv-val ct-lfi-match-num">' + (m.filterTotalMatches !== null && m.filterTotalMatches !== undefined ? escapeHtml(formatNumber(m.filterTotalMatches)) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</span></div>' +
-                            '<div class="ct-kv-item"><span class="ct-kv-label">Agents / Waiting</span><span class="ct-kv-val">' + (m.agentsKnown ? escapeHtml(formatNumber(m.agents)) : "N/A") + ' / ' + (m.waiting !== null && m.waiting !== undefined ? escapeHtml(formatNumber(m.waiting)) : "N/A") + '</span></div>' +
+                            '<div class="ct-kv-item"><span class="ct-kv-label">Agents / Waiting</span><span class="ct-kv-val">' + (m.agentsKnown ? escapeHtml(formatNumber(m.agents)) : "NOT AVAILABLE") + ' / ' + (m.waiting !== null && m.waiting !== undefined ? escapeHtml(formatNumber(m.waiting)) : "NOT AVAILABLE") + '</span></div>' +
                             '<div class="ct-kv-item"><span class="ct-kv-label">Verification Source</span><span class="ct-kv-val">' + escapeHtml(m.verification) + '</span></div>' +
                             '<div class="ct-kv-item"><span class="ct-kv-label">Last Verified</span><span class="ct-kv-val">' + escapeHtml(m.lastObservedTimeStr || "—") + '</span></div>' +
                             '<div class="ct-kv-item"><span class="ct-kv-label">Freshness</span><span class="ct-kv-val"><span class="ct-lfi-badge ' + freshClass + '">' + escapeHtml(freshLabel) + '</span></span></div>' +
@@ -9699,8 +9723,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     '<td title="' + escapeHtml(m.campaignName) + '"><strong>' + escapeHtml(m.campaignName) + '</strong></td>' +
                     '<td>' + (m.rawId ? '<span class="ct-campaign-id-badge">#' + escapeHtml(m.rawId) + '</span>' : '<span class="ct-campaign-id-badge is-unverified">Awaiting ID</span>') + '</td>' +
                     '<td><span class="ct-lfi-badge ' + stateClass + '">' + escapeHtml(dispState) + '</span></td>' +
-                    '<td class="is-num">' + (m.agentsKnown ? formatNumber(m.agents) : '<span class="ct-lfi-unavail-label">N/A</span>') + '</td>' +
-                    '<td class="is-num">' + (m.waiting !== null && m.waiting !== undefined ? formatNumber(m.waiting) : '<span class="ct-lfi-unavail-label">N/A</span>') + '</td>' +
+                    '<td class="is-num">' + (m.agentsKnown ? formatNumber(m.agents) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</td>' +
+                    '<td class="is-num">' + (m.waiting !== null && m.waiting !== undefined ? formatNumber(m.waiting) : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</td>' +
                     '<td class="is-num"><span class="ct-lfi-lead-pool" title="Campaign callable lead pool">' + (m.campaignLeadPool !== "UNAVAILABLE" ? formatNumber(m.campaignLeadPool) : "—") + '</span> <small class="ct-pool-tag">Callable</small></td>' +
                     '<td class="ct-lfi-filter-cell" title="' + escapeHtml(m.assignedFilter || "None") + '"><strong>' + escapeHtml(m.assignedFilter || "None") + '</strong></td>' +
                     '<td class="ct-lfi-nowrap">' + (m.filterId ? '<span class="ct-campaign-id-badge">#' + escapeHtml(m.filterId) + '</span>' : '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>') + '</td>' +
@@ -10417,7 +10441,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     function readCampaignOrder() {
         try {
             const value = JSON.parse(localStorage.getItem(ORDER_KEY) || "[]");
-            return Array.isArray(value) ? value.filter(function (id) { return typeof id === "string" && id; }) : [];
+            return Array.isArray(value)
+                ? value.map(function (id) { return String(id || "").trim(); }).filter(function (id) { return /^[0-9]+$/.test(id); })
+                : [];
         } catch (error) {
             return [];
         }

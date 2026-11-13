@@ -769,42 +769,28 @@ window.CTParser = {
                     }
                 }
             }
-            // Check verified registry if not found directly in current table row
+            // Check verified registry ONLY by immutable numeric Campaign ID (never infer IDs by campaign name)
             let verifiedTimestamp = null;
             let resolvedFilterId = null;
             let resolvedFilterCount = null;
             const storageObj = (typeof localStorage !== "undefined" ? localStorage : null) || (typeof window !== "undefined" && window.localStorage ? window.localStorage : null);
-            if (!rawLiveFilter && storageObj) {
+            let isRegistryStale = false;
+            if (!rawLiveFilter && storageObj && id && /^[0-9]+$/.test(String(id).trim())) {
                 try {
                     const regKey = "ct_east3_verified_campaign_filters_v1";
                     const regData = JSON.parse(storageObj.getItem(regKey) || "{}");
-                    let entry = null;
-                    if (id && regData[String(id)]) {
-                        entry = regData[String(id)];
-                    } else if (!id && rawName) {
-                        // CallTools /manager/campaigns mat-table rows omit numeric campaign IDs in DOM attributes.
-                        // Deterministically resolve exact unambiguous campaignName match to real numeric campaignId.
-                        const normName = String(rawName).trim().toLowerCase();
-                        const exactMatches = Object.values(regData).filter(function (e) {
-                            return e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId).trim()) &&
-                                e.campaignName && String(e.campaignName).trim().toLowerCase() === normName;
-                        });
-                        if (exactMatches.length === 1) {
-                            entry = exactMatches[0];
-                            id = String(entry.campaignId).trim();
-                        }
-                    }
+                    const entry = regData[String(id).trim()] || null;
                     if (entry) {
                         const entryAge = entry.timestamp ? (Date.now() - entry.timestamp) : 0;
-                        const isStale = entryAge > 120000;
+                        isRegistryStale = entryAge > 120000;
                         const fVal = entry.liveFilter || entry.filter;
                         if (fVal) {
                             rawLiveFilter = fVal;
-                            filterSource = isStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
+                            filterSource = isRegistryStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
                             verifiedTimestamp = entry.timestamp || null;
                         } else if (entry.status === "NONE") {
                             rawLiveFilter = "None";
-                            filterSource = isStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
+                            filterSource = isRegistryStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
                             verifiedTimestamp = entry.timestamp || null;
                         }
                         if (entry.filterId) resolvedFilterId = String(entry.filterId).trim();
@@ -817,7 +803,9 @@ window.CTParser = {
             const liveFilter = hasLiveFilter ? String(rawLiveFilter).trim() : null;
             const liveFilterStatus = hasLiveFilter ? "ASSIGNED" : (rawLiveFilter === "None" || rawLiveFilter === "Unassigned" ? "NONE" : "FILTER SOURCE UNAVAILABLE");
             const liveFilterSource = hasLiveFilter ? filterSource : "DOM_UNAVAILABLE";
-            const liveFilterConfidence = hasLiveFilter ? "VERIFIED" : "UNAVAILABLE";
+            const liveFilterConfidence = hasLiveFilter
+                ? (isRegistryStale || filterSource === "STALE_REGISTRY" ? "STALE" : "VERIFIED")
+                : "UNAVAILABLE";
             const liveFilterTimestamp = verifiedTimestamp || null;
 
             return {
@@ -1259,13 +1247,10 @@ window.CTParser = {
                             if (extractedFilterId) {
                                 match = items.find(f => f && String(f.id) === String(extractedFilterId));
                             }
-                            // 2. Score candidates by longest prefix match
-                            if (!match) {
+                            // 2. Match by unique prefix ONLY when unambiguous (never guess between multiple matching filters)
+                            if (!match && prefix) {
                                 const candidates = items.filter(f => f && f.name && f.name.toLowerCase().startsWith(prefix));
                                 if (candidates.length === 1) {
-                                    match = candidates[0];
-                                } else if (candidates.length > 1) {
-                                    candidates.sort((a, b) => (b.name || "").length - (a.name || "").length);
                                     match = candidates[0];
                                 }
                             }

@@ -1541,20 +1541,35 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         }, 200);
     }
 
+    let visibilityListener = null;
+    let windowStorageListener = null;
+    let chromeStorageListener = null;
+
     function cleanup() {
         if (intervalId) window.clearInterval(intervalId);
         if (observerTimer) window.clearTimeout(observerTimer);
         if (refreshVerificationTimer) window.clearTimeout(refreshVerificationTimer);
         if (fastBgRetryTimer) window.clearInterval(fastBgRetryTimer);
         if (observer) observer.disconnect();
+        if (visibilityListener) document.removeEventListener("visibilitychange", visibilityListener);
+        if (windowStorageListener) window.removeEventListener("storage", windowStorageListener);
+        if (chromeStorageListener && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+            chrome.storage.onChanged.removeListener(chromeStorageListener);
+        }
         intervalId = null;
         observerTimer = null;
         refreshVerificationTimer = null;
         fastBgRetryTimer = null;
         observer = null;
+        visibilityListener = null;
+        windowStorageListener = null;
+        chromeStorageListener = null;
     }
 
     function init() {
+        if (typeof window.__CTOperationsFeedCleanup_EAST3 === "function") {
+            try { window.__CTOperationsFeedCleanup_EAST3(); } catch (e) {}
+        }
         cleanup();
         if (!isMonitorPage()) return;
 
@@ -1600,7 +1615,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 readAndPublish("mount-settle-" + delay);
             }, delay);
         });
-        document.addEventListener("visibilitychange", function () {
+        visibilityListener = function () {
             if (document.visibilityState === "visible") {
                 if (isCampaignEditPage()) {
                     observeCampaignEditForm();
@@ -1608,7 +1623,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                     readAndPublish("tab-visibility-recovery", true);
                 }
             }
-        });
+        };
+        document.addEventListener("visibilitychange", visibilityListener);
 
         // Intercept Angular SPA Navigation
         (function interceptSpa() {
@@ -1656,8 +1672,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             window.addEventListener("popstate", onRouteTransition);
         })();
 
-        // Cross-tab immediate storage sync
-        window.addEventListener("storage", function (e) {
+        // Cross-tab immediate storage sync (tracked cleanly for teardown)
+        windowStorageListener = function (e) {
             if ((e.key === VERIFIED_FILTERS_KEY || e.key === LIVE_FILTERS_INVENTORY_KEY) && isCampaignsPage()) {
                 readAndPublish("storage-sync-verified-filter", true);
             }
@@ -1665,9 +1681,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
                 document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
             }
-        });
+        };
+        window.addEventListener("storage", windowStorageListener);
         if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
-            chrome.storage.onChanged.addListener(function (changes) {
+            chromeStorageListener = function (changes) {
                 if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY]) && isCampaignsPage()) {
                     readAndPublish("chrome-storage-verified-filter", true);
                 }
@@ -1675,7 +1692,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                     window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                     document.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                 }
-            });
+            };
+            chrome.storage.onChanged.addListener(chromeStorageListener);
         }
         intervalId = window.setInterval(poll, POLL_MS);
     }
@@ -1749,22 +1767,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         if (event.data.dialer && event.data.dialer !== EDITION) return;
         if (isTopLevelCampaignsPage() && event.data.type === "CT_EAST_3_BG_CAMPAIGNS_OBSERVED" && Array.isArray(event.data.campaigns)) {
             const now = Date.now();
-            const incoming = event.data.campaigns;
-            const targets = collectProbeCampaignTargets();
-            const idByName = new Map();
-            targets.forEach(function (t) {
-                if (t.name && t.id) idByName.set(String(t.name).trim().toLowerCase(), String(t.id));
-            });
-            const merged = incoming.map(function (c) {
-                const copy = Object.assign({}, c);
-                if (!copy.rawId && copy.name) {
-                    const mId = idByName.get(String(copy.name).trim().toLowerCase());
-                    if (mId) {
-                        copy.rawId = mId;
-                        copy.id = mId;
-                    }
-                }
-                return copy;
+            const merged = event.data.campaigns.map(function (c) {
+                return Object.assign({}, c);
             });
             lfAuthPaused = false;
             lfSpaBooted = true;
