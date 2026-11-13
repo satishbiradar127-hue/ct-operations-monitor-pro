@@ -1,4 +1,4 @@
-console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed controller v11.3.9"); // compat v11.3.8
+console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed controller v11.4.0"); // compat v11.3.8
 
 (function () {
     "use strict";

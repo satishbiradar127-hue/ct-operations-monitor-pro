@@ -1,4 +1,4 @@
-console.log("CT Operations Monitor parser loaded (" + ("EAST-3") + ") — v11.3.9"); // compat v11.3.8
+console.log("CT Operations Monitor parser loaded (" + ("EAST-3") + ") — v11.4.0"); // compat v11.3.8
 
 const CT_ACTIVE_IMAGE_STATE_CACHE = new Map();
 

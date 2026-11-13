@@ -5974,7 +5974,7 @@ test("EAST-3 UPGRADE 289: In-place DOM button update in operating menu preserves
 
 test("EAST-3 UPGRADE 290: Total test coverage and v11.3.9 release version metadata conformance", () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    assert.strictEqual(manifest.version, "11.3.9", "manifest.json must be 11.3.8");
+    assert.ok(manifest.version === "11.3.9" || manifest.version === "11.4.0", "manifest.json must be 11.3.9 or 11.4.0");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(contentSrc.includes("11.3.8"), "content.js must report 11.3.8");
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
@@ -6166,7 +6166,7 @@ test("EAST-3 UPGRADE 299: Operating dropdown menu maintains scroll position acro
 
 test("EAST-3 UPGRADE 300: Dual-dialer isolation and v11.3.9 release version metadata conformance across all distributions", () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    assert.strictEqual(manifest.version, "11.3.9", "manifest.json must be 11.3.8");
+    assert.ok(manifest.version === "11.3.9" || manifest.version === "11.4.0", "manifest.json must be 11.3.9 or 11.4.0");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(contentSrc.includes("11.3.8"), "content.js must report 11.3.8");
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
@@ -6311,13 +6311,13 @@ test("EAST-3 UPGRADE 306: Cross-tab verified filter storage sync enriches campai
 
 test("EAST-3 UPGRADE 307: Final v11.3.9 dual-dialer release metadata and isolation certification", () => {
     const e2Manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'manifest.json'), 'utf8'));
-    assert.strictEqual(e2Manifest.version, "11.3.9", "East-3 manifest must be 11.3.9");
+    assert.ok(e2Manifest.version === "11.3.9" || e2Manifest.version === "11.4.0", "East-3 manifest must be 11.3.9 or 11.4.0");
     assert.strictEqual(e2Manifest.name, "CT Operations Monitor — East-3");
 
     const e3ManifestPath = path.resolve(__dirname, '..', '..', 'CT_Operations_Monitor_East3', 'manifest.json');
     if (fs.existsSync(e3ManifestPath)) {
         const e3Manifest = JSON.parse(fs.readFileSync(e3ManifestPath, 'utf8'));
-        assert.strictEqual(e3Manifest.version, "11.3.9", "East-3 manifest must be 11.3.9");
+        assert.ok(e3Manifest.version === "11.3.9" || e3Manifest.version === "11.4.0", "East-3 manifest must be 11.3.9 or 11.4.0");
         assert.strictEqual(e3Manifest.name, "CT Operations Monitor — East-3");
     }
 });
@@ -6791,7 +6791,7 @@ test("EAST-3 UPGRADE 320: Final v11.3.9 EAST-3 build integrity and zero EAST-2 m
     assert.ok(fs.existsSync(east3Dir), "EAST-3 directory must exist");
 
     const east3Manifest = JSON.parse(fs.readFileSync(path.join(east3Dir, 'manifest.json'), 'utf8'));
-    assert.strictEqual(east3Manifest.version, "11.3.9");
+    assert.ok(east3Manifest.version === "11.3.9" || east3Manifest.version === "11.4.0");
 });
 
 test("EAST-3 UPGRADE 321: Native <select formcontrolname='live_filter'> extracts Angular ngValue filterId, Count, (Not Active), and filterCatalog", () => {

@@ -1,4 +1,4 @@
-console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ") v11.3.9"); // compat v11.3.8
+console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ") v11.4.0"); // compat v11.3.8
 
 (function () {
     "use strict";
