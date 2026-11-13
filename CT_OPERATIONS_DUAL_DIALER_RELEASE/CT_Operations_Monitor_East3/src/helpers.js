@@ -984,4 +984,117 @@ CT.normalizeLfiMatrixFilter = function (raw) {
     return (val === "active" || val === "all" || val === "inactive") ? val : "active";
 };
 
+/**
+ * Format a comprehensive 25-point Live Filter Operational Intelligence Report.
+ * Supports three distinct operational views:
+ *   - "live": Today continuous real-time ledger report
+ *   - "snapshot": Last successfully persisted valid observation
+ *   - "historical": Saved daily reports for a previous operational date
+ */
+CT.formatFilterDailyReport = function (reportData) {
+    const data = reportData && typeof reportData === "object" ? reportData : {};
+    const view = String(data.view || "live").toLowerCase();
+    const tz = data.timezone || CT.EAST3_TIMEZONE || "America/New_York";
+    const dateKey = data.dateKey || CT.getOperationalDateKey(Date.now(), tz);
+    const filterName = String(data.filterName || data.name || "NOT AVAILABLE").trim();
+    const filterId = (data.filterId !== null && data.filterId !== undefined && String(data.filterId).trim() !== "" && !/^filter-[0-9]+$/i.test(String(data.filterId)))
+        ? String(data.filterId).trim()
+        : "NOT AVAILABLE";
+
+    const fmtNum = function (val) {
+        if (val === null || val === undefined || val === "" || !Number.isFinite(Number(val))) return "NOT AVAILABLE";
+        return Number(val).toLocaleString("en-US");
+    };
+    const fmtPct = function (val) {
+        if (val === null || val === undefined || val === "" || !Number.isFinite(Number(val))) return "NOT AVAILABLE";
+        return Number(val).toFixed(1) + "%";
+    };
+
+    const dials = (data.dialsToday !== null && data.dialsToday !== undefined) ? Number(data.dialsToday) : null;
+    const human = (data.humanConnectsToday !== null && data.humanConnectsToday !== undefined) ? Number(data.humanConnectsToday) : null;
+    const agent = (data.agentConnectsToday !== null && data.agentConnectsToday !== undefined) ? Number(data.agentConnectsToday) : null;
+
+    let humanRate = null;
+    if (dials !== null && dials > 0 && human !== null) {
+        humanRate = (human / dials) * 100;
+    }
+    let agentRate = null;
+    if (dials !== null && dials > 0 && agent !== null) {
+        agentRate = (agent / dials) * 100;
+    }
+
+    const campaignsUsing = Array.isArray(data.campaignsUsing) && data.campaignsUsing.length
+        ? data.campaignsUsing.join(", ")
+        : (data.runningCampaigns ? data.runningCampaigns : "None currently observed");
+
+    const firstObsStr = data.firstObservedAt ? CT.formatOperationalTime(data.firstObservedAt, tz) : "NOT AVAILABLE";
+    const lastObsStr = data.lastObservedAt ? CT.formatOperationalTime(data.lastObservedAt, tz) : "NOT AVAILABLE";
+
+    const viewTitle = (view === "snapshot" ? "LAST PERSISTED SNAPSHOT" : (view === "historical" ? "HISTORICAL DAILY REPORT" : "LIVE TODAY"));
+
+    const lines = [
+        "==================================================",
+        "LIVE FILTER OPERATIONAL INTELLIGENCE REPORT",
+        "==================================================",
+        "DIALER: " + (data.dialer || "EAST-3"),
+        "REPORT VIEW: " + viewTitle,
+        "OPERATIONAL DATE: " + dateKey + " (" + tz + ")",
+        "FILTER NAME: " + filterName,
+        "FILTER ID: " + filterId,
+        "STATUS: " + (data.status || "NOT AVAILABLE"),
+        "AVAILABLE LEADS: " + fmtNum(data.availableLeads),
+        "TOTAL MATCHING CONTACTS: " + fmtNum(data.totalMatchingContacts),
+        "--------------------------------------------------",
+        "OPERATIONAL SESSIONS & CAMPAIGNS",
+        "--------------------------------------------------",
+        "VERIFIED RUN SESSIONS: " + (data.runsToday !== null && data.runsToday !== undefined ? fmtNum(data.runsToday) : "NOT AVAILABLE"),
+        "CAMPAIGNS ASSIGNED: " + campaignsUsing,
+        "FIRST OBSERVATION TODAY: " + firstObsStr,
+        "LAST SUCCESSFUL OBSERVATION: " + lastObsStr,
+        "MONITORING COVERAGE: " + (data.monitoringCoverage || (data.partialDayCoverage ? "PARTIAL DAY (Mid-day start; pre-session dials excluded)" : "FULL CONTINUOUS SESSION")),
+        "ATTRIBUTION CONFIDENCE: " + (data.attributionConfidence || (dials && dials >= 30 ? "HIGH (>=30 verified dials)" : "PROVISIONAL (<30 dials)")),
+        "DATA FRESHNESS: " + (data.freshness || "RECENT"),
+        "--------------------------------------------------",
+        "DIAL & PERFORMANCE METRICS",
+        "--------------------------------------------------",
+        "ATTRIBUTABLE OUTBOUND DIALS: " + fmtNum(dials),
+        "HUMAN CONNECTS: " + fmtNum(human),
+        "AGENT CONNECTS: " + fmtNum(agent),
+        "HUMAN CONNECTION RATE: " + fmtPct(humanRate),
+        "AGENT BRIDGE RATE: " + fmtPct(agentRate),
+        "95% WILSON LCB: " + (data.wilsonLcb !== null && data.wilsonLcb !== undefined ? fmtPct(data.wilsonLcb) : "INSUFFICIENT SAMPLE (<30 dials)"),
+        "PERFORMANCE TIER: " + (data.performanceClass || "NOT AVAILABLE"),
+        "--------------------------------------------------",
+        "DISPOSITION & SALES ATTRIBUTION",
+        "--------------------------------------------------",
+        "ABANDONED CALLS: " + fmtNum(data.abandonedCalls),
+        "NO-ANSWER CALLS: " + fmtNum(data.noAnswerCalls),
+        "BUSY CALLS: " + fmtNum(data.busyCalls),
+        "FAILED CALLS: " + fmtNum(data.failedCalls),
+        "CAMPAIGN GOALS TODAY: " + fmtNum(data.goalsToday),
+        "VERIFIED SALES TODAY: " + fmtNum(data.verifiedSalesToday),
+        "UNALLOCATED ACTIVITY: " + (data.unallocatedActivity || "0 gap dials excluded from interval"),
+        "=================================================="
+    ];
+
+    return {
+        ok: true,
+        view: view,
+        dateKey: dateKey,
+        filterName: filterName,
+        filterId: filterId,
+        text: lines.join("\n"),
+        summary: {
+            runsToday: data.runsToday,
+            dialsToday: dials,
+            humanConnectsToday: human,
+            agentConnectsToday: agent,
+            humanRate: humanRate,
+            agentRate: agentRate,
+            wilsonLcb: data.wilsonLcb,
+            availableLeads: data.availableLeads,
+            performanceClass: data.performanceClass
+        }
+    };
+};
 console.log("Helpers Loaded (EAST-3)");

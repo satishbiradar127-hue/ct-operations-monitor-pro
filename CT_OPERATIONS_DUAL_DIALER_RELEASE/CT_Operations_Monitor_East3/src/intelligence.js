@@ -222,6 +222,7 @@
             this.DAILY_LEDGER_KEY = this.prefix + "daily_filter_ledger_v1";
             this.CONTACT_TAGS_CACHE_KEY = this.prefix + "contact_tags_cache_v1";
             this.SALES_LEDGER_KEY = this.prefix + "sales_ledger_v1";
+            this.DAILY_REPORTS_KEY = this.prefix + "filter_daily_reports_v1";
             this.SALES_POLICY_DEFAULTS = {
                 shortDurationReviewSec: 60,
                 durationMismatchToleranceSec: 15,
@@ -3505,6 +3506,228 @@
             };
         }
 
+                getDailyReportsKey() {
+            return this.DAILY_REPORTS_KEY || (this.prefix + "filter_daily_reports_v1");
+        }
+
+        loadDailyFilterReports() {
+            const empty = {
+                version: 1,
+                dialer: this.dialer,
+                lastSnapshotByFilter: {},
+                reportsByDate: {}
+            };
+            try {
+                if (!this.storage) return empty;
+                const raw = this.storage.getItem(this.getDailyReportsKey());
+                const parsed = raw ? JSON.parse(raw) : null;
+                if (parsed && typeof parsed === "object") {
+                    if (parsed.dialer && parsed.dialer !== this.dialer) return empty;
+                    return {
+                        version: 1,
+                        dialer: this.dialer,
+                        lastSnapshotByFilter: parsed.lastSnapshotByFilter && typeof parsed.lastSnapshotByFilter === "object" ? parsed.lastSnapshotByFilter : {},
+                        reportsByDate: parsed.reportsByDate && typeof parsed.reportsByDate === "object" ? parsed.reportsByDate : {}
+                    };
+                }
+            } catch (e) {}
+            return empty;
+        }
+
+        saveDailyFilterReports(store) {
+            try {
+                if (this.storage && store) {
+                    store.dialer = this.dialer;
+                    store.version = 1;
+                    const dates = Object.keys(store.reportsByDate || {}).sort();
+                    if (dates.length > 14) {
+                        dates.slice(0, dates.length - 14).forEach(d => delete store.reportsByDate[d]);
+                    }
+                    const str = JSON.stringify(store);
+                    this.storage.setItem(this.getDailyReportsKey(), str);
+                    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                        chrome.storage.local.set({ [this.getDailyReportsKey()]: store });
+                    }
+                }
+            } catch (e) {}
+        }
+
+        persistFilterReportSnapshot(filterKey, reportData) {
+            if (!filterKey || !reportData || typeof reportData !== "object") return;
+            if (!reportData.filterName || reportData.filterName === "NOT AVAILABLE") return;
+            const store = this.loadDailyFilterReports();
+            const dateKey = reportData.dateKey || this.getOperationalDateKey(Date.now(), this.EAST3_TIMEZONE || "America/New_York");
+            store.lastSnapshotByFilter[filterKey] = Object.assign({}, reportData, {
+                snapshotSavedAt: Date.now(),
+                isLastPersistedSnapshot: true
+            });
+            if (!store.reportsByDate[dateKey]) {
+                store.reportsByDate[dateKey] = {};
+            }
+            store.reportsByDate[dateKey][filterKey] = Object.assign({}, reportData, {
+                updatedAt: Date.now()
+            });
+            this.saveDailyFilterReports(store);
+        }
+
+        getDailyFilterReport({ filterKey = null, filterId = null, filterName = null, dateKey = null, view = "live", now = Date.now() } = {}) {
+            const tz = this.EAST3_TIMEZONE || "America/New_York";
+            const todayKey = this.getOperationalDateKey(now, tz);
+            const targetDateKey = dateKey || todayKey;
+            const normView = String(view || "live").toLowerCase();
+
+            const store = this.loadDailyFilterReports();
+            const resolvedKey = filterKey || (filterId ? ("id:" + filterId) : (filterName ? ("name:" + filterName.toLowerCase()) : null));
+
+            const lastSnapshot = (resolvedKey && store.lastSnapshotByFilter[resolvedKey])
+                ? store.lastSnapshotByFilter[resolvedKey]
+                : (filterId && store.lastSnapshotByFilter["id:" + filterId])
+                    ? store.lastSnapshotByFilter["id:" + filterId]
+                    : (filterName && store.lastSnapshotByFilter["name:" + filterName.toLowerCase()])
+                        ? store.lastSnapshotByFilter["name:" + filterName.toLowerCase()]
+                        : null;
+
+            let historicalReport = null;
+            if (targetDateKey && store.reportsByDate[targetDateKey]) {
+                const dayBucket = store.reportsByDate[targetDateKey];
+                historicalReport = (resolvedKey && dayBucket[resolvedKey])
+                    ? dayBucket[resolvedKey]
+                    : (filterId && dayBucket["id:" + filterId])
+                        ? dayBucket["id:" + filterId]
+                        : (filterName && dayBucket["name:" + filterName.toLowerCase()])
+                            ? dayBucket["name:" + filterName.toLowerCase()]
+                            : null;
+            }
+
+            const availableHistoricalDates = Object.keys(store.reportsByDate || {}).sort().reverse();
+
+            const lfi = this.getLiveFilterIntelligenceSummary();
+            const inv = (lfi && Array.isArray(lfi.inventory)) ? lfi.inventory : [];
+            const liveItem = inv.find(f =>
+                (resolvedKey && f.filterKey === resolvedKey) ||
+                (filterId && String(f.filterId || f.rawId || "") === String(filterId)) ||
+                (filterName && f.name && f.name.toLowerCase() === filterName.toLowerCase())
+            ) || null;
+
+            let campaignsUsingList = [];
+            let goalsToday = 0;
+            let abandonedToday = 0;
+            let failedToday = 0;
+            if (lfi && Array.isArray(lfi.assignmentMatrix)) {
+                lfi.assignmentMatrix.forEach(m => {
+                    const matchFid = (filterId && m.filterId && String(m.filterId) === String(filterId));
+                    const matchName = (filterName && m.assignedFilter && m.assignedFilter.toLowerCase() === filterName.toLowerCase());
+                    if (matchFid || matchName) {
+                        campaignsUsingList.push(m.campaignName + (m.rawId ? " (#" + m.rawId + ")" : ""));
+                        goalsToday += Number(m.goals || 0);
+                    }
+                });
+            }
+
+            const salesSummary = this.getSalesIntelligenceSummary ? this.getSalesIntelligenceSummary(now) : null;
+            let verifiedSalesCount = 0;
+            if (salesSummary && Array.isArray(salesSummary.eligibleSales)) {
+                salesSummary.eligibleSales.forEach(s => {
+                    const sFilter = String(s.liveFilter || "").toLowerCase();
+                    if (filterName && sFilter && sFilter.includes(filterName.toLowerCase())) {
+                        verifiedSalesCount++;
+                    }
+                });
+            }
+
+            const dailyPerf = this.getDailyPerformanceStatsForDay(todayKey);
+            const ledgerBucket = resolvedKey ? dailyPerf.byFilterKey.get(resolvedKey) : null;
+            const episodes = ledgerBucket ? (ledgerBucket.episodes || []) : [];
+            const firstObsAt = episodes.length ? Number(episodes[0].startedAt || 0) : (liveItem ? liveItem.observedAt : null);
+            const lastObsAt = ledgerBucket ? ledgerBucket.lastRunAt : (liveItem ? liveItem.lastRunAt : null);
+
+            const liveReport = liveItem ? {
+                view: "live",
+                dialer: this.dialer,
+                dateKey: todayKey,
+                timezone: tz,
+                filterName: liveItem.name,
+                filterId: liveItem.filterId || liveItem.rawId || filterId,
+                status: liveItem.status,
+                availableLeads: liveItem.availableLeads,
+                totalMatchingContacts: liveItem.totalCount,
+                runsToday: liveItem.runsToday,
+                dialsToday: liveItem.dialsToday,
+                humanConnectsToday: liveItem.humanConnectsToday,
+                agentConnectsToday: liveItem.humanConnectsToday,
+                humanRate: liveItem.connectRate,
+                agentRate: liveItem.connectRate,
+                wilsonLcb: liveItem.wilsonLcb,
+                performanceClass: liveItem.performanceClass,
+                performanceReason: liveItem.performanceReason,
+                campaignsUsing: campaignsUsingList,
+                abandonedCalls: abandonedToday,
+                noAnswerCalls: null,
+                busyCalls: null,
+                failedCalls: failedToday,
+                goalsToday: goalsToday,
+                verifiedSalesToday: verifiedSalesCount,
+                firstObservedAt: firstObsAt,
+                lastObservedAt: lastObsAt || now,
+                monitoringCoverage: dailyPerf.partialDayCoverage ? "PARTIAL DAY" : "FULL CONTINUOUS SESSION",
+                partialDayCoverage: dailyPerf.partialDayCoverage,
+                attributionConfidence: liveItem.dialsToday && liveItem.dialsToday >= 30 ? "HIGH" : "PROVISIONAL",
+                freshness: liveItem.isStaleInventory ? "STALE" : "RECENT",
+                unallocatedActivity: ledgerBucket && ledgerBucket.unattributedGapDials ? (ledgerBucket.unattributedGapDials + " gap dials excluded") : "0 gap dials",
+                runSessionsCount: liveItem.runsToday
+            } : null;
+
+            if (liveReport && resolvedKey && liveReport.runsToday !== null && liveReport.runsToday !== undefined) {
+                this.persistFilterReportSnapshot(resolvedKey, liveReport);
+            }
+
+            let activeReport = liveReport;
+            let effectiveView = "live";
+            if (normView === "snapshot") {
+                if (lastSnapshot) {
+                    activeReport = Object.assign({}, lastSnapshot, { view: "snapshot" });
+                    effectiveView = "snapshot";
+                }
+            } else if (normView === "historical") {
+                if (historicalReport) {
+                    activeReport = Object.assign({}, historicalReport, { view: "historical" });
+                    effectiveView = "historical";
+                } else if (lastSnapshot) {
+                    activeReport = Object.assign({}, lastSnapshot, { view: "snapshot" });
+                    effectiveView = "snapshot";
+                }
+            } else {
+                if (!liveReport && lastSnapshot) {
+                    activeReport = Object.assign({}, lastSnapshot, { view: "snapshot" });
+                    effectiveView = "snapshot";
+                }
+            }
+
+            const ctRef = (typeof window !== "undefined" && window.CT) ? window.CT : (typeof globalThis !== "undefined" && globalThis.CT) ? globalThis.CT : null;
+            const formatted = (ctRef && typeof ctRef.formatFilterDailyReport === "function" && activeReport)
+                ? ctRef.formatFilterDailyReport(activeReport)
+                : null;
+
+            return {
+                ok: Boolean(activeReport),
+                dialer: this.dialer,
+                requestedView: normView,
+                effectiveView: effectiveView,
+                dateKey: targetDateKey,
+                timezone: tz,
+                filterKey: resolvedKey,
+                filterName: activeReport ? activeReport.filterName : (filterName || "NOT AVAILABLE"),
+                filterId: activeReport ? activeReport.filterId : (filterId || "NOT AVAILABLE"),
+                liveReport: liveReport,
+                lastSnapshot: lastSnapshot,
+                historicalReport: historicalReport,
+                activeReport: activeReport,
+                formattedText: formatted ? formatted.text : "",
+                summary: formatted ? formatted.summary : null,
+                availableHistoricalDates: availableHistoricalDates,
+                completeness: activeReport ? (activeReport.dialsToday !== null && activeReport.runsToday !== null ? "COMPLETE" : "PARTIAL") : "UNAVAILABLE"
+            };
+        }
         getSalesLedgerKey() {
             return this.SALES_LEDGER_KEY || (this.prefix + "sales_ledger_v1");
         }

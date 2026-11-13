@@ -3805,6 +3805,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                                     <th class="is-num">CONNECT RATE</th>
                                                     <th>PERFORMANCE ASSESSMENT</th>
                                                     <th>LAST RUN</th>
+                                                    <th>REPORT</th>
                                                     <th>COPY</th>
                                                 </tr>
                                             </thead>
@@ -4067,6 +4068,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 <section class="ct-diag-drawer" data-ref="salesReviewDrawer" aria-label="Sales Review, Source Health, and Alert Audit Drawer" hidden>
                     <div class="ct-diag-head">
                         <div class="ct-diag-tabs" role="tablist">
+                            <button type="button" class="ct-diag-tab" data-diag-tab="filter-report">Live Filter Daily Report</button>
                             <button type="button" class="ct-diag-tab is-selected" data-diag-tab="sales">Sales &amp; Contact Tags Review</button>
                             <button type="button" class="ct-diag-tab" data-diag-tab="feeds">7-Feed Source Health</button>
                             <button type="button" class="ct-diag-tab" data-diag-tab="audit">Alert Audit History</button>
@@ -4702,6 +4704,39 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
         if (refs.diagDrawerBody) {
             refs.diagDrawerBody.addEventListener("click", async function (event) {
+                const viewBtn = event.target.closest("[data-report-view-toggle]");
+                if (viewBtn) {
+                    event.preventDefault();
+                    state.activeFilterReportView = viewBtn.dataset.reportViewToggle || "live";
+                    renderDiagnosticDrawer();
+                    return;
+                }
+                const repCopyBtn = event.target.closest("[data-report-copy-btn]");
+                if (repCopyBtn) {
+                    event.preventDefault();
+                    const fKey = state.activeFilterReportKey;
+                    const rView = state.activeFilterReportView || "live";
+                    const rDate = state.activeFilterReportDate || null;
+                    const rep = (intelligenceEngine && typeof intelligenceEngine.getDailyFilterReport === "function")
+                        ? intelligenceEngine.getDailyFilterReport({ filterKey: fKey, view: rView, dateKey: rDate, now: Date.now() })
+                        : null;
+                    if (!rep || !rep.formattedText) {
+                        setCopyButtonFeedback(repCopyBtn, "is-error", "COPY FAILED", "Copy Report");
+                        showActionNotice("Cannot generate report for selected filter.");
+                        return;
+                    }
+                    const writeRes = (window.CT && window.CT.writeTextToClipboard)
+                        ? await window.CT.writeTextToClipboard(rep.formattedText)
+                        : { ok: false, error: "Clipboard API unavailable" };
+                    if (!writeRes.ok) {
+                        setCopyButtonFeedback(repCopyBtn, "is-error", "COPY FAILED", "Copy Report");
+                        showActionNotice("Clipboard copy failed: " + (writeRes.error || "Permission denied"));
+                        return;
+                    }
+                    setCopyButtonFeedback(repCopyBtn, "is-copied", "\u2713 COPIED", "Copy Report");
+                    showActionNotice("Copied 25-point Live Filter Operational Report for " + rep.filterName + " (" + rep.effectiveView.toUpperCase() + ").");
+                    return;
+                }
                 const copyBtn = event.target.closest("[data-sale-copy-key]");
                 if (copyBtn) {
                     event.preventDefault();
@@ -4871,6 +4906,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
         if (refs.lfiInventoryTableBody) {
             refs.lfiInventoryTableBody.addEventListener("click", async function (event) {
+                const repBtn = event.target.closest("[data-lfi-report-key]");
+                if (repBtn) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const key = String(repBtn.dataset.lfiReportKey || "");
+                    state.activeFilterReportKey = key;
+                    state.activeFilterReportView = "live";
+                    openDiagnosticDrawer("filter-report");
+                    return;
+                }
                 const btn = event.target.closest("[data-lfi-copy-id]");
                 if (!btn) return;
                 event.preventDefault();
@@ -9360,6 +9405,54 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     function renderDiagnosticDrawer() {
         if (!refs || !refs.diagDrawerBody) return;
         const tab = state.diagTab || "sales";
+        if (tab === "filter-report") {
+            const fKey = state.activeFilterReportKey || (state.lastLfiSummary && state.lastLfiSummary.inventory && state.lastLfiSummary.inventory[0] ? state.lastLfiSummary.inventory[0].filterKey : null);
+            const rView = state.activeFilterReportView || "live";
+            const rDate = state.activeFilterReportDate || null;
+            const rep = (intelligenceEngine && typeof intelligenceEngine.getDailyFilterReport === "function")
+                ? intelligenceEngine.getDailyFilterReport({ filterKey: fKey, view: rView, dateKey: rDate, now: nowMs })
+                : null;
+
+            if (!rep || !rep.activeReport) {
+                refs.diagDrawerBody.innerHTML = '<div class="ct-diag-meta-bar">Select a Live Filter from the table below and click <strong>Show Report</strong> to inspect real-time, last snapshot, and historical operational intelligence.</div>';
+                return;
+            }
+
+            const ar = rep.activeReport;
+            const dateOptions = (rep.availableHistoricalDates || []).map(function (d) {
+                return '<option value="' + escapeHtml(d) + '"' + (d === rep.dateKey ? ' selected' : '') + '>' + escapeHtml(d) + '</option>';
+            }).join("");
+
+            refs.diagDrawerBody.innerHTML =
+                '<div class="ct-diag-meta-bar">' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+                        '<div>' +
+                            '<strong>Live Filter Daily Operational Report: ' + escapeHtml(rep.filterName) + '</strong> (' + escapeHtml(rep.filterId) + ') · <span class="ct-lfi-badge is-live">' + escapeHtml(rep.effectiveView.toUpperCase()) + '</span>' +
+                        '</div>' +
+                        '<div style="display:flex;gap:8px;align-items:center;">' +
+                            '<button type="button" class="ct-btn ct-btn-text' + (rView === "live" ? " is-active" : "") + '" data-report-view-toggle="live">Live Today</button>' +
+                            '<button type="button" class="ct-btn ct-btn-text' + (rView === "snapshot" ? " is-active" : "") + '" data-report-view-toggle="snapshot">Last Snapshot</button>' +
+                            '<button type="button" class="ct-btn ct-btn-text' + (rView === "historical" ? " is-active" : "") + '" data-report-view-toggle="historical">Historical</button>' +
+                            (dateOptions ? ('<select class="ct-report-date-select" data-ref="reportDateSelect">' + dateOptions + '</select>') : '') +
+                            '<button type="button" class="ct-btn ct-btn-primary" data-report-copy-btn="1">Copy Report</button>' +
+                        '</div>' +
+                    '</div>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:10px;margin-bottom:12px;">' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">AVAILABLE LEADS</div><div class="ct-lfi-kpi-value">' + (ar.availableLeads !== null && ar.availableLeads !== undefined ? Number(ar.availableLeads).toLocaleString() : "NOT AVAILABLE") + '</div></div>' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">VERIFIED RUN SESSIONS</div><div class="ct-lfi-kpi-value">' + (ar.runsToday !== null && ar.runsToday !== undefined ? ar.runsToday : "NOT AVAILABLE") + '</div></div>' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">ATTRIBUTED DIALS</div><div class="ct-lfi-kpi-value">' + (ar.dialsToday !== null && ar.dialsToday !== undefined ? Number(ar.dialsToday).toLocaleString() : "NOT AVAILABLE") + '</div></div>' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">HUMAN CONNECTS</div><div class="ct-lfi-kpi-value">' + (ar.humanConnectsToday !== null && ar.humanConnectsToday !== undefined ? Number(ar.humanConnectsToday).toLocaleString() : "NOT AVAILABLE") + '</div></div>' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">CONNECT RATE</div><div class="ct-lfi-kpi-value">' + (ar.humanRate !== null && ar.humanRate !== undefined ? Number(ar.humanRate).toFixed(1) + "%" : "NOT AVAILABLE") + '</div></div>' +
+                    '<div class="ct-lfi-kpi-card"><div class="ct-lfi-kpi-label">PERFORMANCE ASSESSMENT</div><div class="ct-lfi-kpi-value"><span class="ct-lfi-badge is-live">' + escapeHtml(ar.performanceClass || "NOT AVAILABLE") + '</span></div></div>' +
+                '</div>' +
+                '<div class="ct-diag-meta-bar"><strong>Formatted Clean Operational Report Preview:</strong>' +
+                    '<pre style="margin:8px 0 0;padding:12px;background:rgba(15,23,42,0.95);border:1px solid rgba(148,163,184,0.2);border-radius:6px;white-space:pre-wrap;font-family:monospace;font-size:11px;color:#cbd5e1;max-height:360px;overflow-y:auto;">' +
+                        escapeHtml(rep.formattedText) +
+                    '</pre>' +
+                '</div>';
+            return;
+        }
         const nowMs = Date.now();
         if (tab === "feeds") {
             const feeds = computeFeedHealthMatrix(nowMs);
@@ -9598,7 +9691,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '<td class="ct-lfi-nowrap is-num">' + rateCell + '</td>' +
                         '<td class="ct-lfi-perf-cell" title="' + escapeHtml(f.performanceReason || "") + '"><span class="ct-lfi-badge ' + escapeHtml(f.performanceTone || "is-neutral") + '">' + escapeHtml(f.performanceClass || "NOT AVAILABLE") + '</span>' + (perfSub ? '<div class="ct-lfi-perf-sub">' + escapeHtml(perfSub) + '</div>' : '') + '</td>' +
                         '<td class="ct-lfi-nowrap" title="Last observed run timestamp">' + escapeHtml(f.lastRunTimeStr || "Never today") + '</td>' +
-                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-lfi-row-copy-btn' + btnCls + '" data-lfi-copy-id="' + escapeHtml(rowKey) + '" title="Copy 9-line Live Filter intelligence summary"><span class="ct-copy-label">' + escapeHtml(btnLabel) + '</span></button></td>' +
+                        '<td class="ct-lfi-nowrap"><button type="button" class="ct-btn ct-btn-text ct-lfi-report-btn" data-lfi-report-key="' + escapeHtml(rowKey) + '" title="Open 25-point Live Filter Operational Report">Show Report</button></td>
+                        <td class="ct-lfi-nowrap"><button type="button" class="ct-lfi-row-copy-btn' + btnCls + '" data-lfi-copy-id="' + escapeHtml(rowKey) + '" title="Copy 9-line Live Filter intelligence summary"><span class="ct-copy-label">' + escapeHtml(btnLabel) + '</span></button></td>' +
                     '</tr>';
                 }).join("");
             }

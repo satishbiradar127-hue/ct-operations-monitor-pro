@@ -2446,3 +2446,57 @@
         inset: 10px;
     }
 }
+
+/* Live Filter Daily Operational Reporting Controls & Drawer View */
+#ct-operations-dashboard-east3 .ct-lfi-report-btn {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+#ct-operations-dashboard-east3 .ct-lfi-report-btn:hover {
+    background: rgba(56, 189, 248, 0.3);
+    border-color: #38bdf8;
+    color: #ffffff;
+}
+#ct-operations-dashboard-east3 [data-report-view-toggle] {
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 4px;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+    cursor: pointer;
+}
+#ct-operations-dashboard-east3 [data-report-view-toggle].is-active {
+    background: rgba(56, 189, 248, 0.25);
+    border-color: #38bdf8;
+    color: #38bdf8;
+    font-weight: 700;
+}
+#ct-operations-dashboard-east3 .ct-report-date-select {
+    font-size: 11px;
+    background: #0f172a;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    color: #e2e8f0;
+    padding: 3px 8px;
+    border-radius: 4px;
+}
+#ct-operations-dashboard-east3 [data-report-copy-btn] {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 12px;
+    background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+    border: 1px solid rgba(56, 189, 248, 0.5);
+    color: #ffffff;
+    border-radius: 4px;
+    cursor: pointer;
+}
+#ct-operations-dashboard-east3 [data-report-copy-btn]:hover {
+    background: linear-gradient(135deg, #0369a1 0%, #075985 100%);
+}
