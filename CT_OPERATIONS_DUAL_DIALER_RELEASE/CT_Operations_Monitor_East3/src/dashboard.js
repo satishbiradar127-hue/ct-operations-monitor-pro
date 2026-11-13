@@ -9423,6 +9423,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function renderDiagnosticDrawer() {
         if (!refs || !refs.diagDrawerBody) return;
+        const nowMs = Date.now();
         const tab = state.diagTab || "sales";
         if (tab === "filter-report") {
             const fKey = state.activeFilterReportKey || (state.lastLfiSummary && state.lastLfiSummary.inventory && state.lastLfiSummary.inventory[0] ? state.lastLfiSummary.inventory[0].filterKey : null);
@@ -9472,7 +9473,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 '</div>';
             return;
         }
-        const nowMs = Date.now();
         if (tab === "feeds") {
             const feeds = computeFeedHealthMatrix(nowMs);
             refs.diagDrawerBody.innerHTML =
