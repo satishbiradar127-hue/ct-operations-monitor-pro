@@ -2632,6 +2632,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             #${DASHBOARD_ID} .ct-goal-badge,
             #${DASHBOARD_ID} .ct-intel-badge.is-good { background:rgba(16,185,129,.26); color:#a7f3d0; border:1px solid rgba(16,185,129,.52); }
             #${DASHBOARD_ID} .ct-dialer-tag.ct-dialer-east3 { display:inline-flex; align-items:center; padding:3px 8px; border-radius:5px; font-size:10.5px; font-weight:900; letter-spacing:.05em; background:#115e59; color:#ccfbf1; border:1px solid #2dd4bf; }
+            #${DASHBOARD_ID} .ct-version-badge { display:inline-flex; align-items:center; padding:3px 8px; border-radius:5px; font-size:10.5px; font-weight:800; letter-spacing:.04em; background:#1e293b; color:#93c5fd; border:1px solid #3b82f6; margin-left:6px; }
             #${DASHBOARD_ID} .ct-goal-campaign-tag { display:inline-flex; align-items:center; padding:3px 8px; border-radius:5px; background:rgba(56,189,248,.14); color:#bae6fd; border:1px solid rgba(56,189,248,.34); font-size:10.5px; font-weight:800; letter-spacing:.02em; }
             #${DASHBOARD_ID} .ct-goal-direction-tag { display:inline-flex; align-items:center; padding:3px 7px; border-radius:5px; background:rgba(148,163,184,.16); color:#cbd5e1; border:1px solid rgba(148,163,184,.28); font-size:10px; font-weight:850; letter-spacing:.04em; text-transform:uppercase; }
             #${DASHBOARD_ID} .ct-goal-time { margin-left:auto; color:#cbd5e1; font-size:11px; font-weight:700; font-variant-numeric:tabular-nums; }
@@ -3472,7 +3473,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 <header class="ct-summary">
                     <div class="ct-row">
                         <div class="ct-title">
-                            <h2>CallTools Operations <span class="ct-dialer-tag ct-dialer-east3">${DIALER}</span></h2>
+                            <h2>CallTools Operations <span class="ct-dialer-tag ct-dialer-east3">${DIALER}</span> <span class="ct-version-badge">v11.4.0</span></h2>
                             <span class="ct-updated">Waiting for verified CallTools data</span>
                         </div>
                         <div class="ct-summary-controls">
