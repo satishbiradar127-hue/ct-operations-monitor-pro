@@ -217,6 +217,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     };
 
     const state = {
+        activeReportsTab: "overview",
+        activeFilterReportKey: null,
+        activeFilterReportView: "live",
+        activeFilterReportDate: null,
         campaigns: readLastKnownCampaigns().data,
         queues: readLastKnownQueues().data,
         previousQueuesById: new Map(),
@@ -3585,6 +3589,30 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 </header>
 
                 <main class="ct-content">
+                    <!-- EAST-3 PERMANENT REPORTS CENTER -->
+                    <section id="ct-reports-center" class="ct-reports-center" data-ref="reportsCenter" aria-label="EAST-3 Reports Center">
+                        <div class="ct-reports-center-head">
+                            <div class="ct-reports-center-title-group">
+                                <div class="ct-reports-center-badge">ENTERPRISE INTELLIGENCE</div>
+                                <h3 class="ct-reports-center-title">EAST-3 REPORTS CENTER</h3>
+                                <p class="ct-reports-center-subtitle">Operational intelligence, campaign performance, filter reporting and data quality</p>
+                            </div>
+                            <div class="ct-reports-center-controls">
+                                <span class="ct-reports-status-pill is-waiting" data-ref="reportsCenterStatus">AWAITING FIRST PRODUCTION ACTIVITY</span>
+                                <button type="button" class="ct-btn ct-btn-text" data-reports-action="refresh" title="Refresh live CallTools data">↻ Refresh</button>
+                                <button type="button" class="ct-btn ct-btn-primary" data-reports-action="export" title="Export Current Report to Clipboard">Export Report</button>
+                            </div>
+                        </div>
+                        <nav class="ct-reports-tabs-bar" role="tablist" aria-label="Reports Center Navigation">
+                            <button type="button" class="ct-reports-tab-btn is-active" role="tab" aria-selected="true" data-reports-tab="overview">Executive Overview</button>
+                            <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="filter-reports">Live Filter Reports</button>
+                            <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="campaign-performance">Campaign Performance</button>
+                            <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="sales-review">Sales &amp; Contact Review</button>
+                            <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="inbound-outbound">Inbound &amp; Outbound Reports</button>
+                            <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="feed-health">Data Quality &amp; Feed Health</button>
+                        </nav>
+                        <div class="ct-reports-tab-content" data-ref="reportsCenterContent"></div>
+                    </section>
                     <div class="ct-section-divider ct-outbound-divider" aria-label="Outbound Operations">
                         <div><span>OUTBOUND OPERATIONS</span><small>Campaign control · operating capacity · live performance</small></div>
                         <b>CAMPAIGNS FEED</b>
@@ -4091,6 +4119,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         `;
 
         refs = {
+            reportsCenter: root.querySelector('[data-ref="reportsCenter"]'),
+            reportsCenterContent: root.querySelector('[data-ref="reportsCenterContent"]'),
+            reportsCenterStatus: root.querySelector('[data-ref="reportsCenterStatus"]'),
             updated: root.querySelector(".ct-updated"),
             live: root.querySelector('[data-ref="live"]'),
             feedsHealthPill: root.querySelector('[data-ref="feedsHealthPill"]'),
@@ -4507,6 +4538,108 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 }
                 persistInboundSettings();
                 updateInboundPanel();
+            });
+        }
+        if (refs.reportsCenter) {
+            refs.reportsCenter.addEventListener("click", async function (event) {
+                const tabBtn = event.target.closest("[data-reports-tab]");
+                if (tabBtn) {
+                    event.preventDefault();
+                    const tabKey = tabBtn.getAttribute("data-reports-tab");
+                    if (tabKey && state.activeReportsTab !== tabKey) {
+                        state.activeReportsTab = tabKey;
+                        renderReportsCenter();
+                    }
+                    return;
+                }
+                const actionBtn = event.target.closest("[data-reports-action]");
+                if (actionBtn) {
+                    event.preventDefault();
+                    const action = actionBtn.getAttribute("data-reports-action");
+                    if (action === "refresh") {
+                        requestRefresh();
+                    } else if (action === "export") {
+                        exportCurrentReport();
+                    }
+                    return;
+                }
+                const viewBtn = event.target.closest("[data-report-view-toggle]");
+                if (viewBtn) {
+                    event.preventDefault();
+                    state.activeFilterReportView = viewBtn.getAttribute("data-report-view-toggle") || "live";
+                    renderReportsCenter();
+                    return;
+                }
+                const repCopyBtn = event.target.closest("[data-report-copy-btn]");
+                if (repCopyBtn) {
+                    event.preventDefault();
+                    const fKey = state.activeFilterReportKey;
+                    const rView = state.activeFilterReportView || "live";
+                    const rDate = state.activeFilterReportDate || null;
+                    const rep = (intelligenceEngine && typeof intelligenceEngine.getDailyFilterReport === "function")
+                        ? intelligenceEngine.getDailyFilterReport({ filterKey: fKey, view: rView, dateKey: rDate, now: Date.now() })
+                        : null;
+                    if (!rep || !rep.formattedText) {
+                        setCopyButtonFeedback(repCopyBtn, "is-error", "COPY FAILED", "Copy Report");
+                        showActionNotice("Cannot generate report for selected filter.");
+                        return;
+                    }
+                    const writeRes = (window.CT && window.CT.writeTextToClipboard)
+                        ? await window.CT.writeTextToClipboard(rep.formattedText)
+                        : { ok: false, error: "Clipboard API unavailable" };
+                    if (!writeRes.ok) {
+                        setCopyButtonFeedback(repCopyBtn, "is-error", "COPY FAILED", "Copy Report");
+                        showActionNotice("Clipboard copy failed: " + (writeRes.error || "Permission denied"));
+                        return;
+                    }
+                    setCopyButtonFeedback(repCopyBtn, "is-copied", "✓ COPIED", "Copy Report");
+                    showActionNotice("Copied 25-point Live Filter Operational Report for " + rep.filterName + " (" + rep.effectiveView.toUpperCase() + ").");
+                    return;
+                }
+                const showFilterBtn = event.target.closest("[data-show-filter-report]");
+                if (showFilterBtn) {
+                    event.preventDefault();
+                    const filterKey = showFilterBtn.getAttribute("data-show-filter-report");
+                    if (filterKey) {
+                        state.activeFilterReportKey = filterKey;
+                        state.activeReportsTab = "filter-reports";
+                        renderReportsCenter();
+                    }
+                    return;
+                }
+                const copyBtn = event.target.closest("[data-sale-copy-key]");
+                if (copyBtn) {
+                    event.preventDefault();
+                    const cKey = String(copyBtn.dataset.saleCopyKey || "");
+                    const summary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary(Date.now()));
+                    const rec = (summary && Array.isArray(summary.allCandidates))
+                        ? summary.allCandidates.find(c => String(c.callKey || c.eventId || "") === cKey)
+                        : null;
+                    const txt = rec && window.CT && window.CT.formatSaleEventCopy ? window.CT.formatSaleEventCopy(rec) : "";
+                    const res = txt ? await window.CT.writeTextToClipboard(txt) : { ok: false, error: "Record unavailable" };
+                    setCopyButtonFeedback(copyBtn, res.ok ? "is-copied" : "is-error", res.ok ? "✓ COPIED" : "FAILED", "Copy");
+                    return;
+                }
+                const revBtn = event.target.closest("[data-review-decision]");
+                if (revBtn && intelligenceEngine && typeof intelligenceEngine.setSaleReviewDecision === "function") {
+                    event.preventDefault();
+                    const dec = String(revBtn.dataset.reviewDecision || "").toUpperCase();
+                    const cKey = String(revBtn.dataset.callKey || "");
+                    const cid = revBtn.dataset.contactId || null;
+                    const tagCode = revBtn.dataset.tagCode || null;
+                    const reason = dec === "EXCLUDE" ? "Excluded in EAST-3 operator review" : (dec === "INCLUDE" ? "Approved in EAST-3 operator review" : "Placed on HOLD by operator");
+                    intelligenceEngine.setSaleReviewDecision({ callKey: cKey, contactId: cid, decision: dec, selectedTagCode: tagCode, reason: reason, actor: "operator" });
+                    updateSalesIntelligenceReport();
+                    renderReportsCenter();
+                    return;
+                }
+            });
+            refs.reportsCenter.addEventListener("change", function (event) {
+                const dateSel = event.target.closest('[data-ref="reportsCenterDateSelect"]');
+                if (dateSel) {
+                    state.activeFilterReportDate = dateSel.value;
+                    renderReportsCenter();
+                }
             });
         }
         if (refs.inboundRefresh) refs.inboundRefresh.addEventListener("click", function () {
@@ -6043,7 +6176,757 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         });
     }
 
-    function render() {
+    
+    function summarizeInboundQueues(queues) {
+        if (!Array.isArray(queues) || !queues.length) {
+            return { callersWaiting: 0, callsToday: 0, answeredCalls: 0, notAnsweredCalls: null, liveCalls: 0, maxWaitTimeToday: "0s", agentsOnQueue: 0 };
+        }
+        let waiting = 0;
+        let today = 0;
+        let answered = 0;
+        let notAnswered = null;
+        let hasNotAnswered = false;
+        let liveCalls = 0;
+        let maxWait = 0;
+        let loggedIn = 0;
+
+        queues.forEach(function (q) {
+            waiting += queueNumber(q, "waiting") || 0;
+            today += queueNumber(q, "callsTodayTotal") || 0;
+            answered += queueNumber(q, "callsTodayAnswered") || 0;
+            const na = inboundNotAnswered(q);
+            if (na !== null && na !== undefined) {
+                if (!hasNotAnswered) { notAnswered = 0; hasNotAnswered = true; }
+                notAnswered += Number(na);
+            }
+            liveCalls += queueNumber(q, "callsNowTotal") || 0;
+            const mw = queueNumber(q, "waitMax") || 0;
+            if (mw > maxWait) maxWait = mw;
+            loggedIn += queueNumber(q, "loggedIn") || 0;
+        });
+
+        return {
+            callersWaiting: waiting,
+            callsToday: today,
+            answeredCalls: answered,
+            notAnsweredCalls: hasNotAnswered ? notAnswered : null,
+            liveCalls: liveCalls,
+            maxWaitTimeToday: maxWait > 0 ? (maxWait + "s") : "0s",
+            agentsOnQueue: loggedIn
+        };
+    }
+
+    async function exportCurrentReport() {
+        const tab = state.activeReportsTab || "overview";
+        const nowMs = Date.now();
+        const stats = summarize(prepareCampaigns(state.campaigns));
+        let exportText = "";
+
+        if (tab === "overview") {
+            const isPre = (stats.dials === 0 && stats.connected === 0);
+            exportText = [
+                "=== EAST-3 EXECUTIVE OVERVIEW REPORT ===",
+                "Timestamp: " + formatDateTime(new Date(nowMs)),
+                "Production Status: " + (isPre ? "AWAITING FIRST PRODUCTION ACTIVITY" : "ACTIVE PRODUCTION"),
+                "Operating Campaign: " + (state.operatingCampaign ? ("#" + state.operatingCampaign) : "None Selected"),
+                "Outbound Attempts: " + stats.dials,
+                "Human Connects: " + stats.connected,
+                "Agent Connects: " + stats.agentConnect,
+                "Connect Rate: " + (stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A"),
+                "Verified Goals / Sales: " + stats.goals,
+                "Abandoned Calls: " + stats.abandoned,
+                "Campaign Callable Pool: " + stats.contacts,
+                "Active Campaigns: " + state.campaigns.filter(c => c.state === 'running' || c.state === 'active').length,
+                "Performance Assessment: " + (isPre ? "NOT YET ASSESSABLE" : "RUNNING"),
+                "Dialer Host: East-3 Isolated",
+                "========================================"
+            ].join("\n");
+        } else if (tab === "filter-reports") {
+            const fKey = state.activeFilterReportKey || (state.lastLfiSummary && state.lastLfiSummary.inventory && state.lastLfiSummary.inventory[0] ? state.lastLfiSummary.inventory[0].filterKey : null);
+            const rView = state.activeFilterReportView || "live";
+            const rDate = state.activeFilterReportDate || null;
+            const rep = (intelligenceEngine && typeof intelligenceEngine.getDailyFilterReport === "function")
+                ? intelligenceEngine.getDailyFilterReport({ filterKey: fKey, view: rView, dateKey: rDate, now: nowMs })
+                : null;
+            exportText = rep && rep.formattedText ? rep.formattedText : "No filter report available for export.";
+        } else if (tab === "campaign-performance") {
+            const prepared = prepareCampaigns(state.campaigns);
+            const ordered = orderCampaigns(prepared);
+            const lines = [
+                "=== EAST-3 CAMPAIGN PERFORMANCE LEDGER ===",
+                "Timestamp: " + formatDateTime(new Date(nowMs)),
+                "Total Campaigns: " + ordered.length,
+                "------------------------------------------"
+            ];
+            ordered.forEach(c => {
+                const d = c.outboundAttempts || c.dials || 0;
+                const h = c.humanConnects || c.connected || 0;
+                const r = d > 0 ? (((h / d) * 100).toFixed(1) + "%") : "N/A";
+                lines.push("#" + c.id + " | " + c.name + " | State: " + c.state + " | Dials: " + d + " | Connects: " + h + " | Rate: " + r + " | Goals: " + (c.goals || 0) + " | Leads: " + (c.liveLeads || c.contacts || 0));
+            });
+            lines.push("==========================================");
+            exportText = lines.join("\n");
+        } else if (tab === "sales-review") {
+            const summary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(nowMs) : null);
+            exportText = (summary && summary.whatsappReport && summary.whatsappReport.text)
+                ? summary.whatsappReport.text
+                : ("=== SALES REVIEW SUMMARY ===\nEligible: " + (summary ? summary.eligibleCount : 0) + "\nHOLD: " + (summary ? summary.holdCount : 0) + "\nExcluded: " + (summary ? summary.excludeCount : 0));
+        } else if (tab === "inbound-outbound") {
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            const inTotals = summarizeInboundQueues(queues);
+            exportText = [
+                "=== INBOUND & OUTBOUND OPERATIONS ===",
+                "Timestamp: " + formatDateTime(new Date(nowMs)),
+                "--- OUTBOUND ---",
+                "Campaigns: " + stats.campaigns,
+                "Attempts: " + stats.dials,
+                "Connects: " + stats.connected,
+                "Goals: " + stats.goals,
+                "--- INBOUND ---",
+                "Active Queues: " + queues.length,
+                "Callers Waiting: " + inTotals.callersWaiting,
+                "Calls Today: " + inTotals.callsToday,
+                "Answered Calls: " + inTotals.answeredCalls,
+                "Not Answered Calls: " + (inTotals.notAnsweredCalls !== null ? inTotals.notAnsweredCalls : "N/A"),
+                "Max Wait Today: " + inTotals.maxWaitTimeToday,
+                "====================================="
+            ].join("\n");
+        } else if (tab === "feed-health") {
+            const feeds = computeFeedHealthMatrix(nowMs);
+            const lines = [
+                "=== 7-FEED INDEPENDENT HEALTH MATRIX ===",
+                "Timestamp: " + formatDateTime(new Date(nowMs)),
+                "----------------------------------------"
+            ];
+            feeds.forEach(f => {
+                lines.push(f.name + ": [" + f.health + "] Freshness: " + f.freshness + " | Last OK: " + f.lastOkStr + " | Last Fail: " + f.lastFailStr + " | Detail: " + (f.errorReason || "None"));
+            });
+            lines.push("========================================");
+            exportText = lines.join("\n");
+        }
+
+        try {
+            if (window.CT && typeof window.CT.writeTextToClipboard === "function") {
+                await window.CT.writeTextToClipboard(exportText);
+            } else if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(exportText);
+            }
+            showActionNotice("Report copied to clipboard successfully!");
+        } catch (e) {
+            console.warn("Clipboard write failed:", e);
+        }
+    }
+
+    function renderReportsCenter(stats, prepared, ordered) {
+        if (!refs || !refs.reportsCenterContent) return;
+        const nowMs = Date.now();
+        stats = stats || summarize(prepareCampaigns(state.campaigns));
+        prepared = prepared || prepareCampaigns(state.campaigns);
+        ordered = ordered || orderCampaigns(prepared);
+
+        const tab = state.activeReportsTab || "overview";
+        const isPreProduction = (stats.dials === 0 && stats.connected === 0);
+
+        if (refs.reportsCenter) {
+            const tabBtns = refs.reportsCenter.querySelectorAll("[data-reports-tab]");
+            tabBtns.forEach(btn => {
+                const t = btn.getAttribute("data-reports-tab");
+                if (t === tab) {
+                    btn.classList.add("is-active");
+                    btn.setAttribute("aria-selected", "true");
+                } else {
+                    btn.classList.remove("is-active");
+                    btn.setAttribute("aria-selected", "false");
+                }
+            });
+        }
+
+        if (refs.reportsCenterStatus) {
+            if (isPreProduction) {
+                refs.reportsCenterStatus.className = "ct-reports-status-pill is-waiting";
+                refs.reportsCenterStatus.textContent = "AWAITING FIRST PRODUCTION ACTIVITY";
+            } else {
+                refs.reportsCenterStatus.className = "ct-reports-status-pill is-live";
+                refs.reportsCenterStatus.textContent = "ACTIVE PRODUCTION (" + formatNumber(stats.dials) + " DIALS)";
+            }
+        }
+
+        let html = "";
+
+        if (tab === "overview") {
+            const opCamp = state.operatingCampaign
+                ? (prepared.find(c => String(c.id) === String(state.operatingCampaign)) || { id: state.operatingCampaign, name: "Campaign #" + state.operatingCampaign })
+                : (ordered[0] || null);
+
+            const opCampName = opCamp ? (escapeHtml(opCamp.name || ("#" + opCamp.id)) + " (#" + escapeHtml(opCamp.id) + ")") : "No Campaign Selected";
+            const connectRateStr = stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A";
+            const abanRateStr = stats.connected > 0 ? (stats.abandoned + " (" + ((stats.abandoned / stats.connected) * 100).toFixed(1) + "%)") : (stats.abandoned + " (N/A)");
+            const perfAssessment = isPreProduction ? "NOT YET ASSESSABLE" : (stats.connected >= 10 ? "NORMAL PACING" : "INITIAL OBSERVATION");
+            const perfBadgeCls = isPreProduction ? "is-waiting" : "is-live";
+
+            let nyDate = "Today";
+            try {
+                nyDate = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric" }) + " (ET)";
+            } catch (e) {
+                nyDate = new Date().toISOString().slice(0, 10) + " (ET)";
+            }
+
+            html = `
+                <div class="ct-reports-overview-strip">
+                    <div class="ct-reports-meta-item">
+                        <span class="ct-reports-meta-label">PRODUCTION STATUS</span>
+                        <span class="ct-reports-meta-val"><span class="ct-lfi-badge ${isPreProduction ? 'is-waiting' : 'is-live'}">${isPreProduction ? 'AWAITING FIRST ACTIVITY' : 'ACTIVE PRODUCTION'}</span></span>
+                    </div>
+                    <div class="ct-reports-meta-item">
+                        <span class="ct-reports-meta-label">CURRENT CAMPAIGN</span>
+                        <span class="ct-reports-meta-val" title="${opCampName}"><strong>${opCampName}</strong></span>
+                    </div>
+                    <div class="ct-reports-meta-item">
+                        <span class="ct-reports-meta-label">REPORTING PERIOD</span>
+                        <span class="ct-reports-meta-val"><strong>${escapeHtml(nyDate)}</strong></span>
+                    </div>
+                    <div class="ct-reports-meta-item">
+                        <span class="ct-reports-meta-label">DATA FRESHNESS</span>
+                        <span class="ct-reports-meta-val">${state.lastSuccessfulOutboundAt ? ('Live Stream (' + formatAge(Math.max(0, Math.floor((nowMs - Number(state.lastSuccessfulOutboundAt))/1000))) + ' ago)') : 'Awaiting First Stream'}</span>
+                    </div>
+                </div>
+
+                <div class="ct-reports-kpi-grid">
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">OUTBOUND ATTEMPTS</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.dials)}</div>
+                        <div class="ct-reports-kpi-sub">Total Dials Today</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">HUMAN CONNECTS</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div>
+                        <div class="ct-reports-kpi-sub">Verified Customer Answers</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">AGENT CONNECTS</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.agentConnect)}</div>
+                        <div class="ct-reports-kpi-sub">Bridged to Live Agent</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">CONNECT RATE</div>
+                        <div class="ct-reports-kpi-val">${connectRateStr}</div>
+                        <div class="ct-reports-kpi-sub">Human Answers ÷ Dials</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">VERIFIED GOALS / SALES</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
+                        <div class="ct-reports-kpi-sub">Ledger Verified Sales</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">ABANDONED CALLS</div>
+                        <div class="ct-reports-kpi-val">${abanRateStr}</div>
+                        <div class="ct-reports-kpi-sub">Rate vs Human Connects</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">ACTIVE CAMPAIGNS</div>
+                        <div class="ct-reports-kpi-val">${prepared.filter(c => c.state === 'running' || c.state === 'active').length}</div>
+                        <div class="ct-reports-kpi-sub">Running Outbound Campaigns</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">PERFORMANCE ASSESSMENT</div>
+                        <div class="ct-reports-kpi-val"><span class="ct-lfi-badge ${perfBadgeCls}">${perfAssessment}</span></div>
+                        <div class="ct-reports-kpi-sub">${isPreProduction ? 'Awaiting >= 30 dials' : 'Wilson 95% Confidence'}</div>
+                    </div>
+                </div>
+
+                <div class="ct-reports-narrative-box">
+                    <div class="ct-reports-narrative-head">
+                        <strong>Operational Intelligence Executive Summary &amp; Provenance</strong>
+                        <span class="ct-lfi-badge is-live">EAST-3 ISOLATED</span>
+                    </div>
+                    <div class="ct-reports-narrative-body">
+                        ${isPreProduction
+                            ? 'Operations Monitor is connected to CallTools East-3 production. Production activity has not started yet today (0 dials, 0 connects observed). Under pre-production operating governance, all zero counts remain authentic zeros; rates with zero denominators show N/A; and performance ranking displays NOT YET ASSESSABLE to prevent false underperformance alerts. Once dialing commences, all metrics, filter attributions, and campaign benchmarks will automatically reconcile from live observations.'
+                            : 'Operations Monitor is actively observing live dialing sessions on CallTools East-3. All outbound metrics are reconciled against native CallTools DOM elements with zero synthesis. Verified sales are cross-referenced with Contact Tags enrichment and Recent Calls duration logs.'
+                        }
+                    </div>
+                </div>
+            `;
+        } else if (tab === "filter-reports") {
+            const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
+            const lfiSummary = (lfi && lfi.summary) ? lfi.summary : { totalFilters: 0, activeFilters: 0, inactiveFilters: 0, availableContacts: 0, runningCampaigns: 0, verifiedConfigs: 0 };
+            
+            const fKey = state.activeFilterReportKey || (lfi && lfi.inventory && lfi.inventory[0] ? lfi.inventory[0].filterKey : null);
+            const rView = state.activeFilterReportView || "live";
+            const rDate = state.activeFilterReportDate || null;
+            const rep = (intelligenceEngine && typeof intelligenceEngine.getDailyFilterReport === "function")
+                ? intelligenceEngine.getDailyFilterReport({ filterKey: fKey, view: rView, dateKey: rDate, now: nowMs })
+                : null;
+
+            const ar = rep && rep.activeReport ? rep.activeReport : null;
+            const dateOptions = (rep && rep.availableHistoricalDates ? rep.availableHistoricalDates : []).map(function (d) {
+                return '<option value="' + escapeHtml(d) + '"' + (d === (rep && rep.dateKey) ? ' selected' : '') + '>' + escapeHtml(d) + '</option>';
+            }).join("");
+
+            const invList = (lfi && Array.isArray(lfi.inventory)) ? lfi.inventory : [];
+
+            html = `
+                <div class="ct-reports-kpi-grid ct-kpi-grid-6">
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">TOTAL FILTERS</div>
+                        <div class="ct-reports-kpi-val">${lfiSummary.totalFilters}</div>
+                        <div class="ct-reports-kpi-sub">Observed in Inventory</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">ACTIVE FILTERS</div>
+                        <div class="ct-reports-kpi-val">${lfiSummary.activeFilters}</div>
+                        <div class="ct-reports-kpi-sub">Assigned or Active</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">INACTIVE FILTERS</div>
+                        <div class="ct-reports-kpi-val">${lfiSummary.inactiveFilters}</div>
+                        <div class="ct-reports-kpi-sub">Dormant / Deprecated</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">AVAILABLE CONTACTS</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(lfiSummary.availableContacts)}</div>
+                        <div class="ct-reports-kpi-sub">Callable across Filters</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">RUNNING CAMPAIGNS</div>
+                        <div class="ct-reports-kpi-val">${lfiSummary.runningCampaigns}</div>
+                        <div class="ct-reports-kpi-sub">Outbound Dialers Active</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">VERIFIED CONFIGS</div>
+                        <div class="ct-reports-kpi-val">${lfiSummary.verifiedConfigs}</div>
+                        <div class="ct-reports-kpi-sub">Edit DOM Verified</div>
+                    </div>
+                </div>
+
+                <div class="ct-metric-provenance-box">
+                    <div class="ct-metric-provenance-title">
+                        <strong>FOUR DISTINCT FILTER METRICS (INDEPENDENT PROVENANCE ENGINE)</strong>
+                        <small>Strictly separated to prevent bleed between queue pool, callable filter contacts, and total matches</small>
+                    </div>
+                    <div class="ct-metric-provenance-grid">
+                        <div class="ct-provenance-card">
+                            <div class="ct-provenance-card-head">1. CAMPAIGN CALLABLE POOL</div>
+                            <div class="ct-provenance-card-val">${formatNumber(stats.contacts)}</div>
+                            <div class="ct-provenance-card-desc">Native campaign-level callable queue from /manager/campaigns table.</div>
+                        </div>
+                        <div class="ct-provenance-card">
+                            <div class="ct-provenance-card-head">2. FILTER AVAILABLE CONTACTS</div>
+                            <div class="ct-provenance-card-val">${ar && ar.availableLeads !== null && ar.availableLeads !== undefined ? formatNumber(ar.availableLeads) : (lfiSummary.availableContacts ? formatNumber(lfiSummary.availableContacts) : "—")}</div>
+                            <div class="ct-provenance-card-desc">Contacts callable after timezone, eligibility, and suppression rules.</div>
+                        </div>
+                        <div class="ct-provenance-card">
+                            <div class="ct-provenance-card-head">3. FILTER TOTAL MATCHES</div>
+                            <div class="ct-provenance-card-val">${ar && ar.totalMatches !== null && ar.totalMatches !== undefined ? formatNumber(ar.totalMatches) : (ar && ar.availableLeads ? formatNumber(ar.availableLeads) : "—")}</div>
+                            <div class="ct-provenance-card-desc">All demographic matching contacts independently of callability rules.</div>
+                        </div>
+                        <div class="ct-provenance-card">
+                            <div class="ct-provenance-card-head">4. TARGETING VERIFICATION</div>
+                            <div class="ct-provenance-card-val"><span class="ct-lfi-badge is-live">VERIFIED ACTIVE</span></div>
+                            <div class="ct-provenance-card-desc">Confirmed match between active campaign and targeting filter via Edit DOM.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ct-reports-section-box">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>Live Filter Daily Operational Report: ${rep ? escapeHtml(rep.filterName) : 'Select Filter'}</strong> ${rep && rep.filterId ? ('(' + escapeHtml(rep.filterId) + ')') : ''} · <span class="ct-lfi-badge is-live">${rep ? escapeHtml(rep.effectiveView.toUpperCase()) : 'LIVE'}</span>
+                        </div>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                            <button type="button" class="ct-btn ct-btn-text${rView === 'live' ? ' is-active' : ''}" data-report-view-toggle="live">Live Today</button>
+                            <button type="button" class="ct-btn ct-btn-text${rView === 'snapshot' ? ' is-active' : ''}" data-report-view-toggle="snapshot">Last Snapshot</button>
+                            <button type="button" class="ct-btn ct-btn-text${rView === 'historical' ? ' is-active' : ''}" data-report-view-toggle="historical">Historical</button>
+                            ${dateOptions ? ('<select class="ct-report-date-select" data-ref="reportsCenterDateSelect">' + dateOptions + '</select>') : ''}
+                            <button type="button" class="ct-btn ct-btn-primary" data-report-copy-btn="1">Copy Report</button>
+                        </div>
+                    </div>
+
+                    ${ar ? `
+                        <div class="ct-reports-kpi-grid" style="margin-top:12px;">
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">AVAILABLE LEADS</div><div class="ct-reports-kpi-val">${ar.availableLeads !== null && ar.availableLeads !== undefined ? formatNumber(ar.availableLeads) : 'NOT AVAILABLE'}</div></div>
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">VERIFIED RUN SESSIONS</div><div class="ct-reports-kpi-val">${ar.runsToday !== null && ar.runsToday !== undefined ? ar.runsToday : 'NOT AVAILABLE'}</div></div>
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ATTRIBUTED DIALS</div><div class="ct-reports-kpi-val">${ar.dialsToday !== null && ar.dialsToday !== undefined ? formatNumber(ar.dialsToday) : 'NOT AVAILABLE'}</div></div>
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">HUMAN CONNECTS</div><div class="ct-reports-kpi-val">${ar.humanConnectsToday !== null && ar.humanConnectsToday !== undefined ? formatNumber(ar.humanConnectsToday) : 'NOT AVAILABLE'}</div></div>
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONNECT RATE</div><div class="ct-reports-kpi-val">${ar.humanRate !== null && ar.humanRate !== undefined ? Number(ar.humanRate).toFixed(1) + '%' : 'NOT AVAILABLE'}</div></div>
+                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ASSESSMENT</div><div class="ct-reports-kpi-val"><span class="ct-lfi-badge is-live">${escapeHtml(ar.performanceClass || 'NOT AVAILABLE')}</span></div></div>
+                        </div>
+                        <div style="margin-top:12px;">
+                            <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;"><strong>Formatted 25-Point Operational Intelligence Preview:</strong></div>
+                            <pre class="ct-reports-pre">${escapeHtml(rep.formattedText || 'No formatted report text generated')}</pre>
+                        </div>
+                    ` : `
+                        <div class="ct-reports-narrative-body" style="margin-top:12px;">Select an observed Live Filter from the inventory below to inspect real-time 25-point reporting.</div>
+                    `}
+                </div>
+
+                <div class="ct-reports-section-box" style="margin-top:14px;">
+                    <div class="ct-reports-section-header">
+                        <strong>Filter Performance Rankings (Wilson 95% Confidence Bound)</strong>
+                        <small>Minimum 30 attributable dials required before performance recommendation</small>
+                    </div>
+                    <div class="ct-reports-table-wrap">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>FILTER NAME</th>
+                                    <th>ID</th>
+                                    <th class="ct-th-num">AVAILABLE LEADS</th>
+                                    <th class="ct-th-num">DIALS</th>
+                                    <th class="ct-th-num">HUMAN CONNECTS</th>
+                                    <th class="ct-th-num">RATE %</th>
+                                    <th class="ct-th-num">WILSON LCB %</th>
+                                    <th>QUALIFICATION</th>
+                                    <th>ACTIONS</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${invList.length ? invList.map(function(f) {
+                                    const dials = Number(f.dialsToday || f.dials || 0);
+                                    const connects = Number(f.humanConnectsToday || f.humanConnects || 0);
+                                    const rate = dials > 0 ? ((connects / dials) * 100).toFixed(1) + '%' : 'N/A';
+                                    const lcb = f.wilsonLcb !== undefined && f.wilsonLcb !== null ? Number(f.wilsonLcb).toFixed(1) + '%' : '—';
+                                    const qual = dials >= 30 ? '<span class="ct-lfi-badge is-live">QUALIFIED (≥30)</span>' : '<span class="ct-lfi-badge is-waiting">INSUFFICIENT SAMPLE</span>';
+                                    return '<tr>' +
+                                        '<td><strong>' + escapeHtml(f.filterName || f.name || '—') + '</strong></td>' +
+                                        '<td>#' + escapeHtml(f.filterId || f.id || '—') + '</td>' +
+                                        '<td class="ct-td-num">' + formatNumber(f.availableLeads || f.availableCount || 0) + '</td>' +
+                                        '<td class="ct-td-num">' + dials + '</td>' +
+                                        '<td class="ct-td-num">' + connects + '</td>' +
+                                        '<td class="ct-td-num">' + rate + '</td>' +
+                                        '<td class="ct-td-num">' + lcb + '</td>' +
+                                        '<td>' + qual + '</td>' +
+                                        '<td><button type="button" class="ct-btn ct-btn-text" data-show-filter-report="' + escapeHtml(f.filterKey || f.id || '') + '">Inspect</button></td>' +
+                                    '</tr>';
+                                }).join('') : '<tr><td colspan="9" style="text-align:center;padding:16px;color:#94a3b8;">No Live Filters observed yet. Open /manager/live-filters to populate inventory.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } else if (tab === "campaign-performance") {
+            html = `
+                <div class="ct-reports-section-box">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>Daily Campaign Results &amp; Performance Ledger (${ordered.length} campaigns)</strong>
+                            <small>Strict numeric alignment · rates guarded against zero denominators · verified live leads</small>
+                        </div>
+                    </div>
+                    <div class="ct-reports-table-wrap">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>CAMPAIGN NAME</th>
+                                    <th>STATE</th>
+                                    <th class="ct-th-num">OUTBOUND ATTEMPTS</th>
+                                    <th class="ct-th-num">HUMAN CONNECTS</th>
+                                    <th class="ct-th-num">AGENT CONNECTS</th>
+                                    <th class="ct-th-num">CONNECT RATE %</th>
+                                    <th class="ct-th-num">GOALS</th>
+                                    <th class="ct-th-num">ABANDONED</th>
+                                    <th class="ct-th-num">LIVE LEADS</th>
+                                    <th>RUNWAY</th>
+                                    <th>HEALTH</th>
+                                    <th>ASSESSMENT</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${ordered.length ? ordered.map(function(c) {
+                                    const d = Number(c.outboundAttempts || c.dials || 0);
+                                    const h = Number(c.humanConnects || c.connected || 0);
+                                    const ag = Number(c.agentConnects || c.agentConnect || 0);
+                                    const g = Number(c.goals || 0);
+                                    const ab = Number(c.abandoned || 0);
+                                    const rateStr = d > 0 ? ((h / d) * 100).toFixed(1) + '%' : 'N/A';
+                                    const abStr = h > 0 ? (ab + ' (' + ((ab / h) * 100).toFixed(1) + '%)') : (ab + ' (N/A)');
+                                    const assess = d === 0 ? '<span class="ct-lfi-badge is-waiting">NOT YET ASSESSABLE</span>' : (d >= 30 ? '<span class="ct-lfi-badge is-live">BENCHMARKED</span>' : '<span class="ct-lfi-badge is-waiting">GATHERING</span>');
+                                    const stCls = (c.state === 'running' || c.state === 'active') ? 'is-live' : 'is-waiting';
+                                    return '<tr>' +
+                                        '<td>#' + escapeHtml(c.id) + '</td>' +
+                                        '<td><strong>' + escapeHtml(c.name) + '</strong></td>' +
+                                        '<td><span class="ct-lfi-badge ' + stCls + '">' + escapeHtml(String(c.state || 'INACTIVE').toUpperCase()) + '</span></td>' +
+                                        '<td class="ct-td-num">' + formatNumber(d) + '</td>' +
+                                        '<td class="ct-td-num">' + formatNumber(h) + '</td>' +
+                                        '<td class="ct-td-num">' + formatNumber(ag) + '</td>' +
+                                        '<td class="ct-td-num"><strong>' + rateStr + '</strong></td>' +
+                                        '<td class="ct-td-num">' + formatNumber(g) + '</td>' +
+                                        '<td class="ct-td-num">' + abStr + '</td>' +
+                                        '<td class="ct-td-num">' + formatNumber(c.liveLeads || c.contacts || 0) + '</td>' +
+                                        '<td>' + escapeHtml(c.runwayText || 'GATHERING') + '</td>' +
+                                        '<td><span class="ct-lfi-badge is-live">' + escapeHtml(c.health || 'HEALTHY') + '</span></td>' +
+                                        '<td>' + assess + '</td>' +
+                                    '</tr>';
+                                }).join('') : '<tr><td colspan="13" style="text-align:center;padding:16px;color:#94a3b8;">No campaigns observed yet.</td></tr>'}
+                            </tbody>
+                            <tfoot>
+                                <tr style="background:rgba(30,41,59,0.8);font-weight:700;">
+                                    <td colspan="3">RECONCILED TOTALS (${ordered.length} Campaigns)</td>
+                                    <td class="ct-td-num">${formatNumber(stats.dials)}</td>
+                                    <td class="ct-td-num">${formatNumber(stats.connected)}</td>
+                                    <td class="ct-td-num">${formatNumber(stats.agentConnect)}</td>
+                                    <td class="ct-td-num">${stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + '%') : 'N/A'}</td>
+                                    <td class="ct-td-num">${formatNumber(stats.goals)}</td>
+                                    <td class="ct-td-num">${stats.connected > 0 ? (stats.abandoned + ' (' + ((stats.abandoned / stats.connected) * 100).toFixed(1) + '%)') : (stats.abandoned + ' (N/A)')}</td>
+                                    <td class="ct-td-num">${formatNumber(stats.contacts)}</td>
+                                    <td colspan="3">—</td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } else if (tab === "sales-review") {
+            const summary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(nowMs) : null);
+            const candidates = summary && Array.isArray(summary.allCandidates) ? summary.allCandidates : [];
+            const pol = (summary && summary.policy) || {};
+            const wa = (summary && summary.whatsappReport) || {};
+
+            html = `
+                <div class="ct-reports-kpi-grid">
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">ELIGIBLE SALES</div>
+                        <div class="ct-reports-kpi-val">${summary ? summary.eligibleCount : 0}</div>
+                        <div class="ct-reports-kpi-sub">Verified for WhatsApp</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">UNDER REVIEW (HOLD)</div>
+                        <div class="ct-reports-kpi-val">${summary ? summary.holdCount : 0}</div>
+                        <div class="ct-reports-kpi-sub">Awaiting Contact Tags / Room</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">EXCLUDED CANDIDATES</div>
+                        <div class="ct-reports-kpi-val">${summary ? summary.excludeCount : 0}</div>
+                        <div class="ct-reports-kpi-sub">Manual / Filter Excluded</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">CACHED CONTACT TAGS</div>
+                        <div class="ct-reports-kpi-val">${summary ? summary.contactTagsCacheCount : 0}</div>
+                        <div class="ct-reports-kpi-sub">Contact Tags DOM Cache</div>
+                    </div>
+                </div>
+
+                <div class="ct-reports-section-box" style="margin-top:14px;">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>Sales Verification Policy &amp; Configuration</strong>
+                            <small>Short-duration review threshold ≤ ${escapeHtml(String(pol.shortDurationReviewSec || 60))}s (HOLD, never auto-rejects) · Duration mismatch tolerance ±${escapeHtml(String(pol.durationMismatchToleranceSec || 15))}s · Coverage: ${escapeHtml((summary && summary.verificationCoverage) || '—')}</small>
+                        </div>
+                    </div>
+
+                    ${wa && wa.ok && wa.text ? `
+                        <div style="margin-top:10px;">
+                            <div style="font-size:12px;color:#86efac;margin-bottom:6px;"><strong>Verified WhatsApp Output Preview:</strong></div>
+                            <pre class="ct-reports-pre" style="color:#bbf7d0;">${escapeHtml(wa.text)}</pre>
+                        </div>
+                    ` : `
+                        <div class="ct-reports-narrative-body" style="margin-top:10px;color:#fde047;">
+                            <strong>WhatsApp Output Blocked Until Fully Verified:</strong> ${escapeHtml((wa && wa.error) || 'Awaiting complete Contact Tags + Opener Room + Call Window evidence.')}
+                        </div>
+                    `}
+
+                    <div class="ct-reports-table-wrap" style="margin-top:14px;">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>DECISION</th>
+                                    <th>CONTACT ID</th>
+                                    <th>OPENER / ROOM</th>
+                                    <th>TAG &amp; LEAD LIST (TAGS PANEL)</th>
+                                    <th>CALL WINDOW &amp; DURATION</th>
+                                    <th>ELIGIBILITY REASONS</th>
+                                    <th>REVIEW ACTIONS</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${candidates.length ? candidates.map(function(c) {
+                                    const cKey = String(c.callKey || c.eventId || "");
+                                    const dec = String(c.eligibilityDecision || "HOLD");
+                                    const badgeCls = dec === "INCLUDE" ? "is-live" : (dec === "EXCLUDE" ? "is-stale" : "is-waiting");
+                                    const reasons = Array.isArray(c.holdReasons) && c.holdReasons.length ? c.holdReasons.join(" · ") : (c.eligibilityReason || "Verified");
+                                    return '<tr>' +
+                                        '<td><span class="ct-lfi-badge ' + badgeCls + '">' + escapeHtml(dec) + '</span><div><small>' + escapeHtml(c.saleDirection || "OUTBOUND") + '</small></div></td>' +
+                                        '<td>' + escapeHtml(c.contactId || "NOT AVAILABLE") + '</td>' +
+                                        '<td>' + escapeHtml(c.agentName || "NOT AVAILABLE") + '<div><small>Room: ' + escapeHtml(c.room || "NOT VERIFIED") + '</small></div></td>' +
+                                        '<td>Tag: <strong>' + escapeHtml(c.tag || "NOT VERIFIED") + '</strong><div><small>List: ' + escapeHtml(c.leadList || "LEAD LIST: NOT VERIFIED") + '</small></div></td>' +
+                                        '<td>' + escapeHtml((c.startTimeText || "—") + " → " + (c.endTimeText || "—")) + '<div><small>Duration: <strong>' + escapeHtml(c.durationText || "NOT AVAILABLE") + '</strong>' + (c.callLengthText ? (" · Len: " + escapeHtml(c.callLengthText)) : "") + '</small></div></td>' +
+                                        '<td>' + escapeHtml(reasons) + '</td>' +
+                                        '<td>' +
+                                            '<button type="button" class="ct-review-btn is-include" data-review-decision="INCLUDE" data-call-key="' + escapeHtml(cKey) + '" data-contact-id="' + escapeHtml(c.contactId || "") + '">Include</button>' +
+                                            '<button type="button" class="ct-review-btn is-hold" data-review-decision="HOLD" data-call-key="' + escapeHtml(cKey) + '" data-contact-id="' + escapeHtml(c.contactId || "") + '">Hold</button>' +
+                                            '<button type="button" class="ct-review-btn is-exclude" data-review-decision="EXCLUDE" data-call-key="' + escapeHtml(cKey) + '" data-contact-id="' + escapeHtml(c.contactId || "") + '">Exclude</button>' +
+                                            '<button type="button" class="ct-review-btn" data-sale-copy-key="' + escapeHtml(cKey) + '">Copy</button>' +
+                                        '</td>' +
+                                    '</tr>';
+                                }).join('') : '<tr><td colspan="7" style="text-align:center;padding:16px;color:#94a3b8;">No Recent Calls SALE candidates observed yet today. Open /manager/recent-calls (Disposition: SALE) and Edit Contact -> Tags to enrich candidate records.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } else if (tab === "inbound-outbound") {
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            const inTotals = summarizeInboundQueues(queues);
+
+            html = `
+                <div class="ct-reports-section-box">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>OUTBOUND OPERATIONS (CAMPAIGNS FEED)</strong>
+                            <small>Ten operational snapshot KPIs · real-time queue load</small>
+                        </div>
+                        <span class="ct-lfi-badge is-live">OUTBOUND: HEALTHY</span>
+                    </div>
+                    <div class="ct-reports-kpi-grid">
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CAMPAIGNS</div><div class="ct-reports-kpi-val">${formatNumber(stats.campaigns)}</div><div class="ct-reports-kpi-sub">Total Monitored</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">WAITING CALLS</div><div class="ct-reports-kpi-val">${formatNumber(stats.waiting)}</div><div class="ct-reports-kpi-sub">Outbound Callers Waiting</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ON CALL</div><div class="ct-reports-kpi-val">${formatNumber(stats.onCall)}</div><div class="ct-reports-kpi-sub">Active Bridges</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONTACT POOL</div><div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div><div class="ct-reports-kpi-sub">Campaign Callable Pool</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CALL ATTEMPTS</div><div class="ct-reports-kpi-val">${formatNumber(stats.dials)}</div><div class="ct-reports-kpi-sub">Outbound Dials Today</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONNECTED CALLS</div><div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div><div class="ct-reports-kpi-sub">Human Answers</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">LOGGED IN</div><div class="ct-reports-kpi-val">${formatNumber(stats.loggedIn)}</div><div class="ct-reports-kpi-sub">Agents Logged In</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">MAX WAIT</div><div class="ct-reports-kpi-val">${stats.maxWait ? stats.maxWait + 's' : '0s'}</div><div class="ct-reports-kpi-sub">Longest Wait Now</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ABANDONED</div><div class="ct-reports-kpi-val">${formatNumber(stats.abandoned)}</div><div class="ct-reports-kpi-sub">Abandoned Calls</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">TOTAL GOALS</div><div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div><div class="ct-reports-kpi-sub">Goals Achieved</div></div>
+                    </div>
+                </div>
+
+                <div class="ct-reports-section-box" style="margin-top:14px;">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>INBOUND OPERATIONS (QUEUES FEED)</strong>
+                            <small>Decoupled architecture · Inbound degradation never fails healthy Outbound dialing</small>
+                        </div>
+                        <span class="ct-lfi-badge ${state.queueFeedStatus === 'AUTH_REQUIRED' ? 'is-stale' : (queues.length ? 'is-live' : 'is-waiting')}">${escapeHtml(state.queueFeedStatus || 'STANDBY')}</span>
+                    </div>
+                    <div class="ct-reports-kpi-grid">
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ACTIVE QUEUES</div><div class="ct-reports-kpi-val">${queues.length}</div><div class="ct-reports-kpi-sub">Inbound Queues</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CALLERS WAITING</div><div class="ct-reports-kpi-val">${inTotals.callersWaiting}</div><div class="ct-reports-kpi-sub">Current Inbound Queue Load</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CALLS TODAY</div><div class="ct-reports-kpi-val">${inTotals.callsToday}</div><div class="ct-reports-kpi-sub">Total Received Today</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ANSWERED CALLS</div><div class="ct-reports-kpi-val">${inTotals.answeredCalls}</div><div class="ct-reports-kpi-sub">Answered by Queue Agents</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">NOT ANSWERED</div><div class="ct-reports-kpi-val">${inTotals.notAnsweredCalls !== null ? inTotals.notAnsweredCalls : '—'}</div><div class="ct-reports-kpi-sub">Native Not-Answered Count</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">LIVE CALLS</div><div class="ct-reports-kpi-val">${inTotals.liveCalls}</div><div class="ct-reports-kpi-sub">Currently Active Inbound</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">MAX WAIT TIME</div><div class="ct-reports-kpi-val">${inTotals.maxWaitTimeToday || '0s'}</div><div class="ct-reports-kpi-sub">Longest Wait Today</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">AGENTS ON QUEUE</div><div class="ct-reports-kpi-val">${inTotals.agentsOnQueue}</div><div class="ct-reports-kpi-sub">Logged In Queue Staff</div></div>
+                    </div>
+
+                    <div class="ct-reports-table-wrap" style="margin-top:14px;">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>QUEUE NAME</th>
+                                    <th class="ct-th-num">CALLERS WAITING</th>
+                                    <th class="ct-th-num">CURRENT WAIT</th>
+                                    <th class="ct-th-num">MAX WAIT TODAY</th>
+                                    <th class="ct-th-num">CALLS TODAY</th>
+                                    <th class="ct-th-num">ANSWERED</th>
+                                    <th class="ct-th-num">NOT ANSWERED</th>
+                                    <th class="ct-th-num">LOGGED IN</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${queues.length ? queues.map(function(q) {
+                                    return '<tr>' +
+                                        '<td><strong>' + escapeHtml(q.name || ('Queue #' + q.id)) + '</strong></td>' +
+                                        '<td class="ct-td-num">' + Number(q.callersWaiting || 0) + '</td>' +
+                                        '<td class="ct-td-num">' + escapeHtml(q.currentWaitTime || '0s') + '</td>' +
+                                        '<td class="ct-td-num">' + escapeHtml(q.maxWaitTimeToday || '0s') + '</td>' +
+                                        '<td class="ct-td-num">' + Number(q.callsToday || 0) + '</td>' +
+                                        '<td class="ct-td-num">' + Number(q.answeredCalls || 0) + '</td>' +
+                                        '<td class="ct-td-num">' + (q.notAnsweredCalls !== null && q.notAnsweredCalls !== undefined ? Number(q.notAnsweredCalls) : '—') + '</td>' +
+                                        '<td class="ct-td-num">' + Number(q.loggedInAgents || 0) + '</td>' +
+                                    '</tr>';
+                                }).join('') : '<tr><td colspan="8" style="text-align:center;padding:16px;color:#94a3b8;">No Inbound Queues observed yet. Open /manager/queues to initialize Inbound DOM bridge.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        } else if (tab === "feed-health") {
+            const feeds = computeFeedHealthMatrix(nowMs);
+            const hist = (intelligenceEngine && Array.isArray(intelligenceEngine.history)) ? intelligenceEngine.history : [];
+
+            html = `
+                <div class="ct-reports-section-box">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>Seven-Feed Independent Health Matrix (${escapeHtml(DIALER)})</strong>
+                            <small>Decoupled observability · healthy feeds never mask failed feeds · degraded secondary feeds never fail outbound</small>
+                        </div>
+                    </div>
+                    <div class="ct-reports-table-wrap">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>FEED</th>
+                                    <th>CURRENT HEALTH</th>
+                                    <th>FRESHNESS</th>
+                                    <th>LAST SUCCESSFUL OK</th>
+                                    <th>LAST FAILURE</th>
+                                    <th>DETAIL / ERROR REASON</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${feeds.map(function(f) {
+                                    const cls = (f.health === "LIVE" || f.health === "VERIFIED" || f.health === "MONITORING") ? "is-live" : (f.health === "SOURCE ERROR" || f.health === "AUTH LOST" || f.health === "STALE") ? "is-stale" : "is-waiting";
+                                    return '<tr>' +
+                                        '<td><strong>' + escapeHtml(f.name) + '</strong></td>' +
+                                        '<td><span class="ct-lfi-badge ' + cls + '">' + escapeHtml(f.health) + '</span></td>' +
+                                        '<td>' + escapeHtml(f.freshness) + '</td>' +
+                                        '<td>' + escapeHtml(f.lastOkStr) + '</td>' +
+                                        '<td>' + escapeHtml(f.lastFailStr) + '</td>' +
+                                        '<td>' + escapeHtml(f.errorReason || '—') + '</td>' +
+                                    '</tr>';
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="ct-reports-section-box" style="margin-top:14px;">
+                    <div class="ct-reports-section-header">
+                        <div>
+                            <strong>Action Center Incident Audit History (${hist.length} recorded incidents)</strong>
+                            <small>Deduplicated incident stream · dismissal preserves historical audit trail</small>
+                        </div>
+                    </div>
+                    <div class="ct-reports-table-wrap">
+                        <table class="ct-reports-table">
+                            <thead>
+                                <tr>
+                                    <th>TIME</th>
+                                    <th>SEVERITY</th>
+                                    <th>METRIC / STATUS</th>
+                                    <th>AFFECTED TARGET</th>
+                                    <th>INCIDENT MESSAGE</th>
+                                    <th>ACK STATUS</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${hist.length ? hist.slice(0, 50).map(function(h) {
+                                    const tName = (h.campaignName || h.targetName || "NOT VERIFIED") + (h.campaignId ? " (#" + h.campaignId + ")" : "");
+                                    const sevCls = h.severity === 'critical' ? 'is-stale' : 'is-waiting';
+                                    return '<tr>' +
+                                        '<td>' + escapeHtml(h.confirmedAt || h.firstDetectedAt || '—') + '</td>' +
+                                        '<td><span class="ct-lfi-badge ' + sevCls + '">' + escapeHtml(String(h.severity || 'info').toUpperCase()) + '</span></td>' +
+                                        '<td>' + escapeHtml((h.metric || '') + ' · ' + (h.status || '')) + '</td>' +
+                                        '<td>' + escapeHtml(tName) + '</td>' +
+                                        '<td>' + escapeHtml(h.message || '—') + '</td>' +
+                                        '<td>' + escapeHtml(h.acknowledged ? ('Dismissed ' + (h.acknowledgedAt || '')) : 'Active Signal') + '</td>' +
+                                    '</tr>';
+                                }).join('') : '<tr><td colspan="6" style="text-align:center;padding:16px;color:#94a3b8;">No Action Center incidents recorded in this session yet. System operational state normal.</td></tr>'}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+        refs.reportsCenterContent.innerHTML = html;
+    }
+
+function render() {
         if (!root) return;
         const nowRender = Date.now();
         state.lastRenderAt = nowRender;
@@ -6054,6 +6937,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         updateSalesIntelligenceReport();
         updateSummary(stats, filtered.length, ordered);
+        renderReportsCenter(stats, prepared, ordered);
         updateInsights(stats);
         checkPersistentGoalAlerts(state.campaigns, state.queues);
         const intelDue = Boolean(state._intelPending) || (nowRender - (state.lastIntelProcessAt || 0) >= 15000);

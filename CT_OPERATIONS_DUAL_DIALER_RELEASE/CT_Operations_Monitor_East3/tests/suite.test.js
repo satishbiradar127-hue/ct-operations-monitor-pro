@@ -9351,3 +9351,54 @@ test("EAST-3 UPGRADE 370 (GROUP G): End-to-end Contact Tags enrichment & Recent 
     assert.ok(report.text.includes(expectedLine), "Report must include exact WhatsApp sale line");
     assert.ok(!report.text.includes("+19707692044"), "Phone numbers must NEVER appear in WhatsApp report");
 });
+
+
+test("EAST-3 UPGRADE 371: Permanent Reports Center DOM container, 6 structured tabs, navigation, and export", async () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const dashboardCss = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify container ID and placement immediately in main content
+    assert.ok(dashboardSrc.includes('id="ct-reports-center"'), "Must contain permanent #ct-reports-center container");
+    assert.ok(dashboardSrc.includes('class="ct-reports-center"'), "Must contain ct-reports-center class");
+    assert.ok(dashboardSrc.includes('EAST-3 REPORTS CENTER'), "Must contain authoritative title");
+    assert.ok(dashboardSrc.includes('Operational intelligence, campaign performance, filter reporting and data quality'), "Must contain authoritative subtitle");
+
+    // 2. Verify all 6 mandatory tabs exist in tablist
+    assert.ok(dashboardSrc.includes('data-reports-tab="overview"'), "Tab A: Executive Overview must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="filter-reports"'), "Tab B: Live Filter Reports must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="campaign-performance"'), "Tab C: Campaign Performance must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="sales-review"'), "Tab D: Sales & Contact Review must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="inbound-outbound"'), "Tab E: Inbound & Outbound Reports must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="feed-health"'), "Tab F: Data Quality & Feed Health must exist");
+
+    // 3. Verify CSS styling rules exist
+    assert.ok(dashboardCss.includes('#ct-operations-dashboard-east3 .ct-reports-center'), "Must define #ct-reports-center CSS container");
+    assert.ok(dashboardCss.includes('.ct-reports-tab-btn.is-active'), "Must define active tab button styles");
+    assert.ok(dashboardCss.includes('.ct-reports-kpi-grid'), "Must define reports KPI grid styles");
+    assert.ok(dashboardCss.includes('.ct-metric-provenance-box'), "Must define 4-metric provenance box styles");
+    assert.ok(dashboardCss.includes('.ct-reports-table'), "Must define sticky-header reports table styles");
+});
+
+test("EAST-3 UPGRADE 372: Reports Center Metric Engine & Pre-production governance", async () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify pre-production zero state handling
+    assert.ok(dashboardSrc.includes('AWAITING FIRST PRODUCTION ACTIVITY'), "Must display AWAITING FIRST PRODUCTION ACTIVITY when zero dials/connects");
+    assert.ok(dashboardSrc.includes('NOT YET ASSESSABLE'), "Must display NOT YET ASSESSABLE for pre-production assessment");
+    assert.ok(dashboardSrc.includes('stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A"'), "Must guard connection rate against zero denominators");
+
+    // 2. Verify 4 distinct filter metrics are explicitly rendered and decoupled
+    assert.ok(dashboardSrc.includes('1. CAMPAIGN CALLABLE POOL'), "Must render Campaign Callable Pool");
+    assert.ok(dashboardSrc.includes('2. FILTER AVAILABLE CONTACTS'), "Must render Filter Available Contacts");
+    assert.ok(dashboardSrc.includes('3. FILTER TOTAL MATCHES'), "Must render Filter Total Matches");
+    assert.ok(dashboardSrc.includes('4. TARGETING VERIFICATION'), "Must render Targeting Verification");
+
+    // 3. Verify Inbound/Outbound independent architecture
+    assert.ok(dashboardSrc.includes('function summarizeInboundQueues'), "Must include summarizeInboundQueues helper");
+    assert.ok(dashboardSrc.includes('inboundNotAnswered(q)'), "Must preserve native inbound not-answered resolution");
+    assert.ok(dashboardSrc.includes('Decoupled architecture · Inbound degradation never fails healthy Outbound dialing'), "Must declare decoupled architecture");
+
+    // 4. Verify 7-feed health matrix integration
+    assert.ok(dashboardSrc.includes('Seven-Feed Independent Health Matrix'), "Must render 7-feed independent health matrix");
+    assert.ok(dashboardSrc.includes('Action Center Incident Audit History'), "Must render incident audit history");
+});
