@@ -5334,6 +5334,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             window.setTimeout(function () { inboundSection.classList.remove("ct-focus-flash"); }, 1200);
                         }
                         showActionNotice("Scrolled to " + DIALER + " Inbound Operations.");
+                    } else if (action === "sales-review") {
+                        state.activeReportsTab = "sales-review";
+                        renderReportsCenter();
+                        const contactId = intelActionBtn.dataset.contact;
+                        showActionNotice("Navigated to Sales Review" + (contactId ? " for Contact #" + contactId : "") + ".");
                     }
                     return;
                 }
@@ -6379,7 +6384,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     async function exportCurrentReport() {
         const tab = state.activeReportsTab || "overview";
         const nowMs = Date.now();
-        const stats = summarize(prepareCampaigns(state.campaigns));
+        const prepared = prepareCampaigns(state.campaigns);
+        const ordered = orderCampaigns(prepared);
+        const stats = summarize(prepared);
         let exportText = "";
 
                 if (tab === "overview") {
@@ -10086,8 +10093,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         state.persistentGoalAlerts = state.persistentGoalAlerts.filter(function (a) { return a.id !== alertId; });
         persistPersistentGoalAlerts();
         persistAcknowledgedGoalAlerts();
+        if (intelligenceEngine && typeof intelligenceEngine.acknowledgeAlert === "function") {
+            intelligenceEngine.acknowledgeAlert(alertId);
+        }
         updateAlerts();
-        showActionNotice("Persistent " + DIALER + " alert acknowledged [NOTED].");
+        showActionNotice("Alert acknowledged [NOTED].");
     }
 
     function updateAlerts() {
@@ -10120,9 +10130,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const activeIntelAlerts = (intelligenceEngine ? intelligenceEngine.activeAlerts : []).filter(function (a) {
             return a && !a.acknowledged && a.category !== "SALES_GOAL" && (!a.dialer || a.dialer === DIALER);
         });
+        const activeIntelSales = (intelligenceEngine ? intelligenceEngine.activeAlerts : []).filter(function (a) {
+            return a && !a.acknowledged && a.category === "SALES_GOAL" && (!a.dialer || a.dialer === DIALER) && !state.acknowledgedGoalAlerts.has(a.id);
+        });
         const activePersistent = (state.persistentGoalAlerts || []).filter(function (a) {
             return a && !state.acknowledgedGoalAlerts.has(a.id) && (!a.dialer || a.dialer === DIALER);
-        });
+        }).concat(activeIntelSales);
 
         const critical = sortedAlerts.filter(function (a) { return a.severity === "critical"; }).length +
             activeIntelAlerts.filter(function (a) { return a.severity === "critical"; }).length;
@@ -10247,38 +10260,72 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }).join("");
 
             const activeGoalCards = activePersistent.map(function (alert) {
+                const isVerifiedSale = Boolean(alert.contactId || alert.saleKey || alert.saleType);
                 const targetCidStr = alert.targetId ? String(alert.targetId).trim() : "";
                 const campaignPillHtml = alert.targetName
                     ? '<span class="ct-goal-campaign-tag">' + escapeHtml(alert.targetName) + (/^[0-9]+$/.test(targetCidStr) ? ' · #' + escapeHtml(targetCidStr) : '') + '</span>'
                     : '';
-                const headline = safeValue(alert.targetName) + " recorded +" + formatNumber(alert.increase) + " new " + alert.metric.toLowerCase();
-                const whatHappened = (alert.dialer || DIALER) + " " + safeValue(alert.targetName) + " incremented from " + formatNumber(alert.previous) + " to " + formatNumber(alert.current) + " " + alert.metric.toLowerCase() + ".";
-                return '<div class="ct-persistent-goal-card" data-goal-id="' + escapeHtml(alert.id) + '">' +
+                const dirTag = alert.direction || (alert.isInbound ? "INBOUND" : "OUTBOUND");
+                const isOutbound = dirTag === "OUTBOUND";
+
+                const sevPillClass = isVerifiedSale ? "is-good" : "is-info";
+                const sevLabel = isVerifiedSale ? (isOutbound ? "OUTBOUND SALE" : "INBOUND SALE") : "ACTIVE SIGNAL";
+                const badgeText = isVerifiedSale ? (isOutbound ? "VERIFIED OUTBOUND SALE" : "VERIFIED INBOUND SALE") : ("NEW " + escapeHtml((alert.metric || "GOAL").toUpperCase()));
+                const badgeClass = isVerifiedSale ? (isOutbound ? "is-increase ct-sale-outbound-badge" : "is-inbound ct-sale-inbound-badge") : "is-increase";
+
+                const headline = isVerifiedSale
+                    ? (alert.message || ((alert.targetName || "Campaign") + " · Contact #" + (alert.contactId || "—") + (alert.agentName ? (" (" + alert.agentName + ")") : "")))
+                    : (safeValue(alert.targetName) + " recorded +" + formatNumber(alert.increase) + " new " + (alert.metric || "goals").toLowerCase());
+
+                const statBarHtml = isVerifiedSale
+                    ? '<div class="ct-alert-stat-bar">' +
+                        '<span class="ct-goal-count-prev">Contact #' + escapeHtml(alert.contactId || "—") + '</span>' +
+                        '<span class="ct-goal-arrow">·</span>' +
+                        '<span class="ct-goal-count-curr">Duration ' + escapeHtml(alert.durationText || "—") + '</span>' +
+                        (alert.transferredTo ? ('<span class="ct-intel-delta">(Transferred Ext ' + escapeHtml(alert.transferredTo) + ')</span>') : '') +
+                      '</div>'
+                    : '<div class="ct-alert-stat-bar">' +
+                        '<span class="ct-goal-count-prev">' + formatNumber(alert.previous) + '</span>' +
+                        '<span class="ct-goal-arrow">→</span>' +
+                        '<span class="ct-goal-count-curr">' + formatNumber(alert.current) + '</span>' +
+                        '<span class="ct-goal-increase">(+' + formatNumber(alert.increase) + ')</span>' +
+                      '</div>';
+
+                const whatHappened = isVerifiedSale
+                    ? (alert.message || ("Verified " + dirTag + " sale credited on " + (alert.dialer || DIALER) + "."))
+                    : ((alert.dialer || DIALER) + " " + safeValue(alert.targetName) + " incremented from " + formatNumber(alert.previous) + " to " + formatNumber(alert.current) + " " + (alert.metric || "goals").toLowerCase() + ".");
+
+                const whyMatters = isVerifiedSale
+                    ? (alert.impact || ("Operational sale verified with complete provenance on " + (alert.dialer || DIALER) + "."))
+                    : ("Verified conversion progress on " + escapeHtml(alert.dialer || DIALER) + " " + escapeHtml(alert.targetName) + ".");
+
+                const actionRequired = isVerifiedSale
+                    ? (alert.recommendedAction || "Review conversion details in Sales Review and click NOTED once acknowledged.")
+                    : "Review conversion details and click NOTED once acknowledged.";
+
+                return '<div class="ct-persistent-goal-card' + (isVerifiedSale ? (' is-verified-sale' + (isOutbound ? ' is-outbound-sale' : ' is-inbound-sale')) : '') + '" data-goal-id="' + escapeHtml(alert.id) + '">' +
                     '<div class="ct-alert-main">' +
                         '<div class="ct-goal-card-top">' +
-                            '<span class="ct-alert-sev-pill is-info">ACTIVE SIGNAL</span>' +
-                            '<span class="ct-goal-badge">NEW ' + escapeHtml(alert.metric.toUpperCase()) + '</span>' +
+                            '<span class="ct-alert-sev-pill ' + sevPillClass + '">' + escapeHtml(sevLabel) + '</span>' +
+                            '<span class="ct-goal-badge ' + badgeClass + '">' + escapeHtml(badgeText) + '</span>' +
                             '<span class="' + dialerBadgeClass + '">' + escapeHtml(alert.dialer || DIALER) + '</span>' +
                             campaignPillHtml +
-                            '<span class="ct-goal-direction-tag">' + escapeHtml(alert.direction) + '</span>' +
-                            '<span class="ct-goal-time">' + escapeHtml(alert.detectedAt) + '</span>' +
+                            '<span class="ct-goal-direction-tag">' + escapeHtml(dirTag) + '</span>' +
+                            '<span class="ct-goal-time">' + escapeHtml(alert.detectedAt || alert.confirmedAt || alert.firstDetectedAt || "") + '</span>' +
                         '</div>' +
                         '<div class="ct-alert-headline">' + escapeHtml(headline) + '</div>' +
-                        '<div class="ct-alert-stat-bar">' +
-                            '<span class="ct-goal-count-prev">' + formatNumber(alert.previous) + '</span>' +
-                            '<span class="ct-goal-arrow">→</span>' +
-                            '<span class="ct-goal-count-curr">' + formatNumber(alert.current) + '</span>' +
-                            '<span class="ct-goal-increase">(+' + formatNumber(alert.increase) + ')</span>' +
-                        '</div>' +
+                        statBarHtml +
                         '<div class="ct-alert-explain-grid">' +
                             '<div class="ct-alert-explain-row is-what"><strong>WHAT HAPPENED</strong><span>' + escapeHtml(whatHappened) + '</span></div>' +
-                            '<div class="ct-alert-explain-row is-why"><strong>WHY IT MATTERS</strong><span>Verified conversion progress on ' + escapeHtml(alert.dialer || DIALER) + ' ' + escapeHtml(alert.targetName) + '.</span></div>' +
-                            '<div class="ct-alert-explain-row is-action"><strong>ACTION REQUIRED</strong><span>Review conversion details and click NOTED once acknowledged.</span></div>' +
+                            '<div class="ct-alert-explain-row is-why"><strong>WHY IT MATTERS</strong><span>' + escapeHtml(whyMatters) + '</span></div>' +
+                            '<div class="ct-alert-explain-row is-action"><strong>ACTION REQUIRED</strong><span>' + escapeHtml(actionRequired) + '</span></div>' +
                         '</div>' +
                     '</div>' +
                     '<div class="ct-goal-card-actions">' +
-                        '<button type="button" class="ct-alert-btn ct-alert-btn-secondary" data-intel-action="focus" data-target="' + escapeHtml(alert.targetId || alert.targetName || "") + '"><span aria-hidden="true">🎯</span><span>FOCUS</span></button>' +
-                        '<button type="button" class="ct-btn ct-btn-noted" data-noted-id="' + escapeHtml(alert.id) + '" title="Acknowledge this goal alert"><span aria-hidden="true">✓</span><span>NOTED</span></button>' +
+                        (isVerifiedSale
+                            ? '<button type="button" class="ct-alert-btn ct-alert-btn-secondary" data-intel-action="sales-review" data-contact="' + escapeHtml(alert.contactId || '') + '"><span aria-hidden="true">🎯</span><span>REVIEW</span></button>'
+                            : '<button type="button" class="ct-alert-btn ct-alert-btn-secondary" data-intel-action="focus" data-target="' + escapeHtml(alert.targetId || alert.targetName || "") + '"><span aria-hidden="true">🎯</span><span>FOCUS</span></button>') +
+                        '<button type="button" class="ct-btn ct-btn-noted" data-noted-id="' + escapeHtml(alert.id) + '" title="Acknowledge this alert"><span aria-hidden="true">✓</span><span>NOTED</span></button>' +
                     '</div>' +
                 '</div>';
             }).join("");
