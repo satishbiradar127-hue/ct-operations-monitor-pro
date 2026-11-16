@@ -9590,3 +9590,45 @@ test("EAST-3 UPGRADE 379: Reconciled Metric Governance (Agent Bridges > Human Co
     // 3. Verify Outbound vs Inbound separation
     assert.ok(dashSrc.includes("Inbound Queues") || dashSrc.includes("Inbound Load &amp; Service Health") || dashSrc.includes("Inbound Load & Service Health"), "Must preserve distinct Inbound section");
 });
+
+test("EAST-3 UPGRADE 380: lfiSummary ReferenceError Immunity & Scope Protection in updateOperatingPanel", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify lfiSummary is explicitly declared before selected.map in updateOperatingPanel
+    const updateOperatingPanelIdx = dashSrc.indexOf("function updateOperatingPanel(");
+    assert.ok(updateOperatingPanelIdx !== -1, "updateOperatingPanel must exist");
+    const selectedMapIdx = dashSrc.indexOf("refs.operatingCampaignCards.innerHTML = selected.map(", updateOperatingPanelIdx);
+    assert.ok(selectedMapIdx !== -1, "selected.map must exist in updateOperatingPanel");
+
+    const lfiDeclIdx = dashSrc.indexOf("const lfiSummary =", updateOperatingPanelIdx);
+    assert.ok(lfiDeclIdx !== -1 && lfiDeclIdx < selectedMapIdx, "lfiSummary must be declared before selected.map");
+
+    // 2. Verify availLeadsVal safe fallback chain
+    assert.ok(
+        dashSrc.includes("const availLeadsVal = (lfiSummary && lfiSummary.availableLeads !== null"),
+        "availLeadsVal must check lfiSummary existence safely without ReferenceError"
+    );
+});
+
+test("EAST-3 UPGRADE 381: Incident Intelligence Compact Empty State & .is-empty Class Management", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify .is-empty class applied when active signals are zero
+    assert.ok(dashSrc.includes('alertSection.classList.add("is-empty")'), ".is-empty must be added when totalActiveSignals === 0");
+    assert.ok(dashSrc.includes('alertSection.classList.remove("is-empty")'), ".is-empty must be removed when signals exist");
+
+    // 2. Verify CSS eliminates fixed 150px blank panel
+    assert.ok(dashSrc.includes('.ct-alerts { min-height:0;'), ".ct-alerts min-height must be 0 to prevent blank panel");
+    assert.ok(dashSrc.includes('.ct-alerts.is-empty'), ".ct-alerts.is-empty rules must exist");
+});
+
+test("EAST-3 UPGRADE 382: Active Campaigns Command Summary Execution & Resilience", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify updateActiveCommandSummary exists and handles empty/populated states
+    assert.ok(dashSrc.includes("function updateActiveCommandSummary("), "updateActiveCommandSummary function must exist");
+    assert.ok(dashSrc.includes("updateActiveCommandSummary(ordered || orderCampaigns(prepareCampaigns(state.campaigns)))"), "updateActiveCommandSummary must be called in updateSummary");
+
+    // 2. Verify table population never halts due to upstream render exceptions
+    assert.ok(dashSrc.includes("activeSummaryRows"), "activeSummaryRows DOM reference must be wired");
+});

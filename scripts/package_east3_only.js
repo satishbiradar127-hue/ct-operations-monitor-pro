@@ -5,12 +5,23 @@ const crypto = require('crypto');
 
 console.log('--- PACKAGING EAST-3 ONLY (EAST-2 STRICTLY UNTOUCHED) ---');
 
+const rootSrc = path.resolve('src');
 const e3Dir = path.resolve('CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3');
 const e3Src = path.join(e3Dir, 'src');
 const e3Dist = path.join(e3Dir, 'dist');
 const e3DistSrc = path.join(e3Dist, 'src');
 
-// Sync manifest.json + src/* into dist/ strictly inside EAST-3 (src === dist parity)
+// 1. Sync root src/* into EAST-3 unpacked src/
+fs.mkdirSync(e3Src, { recursive: true });
+for (const entry of fs.readdirSync(rootSrc)) {
+    const srcFile = path.join(rootSrc, entry);
+    if (fs.statSync(srcFile).isFile()) {
+        fs.copyFileSync(srcFile, path.join(e3Src, entry));
+    }
+}
+console.log('Synced root src/* -> CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3/src/');
+
+// 2. Sync manifest.json + src/* into dist/ strictly inside EAST-3 (src === dist parity)
 fs.mkdirSync(e3DistSrc, { recursive: true });
 fs.copyFileSync(path.join(e3Dir, 'manifest.json'), path.join(e3Dist, 'manifest.json'));
 for (const entry of fs.readdirSync(e3Src)) {
@@ -47,7 +58,7 @@ fs.copyFileSync(e3Zip, path.join(e3Dir, 'CT_Operations_Monitor_East3.zip'));
 fs.copyFileSync(e3vZip, path.join(e3Dir, 'CT_Operations_Monitor_East3_v11.3.9.zip'));
 
 // Read existing SHA256SUMS to preserve East-2 checksum
-let e2Hash = '4b1dc71a2ecce20fbfba99806374f1b51900d11f6c7c250c22faeb3b60f1bc83';
+let e2Hash = 'f35bd1446e4beb26aa901cb102505a7bdd6a356f28a3af22d3f24c908286eccc';
 const curSumsPath = path.join(pkgDir, 'SHA256SUMS.txt');
 if (fs.existsSync(curSumsPath)) {
     const lines = fs.readFileSync(curSumsPath, 'utf8').split('\n');
@@ -81,4 +92,3 @@ if (fs.existsSync(rel114Dir)) {
 }
 
 console.log('✔ East-3 packages and checksums updated successfully.');
-

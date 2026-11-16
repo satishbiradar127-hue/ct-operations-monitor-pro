@@ -3,3 +3,4 @@ BACKUPS_*/
 *.tmp
 .DS_Store
 Thumbs.db
+backups/

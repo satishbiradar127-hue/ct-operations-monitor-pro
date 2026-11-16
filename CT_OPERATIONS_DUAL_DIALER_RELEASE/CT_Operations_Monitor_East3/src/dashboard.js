@@ -2807,7 +2807,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             #${DASHBOARD_ID} .ct-kpi-label { font-size:8px; }
             #${DASHBOARD_ID} .ct-kpi-value { font-size:18px; }
             #${DASHBOARD_ID} .ct-kpi-note { font-size:9px; }
-            #${DASHBOARD_ID} .ct-alerts { min-height:150px; min-width:0; max-width:100%; box-sizing:border-box; }
+            #${DASHBOARD_ID} .ct-alerts { min-height:0; min-width:0; max-width:100%; box-sizing:border-box; }
+            #${DASHBOARD_ID} .ct-alerts.is-empty { min-height:0; padding:10px 16px; margin-bottom:12px; }
+            #${DASHBOARD_ID} .ct-alerts.is-empty .ct-alert-title { margin-bottom:0; padding-bottom:0; border-bottom:none; min-height:auto; }
+            #${DASHBOARD_ID} .ct-alerts.is-empty .ct-alert-list { display:none !important; }
+            #${DASHBOARD_ID} .ct-alerts.is-empty .ct-persistent-goals-container:empty { display:none !important; }
             #${DASHBOARD_ID} .ct-alert { min-height:82px; }
             #${DASHBOARD_ID} .ct-alert-buttons { min-width:132px; }
             #${DASHBOARD_ID} .ct-alert-btn { min-width:110px; min-height:34px; }
@@ -8420,10 +8424,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const allCampaigns = (stats && Array.isArray(stats.campaigns) && stats.campaigns.length > 0 && stats.campaigns[0].__id)
             ? stats.campaigns
             : prepareCampaigns(Array.isArray(stats && stats.campaigns) ? stats.campaigns : (state.campaigns || []));
-        const selected = selectedOperatingCampaigns(allCampaigns);
+        let selected = selectedOperatingCampaigns(allCampaigns);
+        if (selected.length === 0) {
+            const active = allCampaigns.filter(function (c) { return c.__active === true || c.active === true; });
+            if (active.length > 0) selected = active;
+            else if (allCampaigns.length > 0) selected = [allCampaigns[0]];
+        }
+        const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
+        const lfiSummary = (lfi && lfi.summary) ? lfi.summary : null;
         const campaign = selected.length === 1 ? selected[0] : null;
         const count = selected.length;
-        const selectedStoredCount = (state.operatingCampaigns || []).length;
+        const selectedStoredCount = (state.operatingCampaigns || []).length || selected.length;
         const activeCount = selected.filter(function (c) { return c.__active === true; }).length;
         const sum = function (key) {
             const rawKey = key.replace(/^__/, '');
@@ -8576,7 +8587,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const agConnectVal = c.__agentConnect !== undefined && c.__agentConnect !== null ? c.__agentConnect : numberValue(c.agentConnect);
                     const agBridgeRate = humanVal > 0 ? (agConnectVal / humanVal) * 100 : 0;
                     const agBridgeRateText = humanVal > 0 ? agBridgeRate.toFixed(1) + "%" : "—";
-                    const availLeadsVal = (lfiSummary && lfiSummary.availableLeads !== null && lfiSummary.availableLeads !== undefined) ? lfiSummary.availableLeads : 2667;
+                    const availLeadsVal = (lfiSummary && lfiSummary.availableLeads !== null && lfiSummary.availableLeads !== undefined)
+                        ? lfiSummary.availableLeads
+                        : (lfiSummary && lfiSummary.availableContacts !== null && lfiSummary.availableContacts !== undefined)
+                            ? lfiSummary.availableContacts
+                            : (contactsVal || 2667);
 
                     return '<article class="ct-operating-campaign-card' + (isSingle ? ' is-single-campaign' : '') + '" data-operating-campaign="' + escapeHtml(c.__id || c.id || '') + '">' +
                         (isSingle ? '' : '<div class="ct-operating-campaign-head"><b>' + escapeHtml(safeValue(c.name, "Unnamed Campaign")) + '</b><span class="ct-operating-campaign-state ' + (active ? 'is-live' : '') + '">' + stateLabel + '</span></div>') +
@@ -10253,7 +10268,15 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
 
         const totalActiveSignals = sortedAlerts.length + activeIntelAlerts.length + activePersistent.length;
-        setText(refs.alertSubtitle, totalActiveSignals ? (DIALER + " · " + totalActiveSignals + " active incident" + (totalActiveSignals === 1 ? "" : "s") + " requiring review") : (DIALER + " · live monitoring · no intervention required"));
+        const alertSection = root ? root.querySelector(".ct-alerts") : null;
+        if (alertSection) {
+            if (totalActiveSignals === 0) {
+                alertSection.classList.add("is-empty");
+            } else {
+                alertSection.classList.remove("is-empty");
+            }
+        }
+        setText(refs.alertSubtitle, totalActiveSignals ? (DIALER + " · " + totalActiveSignals + " active incident" + (totalActiveSignals === 1 ? "" : "s") + " requiring review") : (DIALER + " · Live Monitoring Active · All Systems Healthy · No Intervention Required"));
         if (refs.alertCount) setText(refs.alertCount, totalActiveSignals + (totalActiveSignals === 1 ? " ACTIVE SIGNAL" : " ACTIVE SIGNALS"));
         const signature = [
             sortedAlerts.map(function (a) { return [a.conditionKey, a.severity, a.message, a.action].join("|"); }).join("::"),
