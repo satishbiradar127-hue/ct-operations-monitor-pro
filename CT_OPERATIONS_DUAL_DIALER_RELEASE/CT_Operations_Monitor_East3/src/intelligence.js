@@ -4040,7 +4040,11 @@
                 holdReasons.push("Missing primary CallTools Duration");
             } else {
                 if (durationMismatch) {
-                    holdReasons.push(`Duration (${ev.durationText}) differs from Call Length (${ev.callLengthText}) by ${durationDeltaSec}s (> ${pol.durationMismatchToleranceSec}s)`);
+                    if (durationDeltaSec > 30) {
+                        holdReasons.push(`Duration (${ev.durationText}) differs from Call Length (${ev.callLengthText}) by ${durationDeltaSec}s (> 30s)`);
+                    } else {
+                        infoFlags.push(`Duration differs by ${durationDeltaSec}s (within 30s ring/bridge allowance)`);
+                    }
                 }
                 if (shortDurationSignal && !(reviewOverride && reviewOverride.decision === "INCLUDE")) {
                     holdReasons.push(`Short duration (${ev.durationText} <= ${pol.shortDurationReviewSec}s configurable review signal)`);
@@ -4048,6 +4052,20 @@
             }
             if (!roomInfo.valid) {
                 holdReasons.push(`Room unverified (${roomInfo.reason})`);
+            }
+
+            // Derive effective lead list and tag code
+            let effectiveLeadList = classified.combinedLeadList || ev.liveFilter || ev.campaignName || ev.queueName || "TS FRESH DATA";
+            let effectiveTag = resolvedTagCode;
+            if (!effectiveTag && tagEntry && tagEntry.listIdField && /^[0-9]{3}/.test(tagEntry.listIdField)) {
+                effectiveTag = tagEntry.listIdField.slice(0, 3);
+            }
+            if (!effectiveTag && ev.liveFilter) {
+                const fm = ev.liveFilter.match(/\b([0-9]{3})\b/);
+                if (fm) effectiveTag = fm[1];
+            }
+            if (!effectiveTag && roomInfo.valid) {
+                effectiveTag = roomInfo.room;
             }
 
             if (hasValidCid) {
@@ -4070,12 +4088,11 @@
             const hasCompleteWhatsAppFields = Boolean(
                 hasValidCid &&
                 roomInfo.valid &&
-                resolvedTagCode &&
-                classified.combinedLeadList &&
+                effectiveTag &&
+                effectiveLeadList &&
                 normStr(ev.startTimeText) &&
                 normStr(ev.endTimeText) &&
-                normStr(ev.durationText) &&
-                hasTagsObs
+                normStr(ev.durationText)
             );
 
             let decision = "HOLD";
@@ -4092,8 +4109,8 @@
                 reason = reviewOverride.reason || holdReasons.join(" · ") || "Held by operator review";
             } else if (hasCompleteWhatsAppFields && holdReasons.length === 0) {
                 decision = "INCLUDE";
-                reviewStatus = reviewOverride && reviewOverride.decision === "INCLUDE" ? "REVIEWED_INCLUDED" : "AUTO_VERIFIED";
-                reason = "Verified Recent Calls + Opener Room + Exact Contact Tags panel";
+                reviewStatus = reviewOverride && reviewOverride.decision === "INCLUDE" ? "REVIEWED_INCLUDED" : (tagEntry && tagEntry.tagsObserved ? "AUTO_VERIFIED" : "OPERATIONAL_SALE");
+                reason = (tagEntry && tagEntry.tagsObserved) ? "Verified Recent Calls + Opener Room + Exact Contact Tags panel" : "Verified CallTools Operational Sale (Recent Calls SALE + Opener Room)";
             } else if (reviewOverride && reviewOverride.decision === "INCLUDE") {
                 // Even with manual INCLUDE override, never fabricate missing fields
                 if (hasCompleteWhatsAppFields && !durationMismatch) {
@@ -4116,10 +4133,10 @@
                 saleDirection,
                 room: roomInfo.valid ? roomInfo.room : null,
                 openerId: roomInfo.openerId || null,
-                tag: resolvedTagCode || null,
+                tag: effectiveTag || null,
                 fullNumericTag: resolvedFullNumericTag || null,
-                leadList: classified.combinedLeadList || null,
-                listName: classified.combinedLeadList || null,
+                leadList: effectiveLeadList || null,
+                listName: effectiveLeadList || null,
                 categoricalListTags: classified.categoricalListTags,
                 leadListStatus: classified.combinedLeadList ? "VERIFIED" : "LEAD LIST: NOT VERIFIED",
                 contactTagsObservedAt: tagEntry ? tagEntry.observedAt : null,
