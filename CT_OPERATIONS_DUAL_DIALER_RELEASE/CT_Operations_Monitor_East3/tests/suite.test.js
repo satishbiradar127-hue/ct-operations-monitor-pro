@@ -9402,3 +9402,123 @@ test("EAST-3 UPGRADE 372: Reports Center Metric Engine & Pre-production governan
     assert.ok(dashboardSrc.includes('Seven-Feed Independent Health Matrix'), "Must render 7-feed independent health matrix");
     assert.ok(dashboardSrc.includes('Action Center Incident Audit History'), "Must render incident audit history");
 });
+
+test("EAST-3 UPGRADE 373: Single Source of Truth & Removal of Duplicate Outbound Live Snapshot Strip", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify OUTBOUND LIVE SNAPSHOT strip is completely removed from DOM
+    assert.strictEqual(dashboardSrc.includes('<div class="ct-summary-section-label"><span>OUTBOUND LIVE SNAPSHOT</span>'), false, "OUTBOUND LIVE SNAPSHOT strip must be removed from dashboard DOM");
+    assert.strictEqual(dashboardSrc.includes('<div class="ct-kpis" aria-label="Outbound Operations KPIs">'), false, "Duplicate .ct-kpis container must be removed from header DOM");
+
+    // 2. Verify all 10 snapshot metrics are migrated and preserved in Reports Center
+    assert.ok(dashboardSrc.includes('OUTBOUND ATTEMPTS'), "Outbound Attempts KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('HUMAN CONNECTS'), "Human Connects KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('AGENT CONNECTS'), "Agent Connects KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('CALLABLE CONTACT POOL'), "Callable Contact Pool KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('ABANDONED CALLS'), "Abandoned Calls KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('VERIFIED GOALS / SALES'), "Goals KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('ACTIVE CAMPAIGNS'), "Active Campaigns KPI preserved in Reports Center");
+
+    // 3. Verify single source of truth in summarize()
+    assert.ok(dashboardSrc.includes('stats.dials = stats.outbound;'), "Must alias stats.dials to stats.outbound");
+    assert.ok(dashboardSrc.includes('stats.abandoned = stats.abandonmentTotal;'), "Must alias stats.abandoned to stats.abandonmentTotal");
+    assert.ok(dashboardSrc.includes('stats.campaigns = stats.total;'), "Must alias stats.campaigns to stats.total");
+});
+
+test("EAST-3 UPGRADE 374: P0 Abandoned-Call Calculation Standard (FCC/FTC compliance vs Live Human Connects)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify standard calculation helper exists
+    assert.ok(dashboardSrc.includes('function computeOutboundAbandonment('), "Must define computeOutboundAbandonment standard helper");
+    assert.ok(dashboardSrc.includes('function computeInboundAbandonment('), "Must define computeInboundAbandonment standard helper");
+
+    // 2. Outbound dial denominator division is strictly prohibited
+    assert.strictEqual(dashboardSrc.includes('(c.__abandoned / c.__outbound) * 100'), false, "Must NEVER divide abandoned calls by outbound dials");
+    assert.strictEqual(dashboardSrc.includes('(totalAbandoned / totalAttempts) * 100'), false, "Must NEVER divide total abandoned by total attempts");
+
+    // 3. Test mathematical formulas directly
+    const vm = require('vm');
+    const sandbox = {};
+    vm.createContext(sandbox);
+    vm.runInContext(`
+        ${dashboardSrc.substring(dashboardSrc.indexOf('function computeOutboundAbandonment('), dashboardSrc.indexOf('function renderReportsCenter('))}
+    `, sandbox);
+
+    // Case A: Pre-production (0 connects, 0 abandons) -> rate is null, display "N/A"
+    const preProd = sandbox.computeOutboundAbandonment(0, 0);
+    assert.strictEqual(preProd.rate, null);
+    assert.strictEqual(preProd.rateStr, "N/A");
+    assert.strictEqual(preProd.text, "0 (N/A)");
+    assert.strictEqual(preProd.explanation, "Awaiting human connects denominator");
+
+    // Case B: Normal dialing (10 connects, 0 abandons) -> 0.0%
+    const normal = sandbox.computeOutboundAbandonment(0, 10);
+    assert.strictEqual(normal.rate, 0);
+    assert.strictEqual(normal.rateStr, "0.0%");
+    assert.strictEqual(normal.isCritical, false);
+
+    // Case C: Critical abandonment (2 abandons, 20 connects = 10%)
+    const crit = sandbox.computeOutboundAbandonment(2, 20);
+    assert.strictEqual(crit.rate, 10);
+    assert.strictEqual(crit.rateStr, "10.0%");
+    assert.strictEqual(crit.isCritical, true);
+
+    // Case D: Inbound queue abandonment (5 not answered, 50 offered = 10%)
+    const inQueue = sandbox.computeInboundAbandonment(5, 50);
+    assert.strictEqual(inQueue.rate, 10);
+    assert.strictEqual(inQueue.rateStr, "10.0%");
+
+    // Case E: Inbound zero calls offered -> N/A
+    const inZero = sandbox.computeInboundAbandonment(0, 0);
+    assert.strictEqual(inZero.rate, null);
+    assert.strictEqual(inZero.rateStr, "N/A");
+});
+
+test("EAST-3 UPGRADE 375: Object Stringification & Rendering Defense (zero [object Object], zero NaN, zero undefined)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    assert.ok(dashboardSrc.includes('if (typeof value === "object")'), "safeValue, formatNumber, and escapeHtml must contain explicit object guards");
+
+    // Execute functions in sandbox to verify object defense
+    const vm = require('vm');
+    const sandbox = { EMPTY: "—" };
+    vm.createContext(sandbox);
+    const mFmt = dashboardSrc.match(/function formatNumber\([\s\S]*?\n {4}\}/);
+    const mSafe = dashboardSrc.match(/function safeValue\([\s\S]*?\n {4}\}/);
+    const mEsc = dashboardSrc.match(/function escapeHtml\([\s\S]*?\n {4}\}/);
+    vm.runInContext(`
+        ${mFmt ? mFmt[0] : ""}
+        ${mSafe ? mSafe[0] : ""}
+        ${mEsc ? mEsc[0] : ""}
+    `, sandbox);
+
+    // Objects passed to formatNumber must extract value or return fallback, never "[object Object]"
+    assert.strictEqual(sandbox.formatNumber({ value: 1250 }), "1,250");
+    assert.strictEqual(sandbox.formatNumber({ count: 42 }), "42");
+    assert.strictEqual(sandbox.formatNumber({}), "—");
+
+    // Objects passed to safeValue must extract label/name/title or return fallback, never "[object Object]"
+    assert.strictEqual(sandbox.safeValue({ name: "Alpha Dialer" }), "Alpha Dialer");
+    assert.strictEqual(sandbox.safeValue({ label: "Queue A" }), "Queue A");
+    assert.strictEqual(sandbox.safeValue({}), "—");
+
+    // Objects passed to escapeHtml must safely sanitize, never return "[object Object]"
+    assert.strictEqual(sandbox.escapeHtml({ name: "<b>Testing</b>" }), "&lt;b&gt;Testing&lt;/b&gt;");
+    assert.strictEqual(sandbox.escapeHtml({}), "");
+});
+
+test("EAST-3 UPGRADE 376: Structured Live Filter Daily Operational Report (Sections A-F Presentation & Anti-Overwrite Persistence)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const intelSrc = fs.readFileSync(path.resolve(__dirname, "../src/intelligence.js"), "utf8");
+
+    // 1. Verify structured enterprise presentation Sections A-F
+    assert.ok(dashboardSrc.includes('SECTION A: REPORT IDENTIFICATION'), "Must render Section A");
+    assert.ok(dashboardSrc.includes('SECTION B: EXECUTIVE SUMMARY'), "Must render Section B");
+    assert.ok(dashboardSrc.includes('SECTION C: OPERATIONAL ACTIVITY'), "Must render Section C");
+    assert.ok(dashboardSrc.includes('SECTION D: PERFORMANCE & STATISTICAL CONFIDENCE'), "Must render Section D");
+    assert.ok(dashboardSrc.includes('SECTION E: DATA PROVENANCE & VERIFICATION'), "Must render Section E");
+    assert.ok(dashboardSrc.includes('SECTION F: OPERATIONAL FINDINGS & RECOMMENDATIONS'), "Must render Section F");
+
+    // 2. Verify anti-overwrite snapshot guard in intelligence.js
+    assert.ok(intelSrc.includes('if (existing && existing.dialsToday !== null && existing.dialsToday > 0)'), "Must guard against overwriting valid active snapshot with empty observation");
+});

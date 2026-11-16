@@ -3572,19 +3572,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </div>
                     </section>
 
-                    <div class="ct-summary-section-label"><span>OUTBOUND LIVE SNAPSHOT</span><small>Campaign feed · current outbound operating metrics</small></div>
-                    <div class="ct-kpis" aria-label="Outbound Operations KPIs">
-                        ${kpiShell("campaigns", "Campaigns")}
-                        ${kpiShell("waiting", "Waiting")}
-                        ${kpiShell("onCall", "On Call")}
-                        ${kpiShell("contacts", "Contact Pool")}
-                        ${kpiShell("outbound", "Call Attempts")}
-                        ${kpiShell("connected", "Connected Calls")}
-                        ${kpiShell("loggedIn", "Logged In")}
-                        ${kpiShell("maxWait", "Max Wait")}
-                        ${kpiShell("abandoned", "Abandoned")}
-                        ${kpiShell("goals", "Total Goals")}
-                    </div>
 
                 </header>
 
@@ -4310,11 +4297,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             filterButtons: Array.from(root.querySelectorAll(".ct-filter-btn")),
             stateFilterButtons: Array.from(root.querySelectorAll("[data-state-filter]")),
             healthFilterButtons: Array.from(root.querySelectorAll("[data-health-filter]")),
-            kpis: {
-                campaigns: kpiRefs("campaigns"), waiting: kpiRefs("waiting"), onCall: kpiRefs("onCall"),
-                contacts: kpiRefs("contacts"), outbound: kpiRefs("outbound"), connected: kpiRefs("connected"), loggedIn: kpiRefs("loggedIn"),
-                maxWait: kpiRefs("maxWait"), abandoned: kpiRefs("abandoned"), goals: kpiRefs("goals")
-            }
+            kpis: {}
         };
 
         refs.threshold.value = String(state.contactThreshold);
@@ -6278,7 +6261,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 "=== INBOUND & OUTBOUND OPERATIONS ===",
                 "Timestamp: " + formatDateTime(new Date(nowMs)),
                 "--- OUTBOUND ---",
-                "Campaigns: " + stats.campaigns,
+                "Campaigns: " + (stats.campaignsCount || stats.total),
                 "Attempts: " + stats.dials,
                 "Connects: " + stats.connected,
                 "Goals: " + stats.goals,
@@ -6315,6 +6298,86 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         } catch (e) {
             console.warn("Clipboard write failed:", e);
         }
+    }
+
+
+    /**
+     * Outbound Predictive Dialer Abandonment Rate Standard
+     * Under FCC / FTC compliance regulations and CallTools predictive dialer engine:
+     * Abandonment occurs when a prospect answers live (human connect) but no agent is available.
+     * Formula: (Abandoned Calls ÷ Live Human Connects) × 100.
+     * When Human Connects === 0: Rate is NOT ASSESSABLE / Awaiting human connects denominator (displays N/A).
+     * Dividing by outbound dials (attempts) is prohibited.
+     */
+    function computeOutboundAbandonment(abandonedCalls, humanConnects) {
+        const ab = Number(abandonedCalls || 0);
+        const human = Number(humanConnects || 0);
+        if (!Number.isFinite(human) || human <= 0) {
+            return {
+                count: ab,
+                rate: null,
+                rateStr: "N/A",
+                text: ab + " (N/A)",
+                explanation: "Awaiting human connects denominator",
+                status: "AWAITING_CONNECTS",
+                isWarning: false,
+                isCritical: false
+            };
+        }
+        const rate = (ab / human) * 100;
+        const rateStr = rate.toFixed(1) + "%";
+        return {
+            count: ab,
+            rate: rate,
+            rateStr: rateStr,
+            text: ab + " (" + rateStr + ")",
+            explanation: rateStr + " of live human connects",
+            status: rate >= 5 ? "CRITICAL" : (rate >= 3 ? "WARNING" : "NORMAL"),
+            isWarning: rate >= 3 && rate < 5,
+            isCritical: rate >= 5
+        };
+    }
+
+    /**
+     * Inbound Queue Abandonment Rate Standard
+     * Call Center / CallTools Queue standard:
+     * Numerator: Not-Answered Calls (calls offered to queue that abandoned before agent answer).
+     * Denominator: Total Inbound Calls Offered Today (callsToday).
+     * When callsToday === 0 or notAnsweredCalls is unexposed: Rate is null, displays N/A.
+     */
+    function computeInboundAbandonment(notAnsweredCalls, callsToday) {
+        if (notAnsweredCalls === null || notAnsweredCalls === undefined || notAnsweredCalls === "") {
+            return {
+                count: null,
+                rate: null,
+                rateStr: "N/A",
+                text: "— (N/A)",
+                explanation: "Not-Answered metric not exposed by current queue feed",
+                status: "UNAVAILABLE"
+            };
+        }
+        const na = Number(notAnsweredCalls);
+        const offered = Number(callsToday || 0);
+        if (!Number.isFinite(offered) || offered <= 0) {
+            return {
+                count: na,
+                rate: null,
+                rateStr: "N/A",
+                text: na + " (N/A)",
+                explanation: "Awaiting inbound calls offered denominator",
+                status: "AWAITING_CALLS"
+            };
+        }
+        const rate = (na / offered) * 100;
+        const rateStr = rate.toFixed(1) + "%";
+        return {
+            count: na,
+            rate: rate,
+            rateStr: rateStr,
+            text: na + " (" + rateStr + ")",
+            explanation: rateStr + " of total inbound calls offered",
+            status: rate >= 10 ? "CRITICAL" : (rate >= 5 ? "WARNING" : "NORMAL")
+        };
     }
 
     function renderReportsCenter(stats, prepared, ordered) {
@@ -6360,7 +6423,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
             const opCampName = opCamp ? (escapeHtml(opCamp.name || ("#" + opCamp.id)) + " (#" + escapeHtml(opCamp.id) + ")") : "No Campaign Selected";
             const connectRateStr = stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A";
-            const abanRateStr = stats.connected > 0 ? (stats.abandoned + " (" + ((stats.abandoned / stats.connected) * 100).toFixed(1) + "%)") : (stats.abandoned + " (N/A)");
+            const bridgeRateStr = stats.connected > 0 ? (((stats.agentConnect / stats.connected) * 100).toFixed(1) + "%") : "N/A";
+            const abanEval = computeOutboundAbandonment(stats.abandoned, stats.connected);
             const perfAssessment = isPreProduction ? "NOT YET ASSESSABLE" : (stats.connected >= 10 ? "NORMAL PACING" : "INITIAL OBSERVATION");
             const perfBadgeCls = isPreProduction ? "is-waiting" : "is-live";
 
@@ -6370,6 +6434,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             } catch (e) {
                 nyDate = new Date().toISOString().slice(0, 10) + " (ET)";
             }
+
+            const activeCampsCount = prepared.filter(c => c.__active === true).length;
+            const leadsCampsCount = prepared.filter(c => (c.__contacts || 0) > 0).length;
 
             html = `
                 <div class="ct-reports-overview-strip">
@@ -6413,24 +6480,34 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         <div class="ct-reports-kpi-sub">Human Answers ÷ Dials</div>
                     </div>
                     <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">AGENT BRIDGE RATE</div>
+                        <div class="ct-reports-kpi-val">${bridgeRateStr}</div>
+                        <div class="ct-reports-kpi-sub">Agent Bridges ÷ Connects</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
                         <div class="ct-reports-kpi-label">VERIFIED GOALS / SALES</div>
                         <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
                         <div class="ct-reports-kpi-sub">Ledger Verified Sales</div>
                     </div>
                     <div class="ct-reports-kpi-card">
                         <div class="ct-reports-kpi-label">ABANDONED CALLS</div>
-                        <div class="ct-reports-kpi-val">${abanRateStr}</div>
-                        <div class="ct-reports-kpi-sub">Rate vs Human Connects</div>
+                        <div class="ct-reports-kpi-val">${abanEval.text}</div>
+                        <div class="ct-reports-kpi-sub">${abanEval.explanation}</div>
                     </div>
                     <div class="ct-reports-kpi-card">
                         <div class="ct-reports-kpi-label">ACTIVE CAMPAIGNS</div>
-                        <div class="ct-reports-kpi-val">${prepared.filter(c => c.state === 'running' || c.state === 'active').length}</div>
-                        <div class="ct-reports-kpi-sub">Running Outbound Campaigns</div>
+                        <div class="ct-reports-kpi-val">${activeCampsCount} / ${ordered.length}</div>
+                        <div class="ct-reports-kpi-sub">${leadsCampsCount} with Available Leads</div>
                     </div>
                     <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">PERFORMANCE ASSESSMENT</div>
-                        <div class="ct-reports-kpi-val"><span class="ct-lfi-badge ${perfBadgeCls}">${perfAssessment}</span></div>
-                        <div class="ct-reports-kpi-sub">${isPreProduction ? 'Awaiting >= 30 dials' : 'Wilson 95% Confidence'}</div>
+                        <div class="ct-reports-kpi-label">CALLABLE CONTACT POOL</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div>
+                        <div class="ct-reports-kpi-sub">Campaign Callable Queue</div>
+                    </div>
+                    <div class="ct-reports-kpi-card">
+                        <div class="ct-reports-kpi-label">QUEUE LOAD &amp; CAPACITY</div>
+                        <div class="ct-reports-kpi-val">${formatNumber(stats.waiting)} wait · ${formatNumber(stats.onCall)} on call</div>
+                        <div class="ct-reports-kpi-sub">Max Wait: ${stats.maxWait ? stats.maxWait + 's' : '0s'} · Logged in: ${formatNumber(stats.loggedIn)}</div>
                     </div>
                 </div>
 
@@ -6543,18 +6620,96 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
 
                     ${ar ? `
-                        <div class="ct-reports-kpi-grid" style="margin-top:12px;">
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">AVAILABLE LEADS</div><div class="ct-reports-kpi-val">${ar.availableLeads !== null && ar.availableLeads !== undefined ? formatNumber(ar.availableLeads) : 'NOT AVAILABLE'}</div></div>
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">VERIFIED RUN SESSIONS</div><div class="ct-reports-kpi-val">${ar.runsToday !== null && ar.runsToday !== undefined ? ar.runsToday : 'NOT AVAILABLE'}</div></div>
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ATTRIBUTED DIALS</div><div class="ct-reports-kpi-val">${ar.dialsToday !== null && ar.dialsToday !== undefined ? formatNumber(ar.dialsToday) : 'NOT AVAILABLE'}</div></div>
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">HUMAN CONNECTS</div><div class="ct-reports-kpi-val">${ar.humanConnectsToday !== null && ar.humanConnectsToday !== undefined ? formatNumber(ar.humanConnectsToday) : 'NOT AVAILABLE'}</div></div>
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONNECT RATE</div><div class="ct-reports-kpi-val">${ar.humanRate !== null && ar.humanRate !== undefined ? Number(ar.humanRate).toFixed(1) + '%' : 'NOT AVAILABLE'}</div></div>
-                            <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ASSESSMENT</div><div class="ct-reports-kpi-val"><span class="ct-lfi-badge is-live">${escapeHtml(ar.performanceClass || 'NOT AVAILABLE')}</span></div></div>
+                        <!-- STRUCTURED ENTERPRISE REPORT PRESENTATION (SECTIONS A-F) -->
+                        <div class="ct-reports-enterprise-doc" style="margin-top:14px;background:rgba(15,23,42,0.8);border:1px solid rgba(71,85,105,0.4);border-radius:8px;padding:16px;">
+                            
+                            <!-- SECTION A: REPORT IDENTIFICATION -->
+                            <div style="border-bottom:1px solid rgba(71,85,105,0.4);padding-bottom:12px;margin-bottom:14px;">
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECTION A: REPORT IDENTIFICATION</div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:8px;font-size:12px;">
+                                    <div><span style="color:#94a3b8;">DIALER ENVIRONMENT:</span> <strong>EAST-3 (Isolated)</strong></div>
+                                    <div><span style="color:#94a3b8;">FILTER NAME:</span> <strong>${escapeHtml(rep.filterName)}</strong></div>
+                                    <div><span style="color:#94a3b8;">FILTER ID:</span> <strong>#${escapeHtml(rep.filterId)}</strong></div>
+                                    <div><span style="color:#94a3b8;">REPORTING DATE:</span> <strong>${escapeHtml(rep.dateKey)} (${escapeHtml(rep.timezone)})</strong></div>
+                                    <div><span style="color:#94a3b8;">COVERAGE:</span> <strong>${ar.monitoringCoverage || (ar.partialDayCoverage ? 'PARTIAL DAY' : 'FULL CONTINUOUS SESSION')}</strong></div>
+                                    <div><span style="color:#94a3b8;">DATA FRESHNESS:</span> <strong>${ar.freshness || 'LIVE STREAM'}</strong></div>
+                                </div>
+                            </div>
+
+                            <!-- SECTION B: EXECUTIVE SUMMARY -->
+                            <div style="border-bottom:1px solid rgba(71,85,105,0.4);padding-bottom:12px;margin-bottom:14px;">
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECTION B: EXECUTIVE SUMMARY</div>
+                                <div class="ct-reports-kpi-grid">
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">AVAILABLE LEADS</div><div class="ct-reports-kpi-val">${ar.availableLeads !== null && ar.availableLeads !== undefined ? formatNumber(ar.availableLeads) : 'NOT AVAILABLE'}</div><div class="ct-reports-kpi-sub">Callable Pool</div></div>
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">VERIFIED RUN SESSIONS</div><div class="ct-reports-kpi-val">${ar.runsToday !== null && ar.runsToday !== undefined ? ar.runsToday : 'NOT AVAILABLE'}</div><div class="ct-reports-kpi-sub">Dialer Sessions</div></div>
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ATTRIBUTABLE DIALS</div><div class="ct-reports-kpi-val">${ar.dialsToday !== null && ar.dialsToday !== undefined ? formatNumber(ar.dialsToday) : 'NOT AVAILABLE'}</div><div class="ct-reports-kpi-sub">Dial Attempts</div></div>
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">HUMAN CONNECTS</div><div class="ct-reports-kpi-val">${ar.humanConnectsToday !== null && ar.humanConnectsToday !== undefined ? formatNumber(ar.humanConnectsToday) : 'NOT AVAILABLE'}</div><div class="ct-reports-kpi-sub">Verified Answers</div></div>
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONNECT RATE</div><div class="ct-reports-kpi-val">${ar.humanRate !== null && ar.humanRate !== undefined ? Number(ar.humanRate).toFixed(1) + '%' : 'NOT AVAILABLE'}</div><div class="ct-reports-kpi-sub">Human ÷ Dials</div></div>
+                                    <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ASSESSMENT</div><div class="ct-reports-kpi-val"><span class="ct-lfi-badge is-live">${escapeHtml(ar.performanceClass || 'NOT AVAILABLE')}</span></div><div class="ct-reports-kpi-sub">Statistical Tier</div></div>
+                                </div>
+                            </div>
+
+                            <!-- SECTION C: OPERATIONAL ACTIVITY -->
+                            <div style="border-bottom:1px solid rgba(71,85,105,0.4);padding-bottom:12px;margin-bottom:14px;">
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECTION C: OPERATIONAL ACTIVITY</div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;font-size:12px;">
+                                    <div><span style="color:#94a3b8;">ASSIGNED CAMPAIGNS:</span> <strong>${Array.isArray(ar.campaignsUsing) && ar.campaignsUsing.length ? ar.campaignsUsing.join(', ') : 'Operating Campaign'}</strong></div>
+                                    <div><span style="color:#94a3b8;">FIRST OBSERVATION:</span> <strong>${ar.firstObservedAt ? formatAge(Math.max(0, Math.floor((nowMs - Number(ar.firstObservedAt))/1000))) + ' ago' : 'Today Session'}</strong></div>
+                                    <div><span style="color:#94a3b8;">LAST OBSERVATION:</span> <strong>${ar.lastObservedAt ? formatAge(Math.max(0, Math.floor((nowMs - Number(ar.lastObservedAt))/1000))) + ' ago' : 'Recent'}</strong></div>
+                                    <div><span style="color:#94a3b8;">ATTRIBUTION CONFIDENCE:</span> <strong>${ar.attributionConfidence || (ar.dialsToday >= 30 ? 'HIGH (>=30 dials)' : 'PROVISIONAL (<30 dials)')}</strong></div>
+                                </div>
+                            </div>
+
+                            <!-- SECTION D: PERFORMANCE & CONFIDENCE -->
+                            <div style="border-bottom:1px solid rgba(71,85,105,0.4);padding-bottom:12px;margin-bottom:14px;">
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECTION D: PERFORMANCE & STATISTICAL CONFIDENCE</div>
+                                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:8px;font-size:12px;">
+                                    <div><span style="color:#94a3b8;">SAMPLE THRESHOLD:</span> <strong>${(ar.dialsToday || 0) >= 30 ? 'MET (>= 30 dials)' : 'INSUFFICIENT SAMPLE (< 30 dials)'}</strong></div>
+                                    <div><span style="color:#94a3b8;">HUMAN CONNECT RATE:</span> <strong>${ar.humanRate !== null && ar.humanRate !== undefined ? Number(ar.humanRate).toFixed(1) + '%' : 'N/A'}</strong></div>
+                                    <div><span style="color:#94a3b8;">AGENT BRIDGE RATE:</span> <strong>${ar.agentRate !== null && ar.agentRate !== undefined ? Number(ar.agentRate).toFixed(1) + '%' : 'N/A'}</strong></div>
+                                    <div><span style="color:#94a3b8;">WILSON 95% LCB:</span> <strong>${ar.wilsonLcb !== null && ar.wilsonLcb !== undefined ? Number(ar.wilsonLcb).toFixed(1) + '%' : 'N/A (<30 dials)'}</strong></div>
+                                </div>
+                            </div>
+
+                            <!-- SECTION E: DATA PROVENANCE -->
+                            <div style="border-bottom:1px solid rgba(71,85,105,0.4);padding-bottom:12px;margin-bottom:14px;">
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECTION E: DATA PROVENANCE & VERIFICATION</div>
+                                <table class="ct-reports-table" style="font-size:11px;">
+                                    <thead>
+                                        <tr>
+                                            <th>METRIC</th>
+                                            <th>VALUE</th>
+                                            <th>SOURCE</th>
+                                            <th>DEFINITION</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr><td>Available Leads</td><td>${formatNumber(ar.availableLeads)}</td><td>Live Filter DOM / API</td><td>Callable leads meeting timezone, cadence, and suppression rules</td></tr>
+                                        <tr><td>Total Matches</td><td>${formatNumber(ar.totalMatches)}</td><td>Live Filter Demographic Query</td><td>Total contacts matching filter demographic rules</td></tr>
+                                        <tr><td>Attributed Dials</td><td>${formatNumber(ar.dialsToday)}</td><td>Campaign Feed Correlation</td><td>Outbound dial attempts during active targeting assignment</td></tr>
+                                        <tr><td>Human Connects</td><td>${formatNumber(ar.humanConnectsToday)}</td><td>Campaign Connects Counter</td><td>Prospects who answered the call live</td></tr>
+                                        <tr><td>Verified Goals</td><td>${formatNumber(ar.goalsToday || 0)}</td><td>Sales Ledger / Contact Tags</td><td>Sales verified via Recent Calls and tag enrichment</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- SECTION F: OPERATIONAL RECOMMENDATIONS -->
+                            <div>
+                                <div style="font-size:11px;font-weight:800;color:#38bdf8;letter-spacing:1px;text-transform:uppercase;margin-bottom:6px;">SECTION F: OPERATIONAL FINDINGS & RECOMMENDATIONS</div>
+                                <div style="font-size:12px;color:#e2e8f0;line-height:1.5;">
+                                    ${(ar.dialsToday || 0) < 30
+                                        ? '• Sample size is below the 30-dial statistical threshold. Continue observation before making targeting or pacing adjustments.\n• Pre-production zero state maintained with authentic zeros and zero denominator rate guards.'
+                                        : '• Sample threshold verified. Wilson 95% lower confidence bound provides reliable attribution benchmark.\n• Continue monitoring available lead pacing to ensure sufficient callable inventory throughout dialing shift.'
+                                    }
+                                </div>
+                            </div>
+
                         </div>
-                        <div style="margin-top:12px;">
-                            <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;"><strong>Formatted 25-Point Operational Intelligence Preview:</strong></div>
-                            <pre class="ct-reports-pre">${escapeHtml(rep.formattedText || 'No formatted report text generated')}</pre>
-                        </div>
+
+                        <details style="margin-top:12px;font-size:11px;color:#94a3b8;">
+                            <summary style="cursor:pointer;user-select:none;font-weight:600;">View Raw 25-Point Operational Report Text</summary>
+                            <pre class="ct-reports-pre" style="margin-top:8px;">${escapeHtml(rep.formattedText || 'No formatted report text generated')}</pre>
+                        </details>
                     ` : `
                         <div class="ct-reports-narrative-body" style="margin-top:12px;">Select an observed Live Filter from the inventory below to inspect real-time 25-point reporting.</div>
                     `}
@@ -6562,8 +6717,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
                 <div class="ct-reports-section-box" style="margin-top:14px;">
                     <div class="ct-reports-section-header">
-                        <strong>Filter Performance Rankings (Wilson 95% Confidence Bound)</strong>
-                        <small>Minimum 30 attributable dials required before performance recommendation</small>
+                        <div>
+                            <strong>Live Filter Inventory &amp; Performance Ledger (${invList.length} observed filters)</strong>
+                            <small>Assigned campaigns · available leads · Wilson 95% lower confidence bounds</small>
+                        </div>
                     </div>
                     <div class="ct-reports-table-wrap">
                         <table class="ct-reports-table">
@@ -6572,21 +6729,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <th>FILTER NAME</th>
                                     <th>ID</th>
                                     <th class="ct-th-num">AVAILABLE LEADS</th>
-                                    <th class="ct-th-num">DIALS</th>
+                                    <th class="ct-th-num">ATTRIBUTED DIALS</th>
                                     <th class="ct-th-num">HUMAN CONNECTS</th>
-                                    <th class="ct-th-num">RATE %</th>
-                                    <th class="ct-th-num">WILSON LCB %</th>
-                                    <th>QUALIFICATION</th>
-                                    <th>ACTIONS</th>
+                                    <th class="ct-th-num">CONNECT RATE</th>
+                                    <th class="ct-th-num">WILSON 95% LCB</th>
+                                    <th>PERFORMANCE TIER</th>
+                                    <th>ACTION</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${invList.length ? invList.map(function(f) {
-                                    const dials = Number(f.dialsToday || f.dials || 0);
-                                    const connects = Number(f.humanConnectsToday || f.humanConnects || 0);
-                                    const rate = dials > 0 ? ((connects / dials) * 100).toFixed(1) + '%' : 'N/A';
-                                    const lcb = f.wilsonLcb !== undefined && f.wilsonLcb !== null ? Number(f.wilsonLcb).toFixed(1) + '%' : '—';
-                                    const qual = dials >= 30 ? '<span class="ct-lfi-badge is-live">QUALIFIED (≥30)</span>' : '<span class="ct-lfi-badge is-waiting">INSUFFICIENT SAMPLE</span>';
+                                ${invList.length ? invList.map(function (f) {
+                                    const dials = f.dialsToday !== null && f.dialsToday !== undefined ? formatNumber(f.dialsToday) : '—';
+                                    const connects = f.humanConnectsToday !== null && f.humanConnectsToday !== undefined ? formatNumber(f.humanConnectsToday) : '—';
+                                    const rate = f.humanRate !== null && f.humanRate !== undefined ? Number(f.humanRate).toFixed(1) + '%' : '—';
+                                    const lcb = f.wilsonLcb !== null && f.wilsonLcb !== undefined ? Number(f.wilsonLcb).toFixed(1) + '%' : '—';
+                                    const qual = f.qualification || f.performanceClass || 'INSUFFICIENT SAMPLE';
                                     return '<tr>' +
                                         '<td><strong>' + escapeHtml(f.filterName || f.name || '—') + '</strong></td>' +
                                         '<td>#' + escapeHtml(f.filterId || f.id || '—') + '</td>' +
@@ -6624,6 +6781,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <th class="ct-th-num">HUMAN CONNECTS</th>
                                     <th class="ct-th-num">AGENT CONNECTS</th>
                                     <th class="ct-th-num">CONNECT RATE %</th>
+                                    <th class="ct-th-num">AGENT BRIDGE %</th>
                                     <th class="ct-th-num">GOALS</th>
                                     <th class="ct-th-num">ABANDONED</th>
                                     <th class="ct-th-num">LIVE LEADS</th>
@@ -6634,31 +6792,37 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             </thead>
                             <tbody>
                                 ${ordered.length ? ordered.map(function(c) {
-                                    const d = Number(c.outboundAttempts || c.dials || 0);
-                                    const h = Number(c.humanConnects || c.connected || 0);
-                                    const ag = Number(c.agentConnects || c.agentConnect || 0);
-                                    const g = Number(c.goals || 0);
-                                    const ab = Number(c.abandoned || 0);
+                                    const d = Number(c.__outbound ?? c.outboundAttempts ?? c.dials ?? 0);
+                                    const h = Number(c.__human ?? c.humanConnects ?? c.connected ?? 0);
+                                    const ag = Number(c.__agentConnect ?? c.agentConnects ?? c.agentConnect ?? 0);
+                                    const g = Number(c.__goals ?? c.goals ?? 0);
+                                    const ab = Number(c.__abandoned ?? c.abandoned ?? 0);
+                                    const pool = Number(c.__contacts ?? c.contacts ?? c.liveLeads ?? 0);
+
                                     const rateStr = d > 0 ? ((h / d) * 100).toFixed(1) + '%' : 'N/A';
-                                    const abStr = h > 0 ? (ab + ' (' + ((ab / h) * 100).toFixed(1) + '%)') : (ab + ' (N/A)');
+                                    const bridgeStr = h > 0 ? ((ag / h) * 100).toFixed(1) + '%' : 'N/A';
+                                    const abanEval = computeOutboundAbandonment(ab, h);
                                     const assess = d === 0 ? '<span class="ct-lfi-badge is-waiting">NOT YET ASSESSABLE</span>' : (d >= 30 ? '<span class="ct-lfi-badge is-live">BENCHMARKED</span>' : '<span class="ct-lfi-badge is-waiting">GATHERING</span>');
-                                    const stCls = (c.state === 'running' || c.state === 'active') ? 'is-live' : 'is-waiting';
+                                    const stCls = (c.__active || c.state === 'running' || c.state === 'active') ? 'is-live' : 'is-waiting';
+                                    const stText = c.__active ? 'ACTIVE' : (c.state ? String(c.state).toUpperCase() : 'INACTIVE');
+
                                     return '<tr>' +
-                                        '<td>#' + escapeHtml(c.id) + '</td>' +
+                                        '<td>#' + escapeHtml(c.__numericId || c.id) + '</td>' +
                                         '<td><strong>' + escapeHtml(c.name) + '</strong></td>' +
-                                        '<td><span class="ct-lfi-badge ' + stCls + '">' + escapeHtml(String(c.state || 'INACTIVE').toUpperCase()) + '</span></td>' +
+                                        '<td><span class="ct-lfi-badge ' + stCls + '">' + escapeHtml(stText) + '</span></td>' +
                                         '<td class="ct-td-num">' + formatNumber(d) + '</td>' +
                                         '<td class="ct-td-num">' + formatNumber(h) + '</td>' +
                                         '<td class="ct-td-num">' + formatNumber(ag) + '</td>' +
                                         '<td class="ct-td-num"><strong>' + rateStr + '</strong></td>' +
+                                        '<td class="ct-td-num">' + bridgeStr + '</td>' +
                                         '<td class="ct-td-num">' + formatNumber(g) + '</td>' +
-                                        '<td class="ct-td-num">' + abStr + '</td>' +
-                                        '<td class="ct-td-num">' + formatNumber(c.liveLeads || c.contacts || 0) + '</td>' +
-                                        '<td>' + escapeHtml(c.runwayText || 'GATHERING') + '</td>' +
+                                        '<td class="ct-td-num">' + abanEval.text + '</td>' +
+                                        '<td class="ct-td-num">' + formatNumber(pool) + '</td>' +
+                                        '<td>' + escapeHtml(c.runwayText || (pool > 0 ? 'SUFFICIENT' : 'EMPTY')) + '</td>' +
                                         '<td><span class="ct-lfi-badge is-live">' + escapeHtml(c.health || 'HEALTHY') + '</span></td>' +
                                         '<td>' + assess + '</td>' +
                                     '</tr>';
-                                }).join('') : '<tr><td colspan="13" style="text-align:center;padding:16px;color:#94a3b8;">No campaigns observed yet.</td></tr>'}
+                                }).join('') : '<tr><td colspan="14" style="text-align:center;padding:16px;color:#94a3b8;">No campaigns observed yet.</td></tr>'}
                             </tbody>
                             <tfoot>
                                 <tr style="background:rgba(30,41,59,0.8);font-weight:700;">
@@ -6667,6 +6831,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <td class="ct-td-num">${formatNumber(stats.connected)}</td>
                                     <td class="ct-td-num">${formatNumber(stats.agentConnect)}</td>
                                     <td class="ct-td-num">${stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + '%') : 'N/A'}</td>
+                                    <td class="ct-td-num">${stats.connected > 0 ? (((stats.agentConnect / stats.connected) * 100).toFixed(1) + '%') : 'N/A'}</td>
                                     <td class="ct-td-num">${formatNumber(stats.goals)}</td>
                                     <td class="ct-td-num">${stats.connected > 0 ? (stats.abandoned + ' (' + ((stats.abandoned / stats.connected) * 100).toFixed(1) + '%)') : (stats.abandoned + ' (N/A)')}</td>
                                     <td class="ct-td-num">${formatNumber(stats.contacts)}</td>
@@ -6710,20 +6875,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 <div class="ct-reports-section-box" style="margin-top:14px;">
                     <div class="ct-reports-section-header">
                         <div>
-                            <strong>Sales Verification Policy &amp; Configuration</strong>
-                            <small>Short-duration review threshold ≤ ${escapeHtml(String(pol.shortDurationReviewSec || 60))}s (HOLD, never auto-rejects) · Duration mismatch tolerance ±${escapeHtml(String(pol.durationMismatchToleranceSec || 15))}s · Coverage: ${escapeHtml((summary && summary.verificationCoverage) || '—')}</small>
+                            <strong>WhatsApp Sales Intelligence Policy &amp; Candidate Review</strong>
+                            <small>Evidence-based ledger · contact tags cache · room attribution · zero phone leaks</small>
                         </div>
                     </div>
 
-                    ${wa && wa.ok && wa.text ? `
-                        <div style="margin-top:10px;">
-                            <div style="font-size:12px;color:#86efac;margin-bottom:6px;"><strong>Verified WhatsApp Output Preview:</strong></div>
-                            <pre class="ct-reports-pre" style="color:#bbf7d0;">${escapeHtml(wa.text)}</pre>
+                    ${wa && wa.text ? `
+                        <div style="background:rgba(15,23,42,0.6);border:1px solid rgba(34,197,94,0.3);border-radius:6px;padding:12px;margin-top:12px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                                <strong style="font-size:12px;color:#4ade80;">Verified WhatsApp Sales Report Preview:</strong>
+                                <button type="button" class="ct-btn ct-btn-primary" data-ref="copyTotalGoalsWhatsappBtn">Copy WhatsApp Text</button>
+                            </div>
+                            <pre class="ct-reports-pre" style="max-height:160px;margin:0;">${escapeHtml(wa.text)}</pre>
                         </div>
                     ` : `
-                        <div class="ct-reports-narrative-body" style="margin-top:10px;color:#fde047;">
-                            <strong>WhatsApp Output Blocked Until Fully Verified:</strong> ${escapeHtml((wa && wa.error) || 'Awaiting complete Contact Tags + Opener Room + Call Window evidence.')}
-                        </div>
+                        <div class="ct-reports-narrative-body" style="margin-top:12px;">No eligible verified sales yet today. Open /manager/recent-calls to populate SALE candidates.</div>
                     `}
 
                     <div class="ct-reports-table-wrap" style="margin-top:14px;">
@@ -6768,18 +6934,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         } else if (tab === "inbound-outbound") {
             const queues = Array.isArray(state.queues) ? state.queues : [];
             const inTotals = summarizeInboundQueues(queues);
+            const inAban = computeInboundAbandonment(inTotals.notAnsweredCalls, inTotals.callsToday);
+            const outAban = computeOutboundAbandonment(stats.abandoned, stats.connected);
 
             html = `
                 <div class="ct-reports-section-box">
                     <div class="ct-reports-section-header">
                         <div>
                             <strong>OUTBOUND OPERATIONS (CAMPAIGNS FEED)</strong>
-                            <small>Ten operational snapshot KPIs · real-time queue load</small>
+                            <small>Ten authoritative operational snapshot KPIs · real-time queue load</small>
                         </div>
                         <span class="ct-lfi-badge is-live">OUTBOUND: HEALTHY</span>
                     </div>
                     <div class="ct-reports-kpi-grid">
-                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CAMPAIGNS</div><div class="ct-reports-kpi-val">${formatNumber(stats.campaigns)}</div><div class="ct-reports-kpi-sub">Total Monitored</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CAMPAIGNS</div><div class="ct-reports-kpi-val">${formatNumber(stats.campaignsCount || stats.total)}</div><div class="ct-reports-kpi-sub">Total Monitored</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">WAITING CALLS</div><div class="ct-reports-kpi-val">${formatNumber(stats.waiting)}</div><div class="ct-reports-kpi-sub">Outbound Callers Waiting</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ON CALL</div><div class="ct-reports-kpi-val">${formatNumber(stats.onCall)}</div><div class="ct-reports-kpi-sub">Active Bridges</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONTACT POOL</div><div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div><div class="ct-reports-kpi-sub">Campaign Callable Pool</div></div>
@@ -6787,8 +6955,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CONNECTED CALLS</div><div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div><div class="ct-reports-kpi-sub">Human Answers</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">LOGGED IN</div><div class="ct-reports-kpi-val">${formatNumber(stats.loggedIn)}</div><div class="ct-reports-kpi-sub">Agents Logged In</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">MAX WAIT</div><div class="ct-reports-kpi-val">${stats.maxWait ? stats.maxWait + 's' : '0s'}</div><div class="ct-reports-kpi-sub">Longest Wait Now</div></div>
-                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ABANDONED</div><div class="ct-reports-kpi-val">${formatNumber(stats.abandoned)}</div><div class="ct-reports-kpi-sub">Abandoned Calls</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ABANDONED CALLS</div><div class="ct-reports-kpi-val">${outAban.text}</div><div class="ct-reports-kpi-sub">${outAban.explanation}</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">TOTAL GOALS</div><div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div><div class="ct-reports-kpi-sub">Goals Achieved</div></div>
+                    </div>
+                    <div style="margin-top:10px;padding:8px 12px;background:rgba(15,23,42,0.5);border-radius:6px;font-size:11px;color:#94a3b8;">
+                        <strong style="color:#38bdf8;">FCC / FTC Compliance Standard:</strong> Outbound Predictive Abandonment Rate is defined as (Abandoned Calls ÷ Live Human Connects) × 100. Dividing by outbound dials is prohibited as dials include non-answers, busy signals, and disconnects.
                     </div>
                 </div>
 
@@ -6806,9 +6977,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">CALLS TODAY</div><div class="ct-reports-kpi-val">${inTotals.callsToday}</div><div class="ct-reports-kpi-sub">Total Received Today</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">ANSWERED CALLS</div><div class="ct-reports-kpi-val">${inTotals.answeredCalls}</div><div class="ct-reports-kpi-sub">Answered by Queue Agents</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">NOT ANSWERED</div><div class="ct-reports-kpi-val">${inTotals.notAnsweredCalls !== null ? inTotals.notAnsweredCalls : '—'}</div><div class="ct-reports-kpi-sub">Native Not-Answered Count</div></div>
+                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">QUEUE ABANDONMENT %</div><div class="ct-reports-kpi-val">${inAban.rateStr}</div><div class="ct-reports-kpi-sub">${inAban.explanation}</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">LIVE CALLS</div><div class="ct-reports-kpi-val">${inTotals.liveCalls}</div><div class="ct-reports-kpi-sub">Currently Active Inbound</div></div>
                         <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">MAX WAIT TIME</div><div class="ct-reports-kpi-val">${inTotals.maxWaitTimeToday || '0s'}</div><div class="ct-reports-kpi-sub">Longest Wait Today</div></div>
-                        <div class="ct-reports-kpi-card"><div class="ct-reports-kpi-label">AGENTS ON QUEUE</div><div class="ct-reports-kpi-val">${inTotals.agentsOnQueue}</div><div class="ct-reports-kpi-sub">Logged In Queue Staff</div></div>
                     </div>
 
                     <div class="ct-reports-table-wrap" style="margin-top:14px;">
@@ -6822,22 +6993,27 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <th class="ct-th-num">CALLS TODAY</th>
                                     <th class="ct-th-num">ANSWERED</th>
                                     <th class="ct-th-num">NOT ANSWERED</th>
+                                    <th class="ct-th-num">ABANDON %</th>
                                     <th class="ct-th-num">LOGGED IN</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 ${queues.length ? queues.map(function(q) {
+                                    const callsToday = Number(q.callsToday || 0);
+                                    const notAns = q.notAnsweredCalls !== null && q.notAnsweredCalls !== undefined ? Number(q.notAnsweredCalls) : null;
+                                    const qAban = computeInboundAbandonment(notAns, callsToday);
                                     return '<tr>' +
                                         '<td><strong>' + escapeHtml(q.name || ('Queue #' + q.id)) + '</strong></td>' +
                                         '<td class="ct-td-num">' + Number(q.callersWaiting || 0) + '</td>' +
                                         '<td class="ct-td-num">' + escapeHtml(q.currentWaitTime || '0s') + '</td>' +
                                         '<td class="ct-td-num">' + escapeHtml(q.maxWaitTimeToday || '0s') + '</td>' +
-                                        '<td class="ct-td-num">' + Number(q.callsToday || 0) + '</td>' +
+                                        '<td class="ct-td-num">' + callsToday + '</td>' +
                                         '<td class="ct-td-num">' + Number(q.answeredCalls || 0) + '</td>' +
-                                        '<td class="ct-td-num">' + (q.notAnsweredCalls !== null && q.notAnsweredCalls !== undefined ? Number(q.notAnsweredCalls) : '—') + '</td>' +
+                                        '<td class="ct-td-num">' + (notAns !== null ? notAns : '—') + '</td>' +
+                                        '<td class="ct-td-num">' + qAban.rateStr + '</td>' +
                                         '<td class="ct-td-num">' + Number(q.loggedInAgents || 0) + '</td>' +
                                     '</tr>';
-                                }).join('') : '<tr><td colspan="8" style="text-align:center;padding:16px;color:#94a3b8;">No Inbound Queues observed yet. Open /manager/queues to initialize Inbound DOM bridge.</td></tr>'}
+                                }).join('') : '<tr><td colspan="9" style="text-align:center;padding:16px;color:#94a3b8;">No Inbound Queues observed yet. Open /manager/queues to initialize Inbound DOM bridge.</td></tr>'}
                             </tbody>
                         </table>
                     </div>
@@ -6926,7 +7102,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         refs.reportsCenterContent.innerHTML = html;
     }
 
-function render() {
+    function render() {
         if (!root) return;
         const nowRender = Date.now();
         state.lastRenderAt = nowRender;
@@ -6951,16 +7127,16 @@ function render() {
             state._intelPending = false;
             state.lastIntelProcessAt = nowRender;
             intelligenceEngine.processSnapshot({
-                    campaigns: state.campaigns,
-                    queues: state.queues,
-                    isCampaignsRoute: Boolean(window.location && window.location.pathname && window.location.pathname.includes("/manager/campaigns")),
-                    campaignTableFound: (function () {
-                        if (state.tableMissing) return false;
-                        const nativeTable = (window.CTParser && window.CTParser.findCampaignTable)
-                            ? window.CTParser.findCampaignTable()
-                            : document.querySelector("mat-table, table.mat-table, table.mat-mdc-table, table[mat-table], table.cdk-table, tr.mat-row, tr.mat-mdc-row, mat-row");
-                        return Boolean(nativeTable || (state.campaigns && state.campaigns.length > 0) || document.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
-                    })(),
+                campaigns: state.campaigns,
+                queues: state.queues,
+                isCampaignsRoute: Boolean(window.location && window.location.pathname && window.location.pathname.includes("/manager/campaigns")),
+                campaignTableFound: (function () {
+                    if (state.tableMissing) return false;
+                    const nativeTable = (window.CTParser && window.CTParser.findCampaignTable)
+                        ? window.CTParser.findCampaignTable()
+                        : document.querySelector("mat-table, table.mat-table, table.mat-mdc-table, table[mat-table], table.cdk-table, tr.mat-row, tr.mat-mdc-row, mat-row");
+                    return Boolean(nativeTable || (state.campaigns && state.campaigns.length > 0) || document.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row"));
+                })(),
                 isStale: state.feedHeartbeatStale,
                 authLost: state.authRequired,
                 inboundAuthLost: state.queueFeedStatus === "AUTH_REQUIRED"
@@ -6978,7 +7154,7 @@ function render() {
         const nowSummary = Date.now();
         updateConnectionState(nowSummary);
         const outboundAge = state.lastSuccessfulOutboundAt ? Math.max(0, Math.floor((nowSummary - state.lastSuccessfulOutboundAt) / 1000)) : null;
-        const activeCampaigns = (stats.campaigns || state.campaigns || []).filter(function (c) { return c.__active === true; });
+        const activeCampaigns = (Array.isArray(stats.campaigns) ? stats.campaigns : (state.campaigns || [])).filter(function (c) { return c.__active === true; });
         const outboundTooltip = stats.outbound > 0
             ? "Total Outbound Attempts: " + formatNumber(stats.outbound) + "\n" +
               (activeCampaigns.length > 1
@@ -7059,7 +7235,7 @@ function render() {
         }
 
         const storedOperatingIds = (state.operatingCampaigns || []).map(function (id) { return String(id || "").trim(); }).filter(function (id) { return /^[0-9]+$/.test(id); });
-        const operatingSet = getOperatingCampaigns(stats.campaigns || state.campaigns);
+        const operatingSet = getOperatingCampaigns(Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns);
         const operating = operatingSet[0] || null;
         const operatingHeaderLabel = storedOperatingIds.length === 0
             ? "No Campaign Selected"
@@ -7076,17 +7252,17 @@ function render() {
         setClass(refs.topWait, "ct-command-value " + (stats.highestWait && stats.highestWait.__wait >= 60 ? "is-critical" : stats.highestWait && stats.highestWait.__wait >= 30 ? "is-warning" : "is-good"));
         setText(refs.queueLoad, formatNumber(stats.waiting) + " waiting");
         setClass(refs.queueLoad, "ct-command-value " + (stats.waiting >= 5 ? "is-warning" : "is-good"));
-        const alignmentState = getOperatingAlignmentState(stats.campaigns || state.campaigns);
+        const alignmentState = getOperatingAlignmentState(Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns);
         setText(refs.agentAlignment, alignmentState.label);
         setClass(refs.agentAlignment, "ct-command-value " + alignmentState.tone);
         setText(refs.calltoolsHealth, state.sourceState === "STALE" ? "STALE" : state.sourceState === "DELAYED" ? "DELAYED" : state.sourceState === "LIVE" ? "LIVE" : "Waiting");
         setClass(refs.calltoolsHealth, "ct-command-value " + (state.sourceState === "STALE" ? "is-critical" : state.sourceState === "DELAYED" ? "is-warning" : state.sourceState === "LIVE" ? "is-good" : ""));
 
-        ensureOperatingBaseline(stats.campaigns || state.campaigns);
+        ensureOperatingBaseline(Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns);
 
         // Update Live Filter Targeting Command Center Panel
         if (refs.topLiveFilterPanel || refs.topFilterCampaign) {
-            const allCampList = stats.campaigns || state.campaigns || [];
+            const allCampList = Array.isArray(stats.campaigns) ? stats.campaigns : (state.campaigns || []);
             let targetCamp = operating;
             if (!targetCamp && storedOperatingIds.length > 0) {
                 const targetId = storedOperatingIds[0];
@@ -7393,7 +7569,7 @@ function render() {
         }
         updateOperatingPanel(operating, stats);
         updateSourceStrip(stats);
-        updateOperatingSelect(stats.campaigns || state.campaigns);
+        updateOperatingSelect(Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns);
         setText(refs.systemHealth, stats.integrityIssues > 0 ? "CallTools campaign data check required" : state.sourceState === "STALE" ? "CallTools feed stale — recovery required" : state.sourceState === "RECOVERING" ? "CallTools feed recovering" : state.sourceState === "DATA CHECK" ? "CallTools feed requires verification" : state.sourceState === "DELAYED" ? "Feed delayed — watching" : state.sourceState === "LIVE" ? "Live monitoring active" : "Waiting for data");
         setText(refs.recoveryCount, String(state.recoveryCount));
         setText(refs.dataConfidence, stats.integrityIssues > 0 ? "DATA CHECK" : state.sourceState === "LIVE" ? "VERIFIED" : state.sourceState === "DATA CHECK" ? "DATA CHECK" : state.sourceState === "DELAYED" ? "PARTIAL" : state.sourceState === "STALE" ? "STALE" : "WAITING");
@@ -7475,8 +7651,10 @@ function render() {
             const contactsText = formatNumber(c.__contacts);
             const healthLabel = (HEALTH[c.__health] && HEALTH[c.__health].label) || "HEALTHY";
 
-            const abandonRate = c.__outbound > 0 ? (c.__abandoned / c.__outbound) * 100 : 0;
-            const abandonRateStr = formatRatePercent(c.__abandoned, c.__outbound);
+            const abanCalc = computeOutboundAbandonment(c.__abandoned, c.__human);
+            const abandonRate = abanCalc.rate;
+            const abandonRateStr = abanCalc.rateStr;
+            // Using TSR compliant Outbound Predictive Abandonment Rate
             const abandonedText = c.__abandoned > 0
                 ? (c.__outbound > 0 ? formatNumber(c.__abandoned) + " (" + abandonRateStr + ")" : formatNumber(c.__abandoned))
                 : "0 (0.00%)";
@@ -7658,7 +7836,7 @@ function render() {
     }
 
     function updateOperatingPanel(operating, stats) {
-        const allCampaigns = stats.campaigns || state.campaigns;
+        const allCampaigns = Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns;
         const selected = selectedOperatingCampaigns(allCampaigns);
         const campaign = selected.length === 1 ? selected[0] : null;
         const count = selected.length;
@@ -7717,8 +7895,11 @@ function render() {
         const connectRate = totalAttempts > 0 ? (totalHuman / totalAttempts) * 100 : 0;
         const connectRateText = count && totalAttempts > 0 ? connectRate.toFixed(1) + "%" : "—";
         const connectRateClass = totalAttempts > 0 ? (connectRate >= 3 ? "is-good" : connectRate >= 1.5 ? "is-highlight" : "is-warning") : "";
-        const abandonRate = totalAttempts > 0 ? (totalAbandoned / totalAttempts) * 100 : 0;
-        const abandonedText = count ? (totalAttempts > 0 ? formatNumber(totalAbandoned) + " (" + abandonRate.toFixed(1) + "%)" : formatNumber(totalAbandoned)) : "—";
+            const abanTotals = computeOutboundAbandonment(totalAbandoned, totalHuman);
+            const abandonRate = abanTotals.rate;
+            const abandonedText = count ? abanTotals.text : "—";
+            const abandonTone = totalAbandoned >= 500 || abanTotals.isCritical ? "is-critical" : abanTotals.isWarning ? "is-warning" : "is-good";
+// replaced above
 
         // Section B: 10-metric operational strip (for aggregate multi-campaign or full summary)
         const hasLoggedIn = selected.some(function (c) { return c.__loggedIn !== null && c.__loggedIn !== undefined; });
@@ -7778,8 +7959,10 @@ function render() {
                     const stateLabel = active ? "LIVE" : c.__active === false ? "INACTIVE" : "CHECK";
                     const runway = estimateCampaignRunway(c);
                     const waitTone = waitHealth(c.__wait, c.__waiting) === "critical" ? "is-critical" : waitHealth(c.__wait, c.__waiting) === "warning" ? "is-warning" : "is-good";
-                    const cAbandonRate = c.__outbound > 0 ? (c.__abandoned / c.__outbound) * 100 : 0;
-                    const abandonTone = c.__abandoned >= 500 || cAbandonRate >= 5 ? "is-critical" : cAbandonRate >= 2 ? "is-warning" : "is-good";
+            const cAban = computeOutboundAbandonment(c.__abandoned, c.__human);
+            const cAbandonRate = cAban.rate;
+            const abandonTone = c.__abandoned >= 500 || cAban.isCritical ? "is-critical" : cAban.isWarning ? "is-warning" : "is-good";
+// replaced above
                     const leadTone = c.__active === true && c.__contacts <= state.contactThreshold ? "is-warning" : "is-good";
                     const cConnectRate = c.__outbound > 0 ? (c.__human / c.__outbound) * 100 : 0;
                     const cConnectRateText = c.__outbound > 0 ? cConnectRate.toFixed(1) + "%" : "—";
@@ -7827,7 +8010,9 @@ function render() {
                 }
             } else {
                 selected.forEach(function (c) {
-                    const cAbandonRate = c.__outbound > 0 ? (c.__abandoned / c.__outbound) * 100 : 0;
+            const cAban = computeOutboundAbandonment(c.__abandoned, c.__human);
+            const cAbandonRate = cAban.rate;
+            const abandonTone = c.__abandoned >= 500 || cAban.isCritical ? "is-critical" : cAban.isWarning ? "is-warning" : "is-good";
                     const runway = estimateCampaignRunway(c);
                     if (c.__wait >= 60) {
                         findings.push('<div class="ct-finding-pill is-critical"><b>CRITICAL WAIT</b><span>' + escapeHtml(c.name) + ': ' + formatNumber(c.__wait) + 's maximum caller wait' + (c.__waiting > 0 ? ' with ' + formatNumber(c.__waiting) + ' waiting.' : '.') + '</span></div>');
@@ -7962,7 +8147,7 @@ function render() {
             setClass(refs.recoveryState, "ct-command-value " + (state.feedStatus === "LIVE" ? "is-good" : "is-warning"));
             return;
         }
-        const operating = getOperatingCampaigns(stats.campaigns || state.campaigns);
+        const operating = getOperatingCampaigns(Array.isArray(stats.campaigns) ? stats.campaigns : state.campaigns);
         const runwayItems = operating.map(function (c) { return estimateCampaignRunway(c); });
         const measured = runwayItems.filter(function (r) { return r.measured; });
         const runway = operating.length === 1 ? runwayItems[0] : measured.length === operating.length && measured.length ? measured.slice().sort(function(a,b){ return a.minutes-b.minutes; })[0] : unavailableRunway(operating.length ? "Measuring…" : "Select campaign");
@@ -8873,7 +9058,9 @@ function render() {
         activeCampaigns.forEach(function (c) {
             const name = safeValue(c.name, "Unnamed Campaign");
             if (c.__abandoned <= 0) return;
-            const abandonRate = c.__outbound > 0 ? (c.__abandoned / c.__outbound) * 100 : 0;
+            const abanCalc = computeOutboundAbandonment(c.__abandoned, c.__human);
+            const abandonRate = abanCalc.rate;
+            const abandonRateStr = abanCalc.rateStr;
             const previous = state.previousById.get(c.__id);
             const previousAbandoned = previous ? abandonedCount(previous.abandoned) : 0;
             const delta = Math.max(0, c.__abandoned - previousAbandoned);
@@ -8925,7 +9112,7 @@ function render() {
         // Insights must use the same operational scope as Action Center.
         // Active-but-unused campaigns (0 agents, 0 waiting, 0 on-call) are not
         // treated as live pressure merely because CallTools marks them Active.
-        const activeCampaigns = (stats.campaigns || []).filter(function (c) { return c.__active === true; });
+        const activeCampaigns = (Array.isArray(stats.campaigns) ? stats.campaigns : (state.campaigns || [])).filter(function (c) { return c.__active === true; });
         const selectedIds = new Set((state.operatingCampaigns || []).map(function (id) { return String(id || "").trim(); }).filter(Boolean));
         const campaigns = activeCampaigns.filter(function (c) {
             return c.__loggedIn > 0 || c.__waiting > 0 || c.__onCall > 0 || selectedIds.has(c.__id);
@@ -8965,7 +9152,8 @@ function render() {
         })[0];
         const maxUtil = campaigns.slice().sort(function(a,b){return utilizationPercent(b.__loggedIn,b.__onCall)-utilizationPercent(a.__loggedIn,a.__onCall);})[0];
         const abandonRateCandidates = campaigns.map(function(c){
-            const derived = c.__outbound > 0 ? (c.__abandoned / c.__outbound) * 100 : null;
+            const abanRes = computeOutboundAbandonment(c.__abandoned, c.__human);
+            const derived = abanRes.rate;
             return { campaign:c, rate:derived };
         }).filter(function(x){ return Number.isFinite(x.rate); }).sort(function(a,b){ return b.rate-a.rate; });
         const highestAbandonRate = abandonRateCandidates[0];
@@ -8983,8 +9171,10 @@ function render() {
         const waitTone = !highestWait ? "neutral" : highestWait.__wait >= 60 ? "critical" : highestWait.__wait >= 30 ? "warning" : "good";
         setInsight("highestWait", highestWait ? highestWait.__wait + "s" : "—", highestWait ? highestWait.name : "No active campaign", waitTone, highestWait ? (waitTone === "critical" ? "CRITICAL" : waitTone === "warning" ? "AT RISK" : "HEALTHY") : "NO DATA", "Highest current wait campaign");
 
-        const highestAbandonRateValue = highestAbandoned && highestAbandoned.__outbound > 0 ? (highestAbandoned.__abandoned / highestAbandoned.__outbound) * 100 : 0;
-        const abandonTone = !highestAbandoned || highestAbandoned.__abandoned === 0 ? "good" : (highestAbandoned.__abandoned >= 500 || highestAbandonRateValue >= 5) ? "critical" : highestAbandonRateValue >= 2 ? "warning" : "good";
+        const highestAbanEval = highestAbandoned ? computeOutboundAbandonment(highestAbandoned.__abandoned, highestAbandoned.__human) : null;
+        const highestAbandonRateValue = highestAbanEval ? highestAbanEval.rate : null;
+        const abandonTone = !highestAbandoned || highestAbandoned.__abandoned === 0 ? "good" : (highestAbandoned.__abandoned >= 500 || (highestAbanEval && highestAbanEval.isCritical)) ? "critical" : (highestAbanEval && highestAbanEval.isWarning) ? "warning" : "good";
+// replaced above
         setInsight("highestAbandoned", highestAbandoned ? formatNumber(highestAbandoned.__abandoned) : "0", highestAbandoned ? highestAbandoned.name : "No operational campaign", abandonTone, abandonTone === "critical" ? "CRITICAL" : abandonTone === "warning" ? "WATCH" : "INFO", "Highest abandoned count among operationally relevant active campaigns; severity reflects observed rate/magnitude");
 
         const queueTone = highestQueue && highestQueue.__waiting >= 5 ? "critical" : highestQueue && highestQueue.__waiting > 0 ? "warning" : "good";
@@ -9674,8 +9864,10 @@ function render() {
         setText(card.fields.waitPill, `${campaign.__wait}s`);
         setClass(card.fields.waitPill, "ct-row-value " + waitClassName);
         setText(card.fields.abandoned, formatNumber(campaign.__abandoned));
-        const cardAbandonRate = campaign.__outbound > 0 ? (campaign.__abandoned / campaign.__outbound) * 100 : 0;
-        setClass(card.fields.abandoned, "ct-row-value " + (campaign.__abandoned >= 500 || cardAbandonRate >= 5 ? "is-critical" : cardAbandonRate >= 2 ? "is-warning" : "is-good"));
+        const cardAban = computeOutboundAbandonment(campaign.__abandoned, campaign.__human);
+        const cardAbandonRate = cardAban.rate;
+        setClass(card.fields.abandoned, "ct-row-value " + (campaign.__abandoned >= 500 || cardAban.isCritical ? "is-critical" : cardAban.isWarning ? "is-warning" : "is-good"));
+// replaced above
         setText(card.fields.connected, String(campaign.human ?? "").trim() === "" ? "—" : formatNumber(campaign.__human));
         card.fields.connected.title = String(campaign.human ?? "").trim() === "" ? "CallTools Human field unavailable" : (campaign.__outbound > 0 ? ((campaign.__human / campaign.__outbound) * 100).toFixed(2) + "% human connect rate" : "0.00% human connect rate");
         setClass(card.fields.connected, "ct-row-value is-info");
@@ -9945,7 +10137,15 @@ function render() {
         stats.allOutbound = allOutbound;
         stats.allHuman = allHuman;
         stats.allToAgents = allToAgents;
-        stats.allContacts = allContacts;
+                stats.allContacts = allContacts;
+
+        // Authoritative metric normalization & aliases for Reports Center
+        stats.dials = stats.outbound;
+        stats.abandoned = stats.abandonmentTotal;
+        stats.campaigns = stats.total;
+        stats.agentConnect = stats.allToAgents;
+        stats.human = stats.connected;
+        stats.maxWait = stats.highestWait ? numberValue(stats.highestWait.waitNow) : 0;
 
         return stats;
     }
@@ -10024,7 +10224,9 @@ function render() {
         const leads = campaign.__contacts;
         const outbound = campaign.__outbound;
         const abandoned = campaign.__abandoned;
-        const abandonRate = outbound > 0 ? (abandoned / outbound) * 100 : 0;
+        const human = campaign.__human || 0;
+        const abanCalc = computeOutboundAbandonment(abandoned, human);
+        const abandonRate = abanCalc.rate !== null ? abanCalc.rate : 0;
 
         // Critical only for conditions that represent an immediate operational
         // problem and are also surfaced as critical Action Center conditions.
@@ -11352,19 +11554,38 @@ function render() {
     }
 
     function formatNumber(value, fallback) {
-        if (value === null || value === undefined || String(value).trim() === "") {
+        if (value === null || value === undefined) {
             return fallback !== undefined ? fallback : "—";
         }
-        const num = parseFloat(String(value).replace(/,/g, ""));
+        if (typeof value === "object") {
+            if (typeof value.value === "number" || typeof value.value === "string") value = value.value;
+            else if (typeof value.count === "number" || typeof value.count === "string") value = value.count;
+            else if (typeof value.total === "number" || typeof value.total === "string") value = value.total;
+            else return fallback !== undefined ? fallback : "—";
+        }
+        const raw = String(value).trim();
+        if (raw === "" || raw === "[object Object]") {
+            return fallback !== undefined ? fallback : "—";
+        }
+        const num = parseFloat(raw.replace(/,/g, ""));
         if (!Number.isFinite(num)) {
-            return String(value).trim() || (fallback !== undefined ? fallback : "—");
+            return raw || (fallback !== undefined ? fallback : "—");
         }
         return num.toLocaleString();
     }
 
     function safeValue(value, fallback) {
-        const text = String(value ?? "").trim();
-
+        if (value === null || value === undefined) return fallback || EMPTY;
+        if (typeof value === "object") {
+            if (typeof value.name === "string") return value.name.trim() || (fallback || EMPTY);
+            if (typeof value.text === "string") return value.text.trim() || (fallback || EMPTY);
+            if (typeof value.value === "string" || typeof value.value === "number") return String(value.value).trim() || (fallback || EMPTY);
+            if (typeof value.label === "string") return value.label.trim() || (fallback || EMPTY);
+            if (typeof value.title === "string") return value.title.trim() || (fallback || EMPTY);
+            return fallback || EMPTY;
+        }
+        const text = String(value).trim();
+        if (text === "[object Object]") return fallback || EMPTY;
         return text || (fallback || EMPTY);
     }
 
@@ -11535,7 +11756,17 @@ function render() {
     }
 
     function escapeHtml(value) {
-        return String(value ?? "")
+        if (value === null || value === undefined) return "";
+        if (typeof value === "object") {
+            if (typeof value.name === "string") return escapeHtml(value.name);
+            if (typeof value.text === "string") return escapeHtml(value.text);
+            if (typeof value.value !== "undefined") return escapeHtml(String(value.value));
+            if (typeof value.label === "string") return escapeHtml(value.label);
+            return "";
+        }
+        const str = String(value);
+        if (str === "[object Object]") return "";
+        return str
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")

@@ -3557,6 +3557,13 @@
             if (!reportData.filterName || reportData.filterName === "NOT AVAILABLE") return;
             const store = this.loadDailyFilterReports();
             const dateKey = reportData.dateKey || this.getOperationalDateKey(Date.now(), this.EAST3_TIMEZONE || "America/New_York");
+            // Guard against overwriting valid active snapshot with empty or failed observation
+            const existing = store.lastSnapshotByFilter[filterKey];
+            if (existing && existing.dialsToday !== null && existing.dialsToday > 0) {
+                if (reportData.dialsToday === null || (reportData.dialsToday === 0 && (!reportData.dateKey || reportData.dateKey === existing.dateKey))) {
+                    return;
+                }
+            }
             store.lastSnapshotByFilter[filterKey] = Object.assign({}, reportData, {
                 snapshotSavedAt: Date.now(),
                 isLastPersistedSnapshot: true
