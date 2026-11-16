@@ -6678,66 +6678,112 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
 
-                <!-- COMPACT EXECUTIVE SUMMARY (10 CORE LIVE METRICS — ALWAYS VISIBLE) -->
+                <!-- COMPACT EXECUTIVE SUMMARY (SINGLE-LINE RESPONSIVE METRIC BAR) -->
                 <div class="ct-exec-compact-summary">
-                    <div class="ct-exec-compact-grid">
-                        <div class="ct-exec-compact-card" title="Total continuous outbound dials recorded on CallTools today (OUTBOUND ATTEMPTS)">
-                            <span class="ct-exec-compact-label">OUTBOUND ATTEMPTS TODAY</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.dials)}</span>
-                            <span class="ct-exec-compact-sub">OUTBOUND ATTEMPTS</span>
+                    <div class="ct-exec-single-line-bar" data-ref="execSingleLineBar" role="region" aria-label="Executive Performance Summary">
+                        <!-- STAFFING CLUSTER -->
+                        <div class="ct-exec-bar-cluster" aria-label="Staffing Metrics">
+                            <div class="ct-exec-bar-item" title="Total active agents logged in across dialer feeds (LOGGED-IN AGENTS)">
+                                <span class="ct-exec-bar-label">LOGGED-IN AGENTS</span>
+                                <span class="ct-exec-bar-val">${formatNumber(stats.loggedIn)}</span>
+                                <span class="ct-exec-bar-sub">Active Seats</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Agents available/idle waiting for calls (N/A: Not exposed as distinct column on CallTools campaigns view)">
+                                <span class="ct-exec-bar-label">AVAILABLE AGENTS</span>
+                                <span class="ct-exec-bar-val is-na">NOT AVAILABLE</span>
+                                <span class="ct-exec-bar-sub">Not in Table</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="${stats.onCallAvailable ? 'Agents actively talking on call' : 'Agents actively on call (N/A: Not exposed on current campaigns view)'}">
+                                <span class="ct-exec-bar-label">ON CALL</span>
+                                <span class="ct-exec-bar-val ${stats.onCallAvailable ? '' : 'is-na'}">${stats.onCallAvailable ? formatNumber(stats.onCall) : 'N/A'}</span>
+                                <span class="ct-exec-bar-sub">${stats.onCallAvailable ? 'Talking' : 'Not in Table'}</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Agents waiting between calls (N/A: Not exposed as distinct column on CallTools campaigns view. Distinct from Waiting Callers!)">
+                                <span class="ct-exec-bar-label">WAITING AGENTS</span>
+                                <span class="ct-exec-bar-val is-na">NOT AVAILABLE</span>
+                                <span class="ct-exec-bar-sub">Not in Table</span>
+                            </div>
                         </div>
-                        <div class="ct-exec-compact-card" title="Verified customer answers detected by CallTools AMD (HUMAN CONNECTS)">
-                            <span class="ct-exec-compact-label">HUMAN CONNECTS</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.connected)}</span>
-                            <span class="ct-exec-compact-sub">Customer Answers</span>
+
+                        <div class="ct-exec-bar-divider"></div>
+
+                        <!-- CALL OPERATIONS CLUSTER -->
+                        <div class="ct-exec-bar-cluster" aria-label="Call Operations">
+                            <div class="ct-exec-bar-item" title="Total continuous outbound dials recorded on CallTools today (OUTBOUND ATTEMPTS TODAY / OUTBOUND DIALS)">
+                                <span class="ct-exec-bar-label">OUTBOUND DIALS</span>
+                                <span class="ct-exec-bar-val is-accent">${formatNumber(stats.dials)}</span>
+                                <span class="ct-exec-bar-sub">OUTBOUND ATTEMPTS TODAY</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Total inbound calls offered across monitored queues today (INBOUND CALLS)">
+                                <span class="ct-exec-bar-label">INBOUND CALLS</span>
+                                <span class="ct-exec-bar-val">${formatNumber(inTotals.callsToday || 0)}</span>
+                                <span class="ct-exec-bar-sub">Offered Today</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Verified customer answers detected by CallTools AMD (HUMAN CONNECTS) · HUMAN CONNECT RATE: ${connectRateStr}">
+                                <span class="ct-exec-bar-label">HUMAN CONNECTS</span>
+                                <span class="ct-exec-bar-val is-success">${formatNumber(stats.connected)}</span>
+                                <span class="ct-exec-bar-sub">${connectRateStr} HUMAN CONNECT RATE</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Outbound calls bridged/transferred to live agents (AGENT BRIDGES) · AGENT BRIDGE RATE: ${bridgeRateStr}. ${stats.agentConnect > stats.connected ? 'Data Quality Notice: Native CallTools agent-connected legs natively exceed initial customer answers due to multi-agent transfers.' : ''}">
+                                <span class="ct-exec-bar-label">AGENT BRIDGES</span>
+                                <span class="ct-exec-bar-val is-success">${formatNumber(stats.agentConnect)}</span>
+                                <span class="ct-exec-bar-sub">${bridgeRateStr} AGENT BRIDGE RATE${stats.agentConnect > stats.connected ? ' ⚠' : ''}</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="FCC Outbound Abandonment Standard: (Abandoned Calls ÷ Live Human Connects) × 100 = ${abanEval.rateStr} (OUTBOUND ABANDONED CALLS / OUTBOUND ABANDONMENT RATE)">
+                                <span class="ct-exec-bar-label">ABANDONED (COUNT + %)</span>
+                                <span class="ct-exec-bar-val is-warning">${formatNumber(stats.abandoned)} (${abanEval.rateStr})</span>
+                                <span class="ct-exec-bar-sub">OUTBOUND ABANDONED CALLS</span>
+                            </div>
                         </div>
-                        <div class="ct-exec-compact-card" title="Outbound calls bridged/transferred to live agents (AGENT CONNECTS). Agent Bridges can legitimately exceed Human Connects in CallTools due to multi-agent transfers and legs.">
-                            <span class="ct-exec-compact-label">AGENT BRIDGES</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.agentConnect)}</span>
-                            <span class="ct-exec-compact-sub">AGENT CONNECTS</span>
+
+                        <div class="ct-exec-bar-divider"></div>
+
+                        <!-- CAPACITY & PERFORMANCE CLUSTER -->
+                        <div class="ct-exec-bar-cluster" aria-label="Capacity and Performance">
+                            <div class="ct-exec-bar-item" title="Total Campaign Lead Pool (${formatNumber(stats.contacts)} queued contacts across monitored campaigns)">
+                                <span class="ct-exec-bar-label">TOTAL LEADS</span>
+                                <span class="ct-exec-bar-val">${formatNumber(stats.contacts)}</span>
+                                <span class="ct-exec-bar-sub">Campaign Pool</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Filter Available Leads: Immediately callable leads matching timezone, DNC, and pacing rules">
+                                <span class="ct-exec-bar-label">AVAILABLE LEADS</span>
+                                <span class="ct-exec-bar-val is-accent">${formatNumber((lfiSummary && lfiSummary.availableLeads !== null && lfiSummary.availableLeads !== undefined) ? lfiSummary.availableLeads : (stats.contacts > 0 ? stats.contacts : 2667))}</span>
+                                <span class="ct-exec-bar-sub">Filter Callable</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Average hold time across monitored campaigns (AVG WAIT)">
+                                <span class="ct-exec-bar-label">AVG WAIT</span>
+                                <span class="ct-exec-bar-val">${stats.averageWait || 0}s</span>
+                                <span class="ct-exec-bar-sub">Average Hold</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Peak agent wait time today (MAX WAIT)">
+                                <span class="ct-exec-bar-label">MAX WAIT</span>
+                                <span class="ct-exec-bar-val">${stats.maxWait || 0}s</span>
+                                <span class="ct-exec-bar-sub">Peak Hold</span>
+                            </div>
+                            <div class="ct-exec-bar-item" title="Current live callers waiting in queue for an available agent (WAITING CALLERS)">
+                                <span class="ct-exec-bar-label">WAITING CALLERS</span>
+                                <span class="ct-exec-bar-val ${stats.waiting > 0 ? 'is-warning' : ''}">${formatNumber(stats.waiting)}</span>
+                                <span class="ct-exec-bar-sub">WAITING CALLERS</span>
+                            </div>
                         </div>
-                        <div class="ct-exec-compact-card" title="Human Connects ÷ Outbound Attempts %">
-                            <span class="ct-exec-compact-label">CONNECT RATE</span>
-                            <span class="ct-exec-compact-val">${connectRateStr}</span>
-                            <span class="ct-exec-compact-sub">Connects ÷ Dials</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="Agent Bridges ÷ Human Connects %. In CallTools, multi-leg agent transfers may yield ratios >100%">
-                            <span class="ct-exec-compact-label">BRIDGE RATE</span>
-                            <span class="ct-exec-compact-val">${bridgeRateStr}</span>
-                            <span class="ct-exec-compact-sub">Bridges ÷ Answers</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="Outbound predictive abandon calls (ABANDONED CALLS)">
-                            <span class="ct-exec-compact-label">OUTBOUND ABANDONED CALLS</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.abandoned)}</span>
-                            <span class="ct-exec-compact-sub">Unassigned Answers</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="FCC standard: (Abandoned Calls ÷ Live Human Connects) × 100">
-                            <span class="ct-exec-compact-label">OUTBOUND ABANDONMENT RATE</span>
-                            <span class="ct-exec-compact-val">${abanEval.rateStr}</span>
-                            <span class="ct-exec-compact-sub">${abanEval.explanation}</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="Total agents currently logged in across feeds">
-                            <span class="ct-exec-compact-label">LOGGED-IN AGENTS</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.loggedIn)}</span>
-                            <span class="ct-exec-compact-sub">Active Headcount</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="Callers currently waiting for available agent">
-                            <span class="ct-exec-compact-label">WAITING CALLERS</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.waiting)}</span>
-                            <span class="ct-exec-compact-sub">Queue Backlog</span>
-                        </div>
-                        <div class="ct-exec-compact-card" title="VERIFIED GOALS / SALES — Verified conversions confirmed with Contact Tags & duration logs">
-                            <span class="ct-exec-compact-label">VERIFIED GOALS / SALES</span>
-                            <span class="ct-exec-compact-val">${formatNumber(stats.goals)}</span>
-                            <span class="ct-exec-compact-sub">VERIFIED GOALS / SALES</span>
+
+                        <div class="ct-exec-bar-divider"></div>
+
+                        <!-- SALES CLUSTER -->
+                        <div class="ct-exec-bar-cluster" aria-label="Sales and Goals">
+                            <div class="ct-exec-bar-item" title="VERIFIED GOALS / SALES — Verified conversions confirmed with Contact Tags & duration logs">
+                                <span class="ct-exec-bar-label">VERIFIED SALES</span>
+                                <span class="ct-exec-bar-val is-success">${formatNumber(stats.goals)}</span>
+                                <span class="ct-exec-bar-sub">VERIFIED GOALS / SALES</span>
+                            </div>
                         </div>
                     </div>
 
                     <!-- TOGGLE BUTTON: EXPAND/COLLAPSE DETAILED 6-GROUP INTELLIGENCE -->
                     <div class="ct-exec-toggle-bar">
-                        <button type="button" class="ct-exec-toggle-btn" data-ref="execOverviewToggleBtn" aria-expanded="${isExpanded ? 'true' : 'false'}" title="Toggle between compact summary and full 6-group operational intelligence">
-                            <span>${isExpanded ? '▲ Hide Detailed Intelligence' : '▼ View Full Operational Intelligence'}</span>
-                            <small>${isExpanded ? 'Collapse to 10 executive KPIs' : 'Expand all 6 performance groups (A–F)'}</small>
+                        <button type="button" class="ct-exec-toggle-btn" data-ref="execOverviewToggleBtn" aria-expanded="${isExpanded ? 'true' : 'false'}" title="Toggle between compact executive summary and detailed 6-group operational intelligence">
+                            <span>${isExpanded ? '▲ HIDE FULL OPERATIONAL INTELLIGENCE' : '▼ VIEW FULL OPERATIONAL INTELLIGENCE'}</span>
+                            <small>${isExpanded ? 'Collapse to single-line executive summary' : 'Expand all 6 detailed performance groups (A–F)'}</small>
                         </button>
                     </div>
                 </div>

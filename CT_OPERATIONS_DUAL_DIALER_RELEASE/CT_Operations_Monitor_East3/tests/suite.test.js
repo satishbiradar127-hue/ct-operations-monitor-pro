@@ -9523,20 +9523,19 @@ test("EAST-3 UPGRADE 376: Structured Live Filter Daily Operational Report (Secti
     assert.ok(intelSrc.includes('if (existing && existing.dialsToday !== null && existing.dialsToday > 0)'), "Must guard against overwriting valid active snapshot with empty observation");
 });
 
-test("EAST-3 UPGRADE 377: Executive Overview Compact Mode (10 Key KPIs, Collapsible Groups & LocalStorage Persistence)", () => {
+test("EAST-3 UPGRADE 377: Executive Overview Compact Mode (Single-Line Executive Summary, Collapsible Groups & LocalStorage Persistence)", () => {
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
     const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
 
-    // 1. Verify 10 Key KPI cards in compact summary
+    // 1. Verify Key KPIs in compact summary
     const requiredKpis = [
-        "OUTBOUND ATTEMPTS TODAY",
+        "LOGGED-IN AGENTS",
+        "OUTBOUND DIALS",
         "HUMAN CONNECTS",
         "AGENT BRIDGES",
         "HUMAN CONNECT RATE",
         "AGENT BRIDGE RATE",
         "OUTBOUND ABANDONED CALLS",
-        "OUTBOUND ABANDONMENT RATE",
-        "LOGGED-IN AGENTS",
         "WAITING CALLERS",
         "VERIFIED GOALS / SALES"
     ];
@@ -9546,13 +9545,12 @@ test("EAST-3 UPGRADE 377: Executive Overview Compact Mode (10 Key KPIs, Collapsi
 
     // 2. Verify Toggle Button and default collapsed state
     assert.ok(dashSrc.includes('ct_east3_exec_overview_expanded'), "Must persist expanded/collapsed state to localStorage");
-    assert.ok(dashSrc.includes('▼ View Full Operational Intelligence'), "Must have collapsed toggle text");
-    assert.ok(dashSrc.includes('▲ Hide Detailed Intelligence'), "Must have expanded toggle text");
+    assert.ok(/▼ VIEW FULL OPERATIONAL INTELLIGENCE/i.test(dashSrc) || dashSrc.includes('▼ View Full Operational Intelligence'), "Must have collapsed toggle text");
+    assert.ok(/▲ HIDE FULL OPERATIONAL INTELLIGENCE/i.test(dashSrc) || dashSrc.includes('▲ Hide Detailed Intelligence'), "Must have expanded toggle text");
     assert.ok(dashSrc.includes('ct-exec-groups-container'), "Must wrap detailed groups in collapsible container");
 
     // 3. Verify CSS rules for compact executive summary
-    assert.ok(cssSrc.includes('.ct-exec-compact-summary') || dashSrc.includes('.ct-exec-compact-summary'), "Must have styles for .ct-exec-compact-summary");
-    assert.ok(cssSrc.includes('.ct-exec-compact-grid') || dashSrc.includes('.ct-exec-compact-grid'), "Must have styles for .ct-exec-compact-grid");
+    assert.ok(cssSrc.includes('.ct-exec-single-line-bar') || dashSrc.includes('.ct-exec-single-line-bar'), "Must have styles for .ct-exec-single-line-bar");
 });
 
 test("EAST-3 UPGRADE 378: Live Filter Inventory Dedicated GOALS Column & Per-Filter Attribution", () => {
