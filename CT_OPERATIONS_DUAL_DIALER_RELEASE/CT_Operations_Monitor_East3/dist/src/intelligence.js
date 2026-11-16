@@ -4046,8 +4046,10 @@
                         infoFlags.push(`Duration differs by ${durationDeltaSec}s (within 30s ring/bridge allowance)`);
                     }
                 }
-                if (shortDurationSignal && !(reviewOverride && reviewOverride.decision === "INCLUDE")) {
+                if (shortDurationSignal && !(reviewOverride && reviewOverride.decision === "INCLUDE") && !ev.larGoalMatched && !ev.isVerifiedOperationalGoal) {
                     holdReasons.push(`Short duration (${ev.durationText} <= ${pol.shortDurationReviewSec}s configurable review signal)`);
+                } else if (shortDurationSignal) {
+                    infoFlags.push(`Short duration (${ev.durationText} <= ${pol.shortDurationReviewSec}s — verified operational sale credited on Live Agent Report)`);
                 }
             }
             if (!roomInfo.valid) {

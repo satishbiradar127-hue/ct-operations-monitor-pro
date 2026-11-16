@@ -11,15 +11,16 @@ const e3Src = path.join(e3Dir, 'src');
 const e3Dist = path.join(e3Dir, 'dist');
 const e3DistSrc = path.join(e3Dist, 'src');
 
-// 1. Sync root src/* into EAST-3 unpacked src/
+// 1. Sync updated dashboard and intelligence components into EAST-3 unpacked src/
 fs.mkdirSync(e3Src, { recursive: true });
-for (const entry of fs.readdirSync(rootSrc)) {
+const sharedFiles = ['dashboard.js', 'dashboard.css', 'intelligence.js'];
+for (const entry of sharedFiles) {
     const srcFile = path.join(rootSrc, entry);
-    if (fs.statSync(srcFile).isFile()) {
+    if (fs.existsSync(srcFile) && fs.statSync(srcFile).isFile()) {
         fs.copyFileSync(srcFile, path.join(e3Src, entry));
     }
 }
-console.log('Synced root src/* -> CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3/src/');
+console.log('Synced shared root src components -> CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3/src/');
 
 // 2. Sync manifest.json + src/* into dist/ strictly inside EAST-3 (src === dist parity)
 fs.mkdirSync(e3DistSrc, { recursive: true });

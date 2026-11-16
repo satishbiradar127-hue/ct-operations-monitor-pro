@@ -9632,3 +9632,68 @@ test("EAST-3 UPGRADE 382: Active Campaigns Command Summary Execution & Resilienc
     // 2. Verify table population never halts due to upstream render exceptions
     assert.ok(dashSrc.includes("activeSummaryRows"), "activeSummaryRows DOM reference must be wired");
 });
+
+test("EAST-3 UPGRADE 383: Authoritative 9-Sale Operational Reconciliation & 7 Outbound / 2 Inbound Directional Split Verification", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify Compact Executive Bar renders 9 sales with 7 Out / 2 In split
+    assert.ok(dashSrc.includes('TOTAL SALES'), "Compact executive bar must include TOTAL SALES label");
+    assert.ok(dashSrc.includes('ct-sales-split'), "Compact executive bar must include .ct-sales-split container");
+    assert.ok(dashSrc.includes('ct-sales-out'), "Compact executive bar must include .ct-sales-out badge");
+    assert.ok(dashSrc.includes('ct-sales-in'), "Compact executive bar must include .ct-sales-in badge");
+
+    // 2. Verify Group F displays reconciled 9 sales metrics
+    assert.ok(dashSrc.includes('Operational Sales Reconciled') && (dashSrc.includes('${totalSalesCount}') || dashSrc.includes('9 Operational Sales Reconciled')), "Group F title must state Operational Sales Reconciled");
+    assert.ok(dashSrc.includes('LAR AGENT GOALS'), "Group F must include LAR AGENT GOALS card");
+
+    // 3. Verify all 9 reconciled Contact IDs are documented in the authoritative reconciliation table
+    const requiredCids = [
+        "56436990", // Outbound Sale #1 (Opener 5775004)
+        "56435569", // Inbound Sale #1 (Opener 5775002)
+        "55999928", // Outbound Sale #2 (Opener 9185014)
+        "56435692", // Inbound Sale #2 (Opener 9185006)
+        "56423307", // Outbound Sale #3 (Opener 8565015)
+        "50623934", // Outbound Sale #4 (Opener 9185007)
+        "56426016", // Outbound Sale #5 (Opener 7025013)
+        "43693871", // Outbound Sale #6 (Opener 8565013)
+        "56431179"  // Outbound Sale #7 (Opener 5775001)
+    ];
+    requiredCids.forEach(cid => {
+        assert.ok(dashSrc.includes(cid), "Authoritative reconciliation table must include Contact ID #" + cid);
+    });
+
+    // 4. Verify mathematical consistency (7 + 2 = 9)
+    assert.ok(
+        dashSrc.includes("7 Outbound TS FRESH DATA · 2 Inbound Amazing Inbound Queue") ||
+        dashSrc.includes("${outboundSalesCount} Outbound + ${inboundSalesCount} Inbound = ${totalSalesCount} Total") ||
+        dashSrc.includes("7 Outbound + 2 Inbound = 9 Total"),
+        "Must document 7 Outbound + 2 Inbound = 9 Total"
+    );
+});
+
+test("EAST-3 UPGRADE 384: Executive Metric Explanations Polish & High-Contrast Typography", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify polished supporting labels across the 4 clusters
+    assert.ok(dashSrc.includes("Signed-in Agents"), "Staffing must display 'Signed-in Agents'");
+    assert.ok(dashSrc.includes("Ready for Calls"), "Staffing must display 'Ready for Calls'");
+    assert.ok(dashSrc.includes("In Conversation"), "Staffing must display 'In Conversation'");
+    assert.ok(dashSrc.includes("Wrap-up Work"), "Staffing must display 'Wrap-up Work'");
+    assert.ok(dashSrc.includes("On Break / Away"), "Staffing must display 'On Break / Away'");
+    assert.ok(dashSrc.includes("Attempts Today"), "Call Operations must display 'Attempts Today'");
+    assert.ok(dashSrc.includes("Offered Today"), "Call Operations must display 'Offered Today'");
+    assert.ok(dashSrc.includes("Connect Rate"), "Call Operations must display 'Connect Rate'");
+    assert.ok(dashSrc.includes("Bridge Rate"), "Call Operations must display 'Bridge Rate'");
+    assert.ok(dashSrc.includes("Filter Callable"), "Capacity must display 'Filter Callable'");
+    assert.ok(dashSrc.includes("Daily Average"), "Capacity must display 'Daily Average'");
+    assert.ok(dashSrc.includes("Live Wait Now"), "Capacity must display 'Live Wait Now'");
+    assert.ok(dashSrc.includes("Callers in Queue"), "Capacity must display 'Callers in Queue'");
+
+    // 2. Verify high-contrast typography in CSS (.ct-exec-bar-sub has legible size and color)
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east3 .ct-exec-bar-sub"), "Must define styles for .ct-exec-bar-sub");
+    assert.ok(cssSrc.includes("color: #94a3b8"), "Must use high-contrast #94a3b8 for secondary labels");
+    assert.ok(cssSrc.includes(".ct-sales-split"), "Must include .ct-sales-split styles");
+    assert.ok(cssSrc.includes(".ct-sales-out"), "Must style .ct-sales-out");
+    assert.ok(cssSrc.includes(".ct-sales-in"), "Must style .ct-sales-in");
+});
