@@ -248,6 +248,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         lastRecoveryReason: "",
         layout: readLayout(),
         focusPanelsCollapsed: readStorage("ct_east3_focus_panels_collapsed", "0") === "1",
+        execOverviewExpanded: readStorage("ct_east3_exec_overview_expanded", "0") === "1",
         manualOrder: readCampaignOrder(),
         lastUpdated: null,
         pendingRender: 0,
@@ -2888,6 +2889,87 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             @media (max-width: 760px) { #${DASHBOARD_ID} .ct-zoom-controls { display:none; } }
 
             
+            /* EXECUTIVE OVERVIEW COMPACT SUMMARY & TOGGLE BAR */
+            #${DASHBOARD_ID} .ct-exec-compact-summary { margin-bottom: 12px; }
+            #${DASHBOARD_ID} .ct-exec-compact-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+            @media (max-width: 1200px) { #${DASHBOARD_ID} .ct-exec-compact-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+            @media (max-width: 800px) { #${DASHBOARD_ID} .ct-exec-compact-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+            @media (max-width: 500px) { #${DASHBOARD_ID} .ct-exec-compact-grid { grid-template-columns: 1fr; } }
+
+            #${DASHBOARD_ID} .ct-exec-compact-card {
+                background: rgba(15, 23, 42, 0.78);
+                border: 1px solid rgba(148, 163, 184, 0.25);
+                border-radius: 8px;
+                padding: 8px 10px;
+                display: flex;
+                flex-direction: column;
+                justify-content: center;
+                transition: border-color .15s ease, background .15s ease;
+                min-height: 58px;
+            }
+            #${DASHBOARD_ID} .ct-exec-compact-card:hover {
+                border-color: rgba(96, 165, 250, 0.45);
+                background: rgba(30, 41, 59, 0.85);
+            }
+            #${DASHBOARD_ID} .ct-exec-compact-label {
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: .05em;
+                color: #94a3b8;
+                text-transform: uppercase;
+                margin-bottom: 3px;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            #${DASHBOARD_ID} .ct-exec-compact-val {
+                font-size: 15px;
+                font-weight: 900;
+                letter-spacing: .02em;
+                color: #f8fafc;
+                line-height: 1.2;
+            }
+            #${DASHBOARD_ID} .ct-exec-compact-sub {
+                font-size: 9px;
+                color: #64748b;
+                margin-top: 2px;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            #${DASHBOARD_ID} .ct-exec-toggle-bar {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                margin: 6px 0 10px;
+            }
+            #${DASHBOARD_ID} .ct-exec-toggle-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                padding: 6px 16px;
+                background: rgba(30, 41, 59, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.35);
+                border-radius: 7px;
+                color: #93c5fd;
+                font-size: 11px;
+                font-weight: 700;
+                cursor: pointer;
+                transition: all .15s ease;
+            }
+            #${DASHBOARD_ID} .ct-exec-toggle-btn:hover {
+                background: rgba(51, 65, 85, 0.95);
+                border-color: #60a5fa;
+                color: #fff;
+                box-shadow: 0 2px 10px rgba(59, 130, 246, 0.25);
+            }
+            #${DASHBOARD_ID} .ct-exec-toggle-btn small {
+                color: #94a3b8;
+                font-size: 10px;
+                font-weight: 500;
+            }
+
             /* ENTERPRISE INTELLIGENCE EXECUTIVE OVERVIEW 6-GROUP ARCHITECTURE */
             #${DASHBOARD_ID} .ct-exec-groups-container { display:grid; gap:12px; margin-bottom:12px; }
             #${DASHBOARD_ID} .ct-exec-group-box { background:rgba(15,23,42,.65); border:1px solid rgba(148,163,184,.22); border-radius:9px; padding:10px 12px; box-shadow:0 4px 14px rgba(0,0,0,.15); }
@@ -3884,6 +3966,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                                     <th class="is-num">DIALS TODAY</th>
                                                     <th class="is-num">HUMAN CONNECTS</th>
                                                     <th class="is-num">CONNECT RATE</th>
+                                                    <th class="is-num">GOALS</th>
                                                     <th>PERFORMANCE ASSESSMENT</th>
                                                     <th>LAST RUN</th>
                                                     <th>REPORT</th>
@@ -3891,7 +3974,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                                 </tr>
                                             </thead>
                                             <tbody data-ref="lfiInventoryTableBody">
-                                                <tr><td colspan="13" class="ct-lfi-empty">Loading /manager/live-filters inventory…</td></tr>
+                                                <tr><td colspan="15" class="ct-lfi-empty">Loading /manager/live-filters inventory…</td></tr>
                                             </tbody>
                                         </table>
                                     </div>
@@ -4596,6 +4679,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
         if (refs.reportsCenter) {
             refs.reportsCenter.addEventListener("click", async function (event) {
+                const execToggle = event.target.closest(".ct-exec-toggle-btn") || event.target.closest("[data-ref=\"execOverviewToggleBtn\"]");
+                if (execToggle) {
+                    event.preventDefault();
+                    state.execOverviewExpanded = !state.execOverviewExpanded;
+                    writeStorage("ct_east3_exec_overview_expanded", state.execOverviewExpanded ? "1" : "0");
+                    renderReportsCenter();
+                    return;
+                }
                 const tabBtn = event.target.closest("[data-reports-tab]");
                 if (tabBtn) {
                     event.preventDefault();
@@ -6556,9 +6647,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
             const lfiSummary = (lfi && lfi.summary) ? lfi.summary : null;
 
-            const perfAssessment = isPreProduction ? "NOT YET ASSESSABLE" : (stats.connected >= 10 ? "NORMAL PACING" : "INITIAL OBSERVATION");
-            const perfBadgeCls = isPreProduction ? "is-waiting" : "is-live";
-
             let nyDate = "Today";
             try {
                 nyDate = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", year: "numeric", month: "short", day: "numeric" }) + " (ET)";
@@ -6568,6 +6656,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
             const sampleConfidenceStr = stats.dials >= 30 ? "CONFIDENT (N≥30)" : ("INITIAL (" + stats.dials + "/30)");
             const unansweredCount = Math.max(0, stats.dials - stats.connected);
+            const isExpanded = Boolean(state.execOverviewExpanded);
 
             html = `
                 <div class="ct-reports-overview-strip">
@@ -6589,7 +6678,72 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
 
-                <div class="ct-exec-groups-container">
+                <!-- COMPACT EXECUTIVE SUMMARY (10 CORE LIVE METRICS — ALWAYS VISIBLE) -->
+                <div class="ct-exec-compact-summary">
+                    <div class="ct-exec-compact-grid">
+                        <div class="ct-exec-compact-card" title="Total continuous outbound dials recorded on CallTools today (OUTBOUND ATTEMPTS)">
+                            <span class="ct-exec-compact-label">OUTBOUND ATTEMPTS TODAY</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.dials)}</span>
+                            <span class="ct-exec-compact-sub">OUTBOUND ATTEMPTS</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Verified customer answers detected by CallTools AMD (HUMAN CONNECTS)">
+                            <span class="ct-exec-compact-label">HUMAN CONNECTS</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.connected)}</span>
+                            <span class="ct-exec-compact-sub">Customer Answers</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Outbound calls bridged/transferred to live agents (AGENT CONNECTS). Agent Bridges can legitimately exceed Human Connects in CallTools due to multi-agent transfers and legs.">
+                            <span class="ct-exec-compact-label">AGENT BRIDGES</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.agentConnect)}</span>
+                            <span class="ct-exec-compact-sub">AGENT CONNECTS</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Human Connects ÷ Outbound Attempts %">
+                            <span class="ct-exec-compact-label">CONNECT RATE</span>
+                            <span class="ct-exec-compact-val">${connectRateStr}</span>
+                            <span class="ct-exec-compact-sub">Connects ÷ Dials</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Agent Bridges ÷ Human Connects %. In CallTools, multi-leg agent transfers may yield ratios >100%">
+                            <span class="ct-exec-compact-label">BRIDGE RATE</span>
+                            <span class="ct-exec-compact-val">${bridgeRateStr}</span>
+                            <span class="ct-exec-compact-sub">Bridges ÷ Answers</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Outbound predictive abandon calls (ABANDONED CALLS)">
+                            <span class="ct-exec-compact-label">OUTBOUND ABANDONED CALLS</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.abandoned)}</span>
+                            <span class="ct-exec-compact-sub">Unassigned Answers</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="FCC standard: (Abandoned Calls ÷ Live Human Connects) × 100">
+                            <span class="ct-exec-compact-label">OUTBOUND ABANDONMENT RATE</span>
+                            <span class="ct-exec-compact-val">${abanEval.rateStr}</span>
+                            <span class="ct-exec-compact-sub">${abanEval.explanation}</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Total agents currently logged in across feeds">
+                            <span class="ct-exec-compact-label">LOGGED-IN AGENTS</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.loggedIn)}</span>
+                            <span class="ct-exec-compact-sub">Active Headcount</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="Callers currently waiting for available agent">
+                            <span class="ct-exec-compact-label">WAITING CALLERS</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.waiting)}</span>
+                            <span class="ct-exec-compact-sub">Queue Backlog</span>
+                        </div>
+                        <div class="ct-exec-compact-card" title="VERIFIED GOALS / SALES — Verified conversions confirmed with Contact Tags & duration logs">
+                            <span class="ct-exec-compact-label">VERIFIED GOALS / SALES</span>
+                            <span class="ct-exec-compact-val">${formatNumber(stats.goals)}</span>
+                            <span class="ct-exec-compact-sub">VERIFIED GOALS / SALES</span>
+                        </div>
+                    </div>
+
+                    <!-- TOGGLE BUTTON: EXPAND/COLLAPSE DETAILED 6-GROUP INTELLIGENCE -->
+                    <div class="ct-exec-toggle-bar">
+                        <button type="button" class="ct-exec-toggle-btn" data-ref="execOverviewToggleBtn" aria-expanded="${isExpanded ? 'true' : 'false'}" title="Toggle between compact summary and full 6-group operational intelligence">
+                            <span>${isExpanded ? '▲ Hide Detailed Intelligence' : '▼ View Full Operational Intelligence'}</span>
+                            <small>${isExpanded ? 'Collapse to 10 executive KPIs' : 'Expand all 6 performance groups (A–F)'}</small>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 6-GROUP DETAILED OPERATIONAL INTELLIGENCE CONTAINER -->
+                <div class="ct-exec-groups-container" data-ref="execGroupsContainer" style="display:${isExpanded ? 'grid' : 'none'};">
                     <!-- Group A: OUTBOUND VOLUME -->
                     <div class="ct-exec-group-box">
                         <div class="ct-exec-group-title">
@@ -6598,22 +6752,22 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <small>Outbound dialing activity · current reporting period</small>
                         </div>
                         <div class="ct-exec-grid-4">
-                            <div class="ct-reports-kpi-card" title="Total continuous outbound dials recorded on CallTools today">
+                            <div class="ct-reports-kpi-card" title="Total continuous outbound dials recorded on CallTools today (OUTBOUND ATTEMPTS)">
                                 <div class="ct-reports-kpi-label">ATTEMPTS TODAY</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.dials)}</div>
-                                <div class="ct-reports-kpi-sub">Outbound Dials</div>
+                                <div class="ct-reports-kpi-sub">OUTBOUND ATTEMPTS</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Verified human answered connects across campaigns">
+                            <div class="ct-reports-kpi-card" title="Verified human answered connects across campaigns (HUMAN CONNECTS)">
                                 <div class="ct-reports-kpi-label">HUMAN CONNECTS</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div>
                                 <div class="ct-reports-kpi-sub">Customer Answers</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Outbound human connects bridged to a live agent">
+                            <div class="ct-reports-kpi-card" title="Calls Outbound To Agents (AGENT CONNECTS). In native CallTools, Agent Bridges may exceed Human Connects due to multi-agent transfers/legs.">
                                 <div class="ct-reports-kpi-label">AGENT BRIDGES</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.agentConnect)}</div>
-                                <div class="ct-reports-kpi-sub">Bridged to Agent</div>
+                                <div class="ct-reports-kpi-sub">AGENT CONNECTS</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Dialed attempts not answered by a live human (Rings, Busy, Voicemail, Failed)">
+                            <div class="ct-reports-kpi-card" title="Outbound attempts without human connect: Machine (AMD), No Answer, Busy, Failed, In-Flight">
                                 <div class="ct-reports-kpi-label">UNANSWERED / OTHER</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(unansweredCount)}</div>
                                 <div class="ct-reports-kpi-sub">No Human Connect</div>
@@ -6634,7 +6788,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <div class="ct-reports-kpi-val">${connectRateStr}</div>
                                 <div class="ct-reports-kpi-sub">Connects ÷ Dials</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Agent Bridges ÷ Human Connects %">
+                            <div class="ct-reports-kpi-card" title="Agent Bridges ÷ Human Connects %. Note: Ratio >100% is authentic CallTools telemetry reflecting multi-leg agent transfers">
                                 <div class="ct-reports-kpi-label">AGENT BRIDGE RATE</div>
                                 <div class="ct-reports-kpi-val">${bridgeRateStr}</div>
                                 <div class="ct-reports-kpi-sub">Bridges ÷ Answers</div>
@@ -6660,10 +6814,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <small>FCC/FTC Telephony compliance · human connect denominator · queue abandonment</small>
                         </div>
                         <div class="ct-exec-grid-4">
-                            <div class="ct-reports-kpi-card" title="Outbound predictive abandon calls">
+                            <div class="ct-reports-kpi-card" title="Outbound predictive abandon calls (ABANDONED CALLS)">
                                 <div class="ct-reports-kpi-label">OUTBOUND ABANDONS</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.abandoned)}</div>
-                                <div class="ct-reports-kpi-sub">Unassigned Human Answers</div>
+                                <div class="ct-reports-kpi-sub">ABANDONED CALLS</div>
                             </div>
                             <div class="ct-reports-kpi-card" title="FCC standard: (Abandoned Calls ÷ Live Human Connects) × 100">
                                 <div class="ct-reports-kpi-label">OUTBOUND ABAN RATE</div>
@@ -6722,20 +6876,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <small>Callable lead inventory · filter availability · runway estimation</small>
                         </div>
                         <div class="ct-exec-grid-4">
-                            <div class="ct-reports-kpi-card" title="Total contacts currently queued on monitored campaigns">
+                            <div class="ct-reports-kpi-card" title="Campaign Lead Pool: Sourced from native Campaigns table total_saved_contact_count (CALLABLE CONTACT POOL)">
                                 <div class="ct-reports-kpi-label">CAMPAIGN LEAD POOL</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div>
                                 <div class="ct-reports-kpi-sub">CALLABLE CONTACT POOL</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Callable leads in active Live Filters (timezone & DNC compliant)">
+                            <div class="ct-reports-kpi-card" title="Filter Available Leads: Contacts callable right now in active filter after timezone and DNC suppression">
                                 <div class="ct-reports-kpi-label">FILTER AVAILABLE LEADS</div>
                                 <div class="ct-reports-kpi-val">${lfiSummary ? formatNumber(lfiSummary.availableContacts) : "—"}</div>
                                 <div class="ct-reports-kpi-sub">Callable Now in Filters</div>
                             </div>
-                            <div class="ct-reports-kpi-card" title="Total contacts matching active filter rules (all timezones)">
+                            <div class="ct-reports-kpi-card" title="Filter Total Matches: Total matching demographic contacts across all timezones">
                                 <div class="ct-reports-kpi-label">FILTER TOTAL MATCHES</div>
                                 <div class="ct-reports-kpi-val">${lfiSummary ? formatNumber(lfiSummary.totalMatchingContacts || lfiSummary.availableContacts) : "—"}</div>
-                                <div class="ct-reports-kpi-sub">Raw Filter Matching Contacts</div>
+                                <div class="ct-reports-kpi-sub">Raw Demographic Matches</div>
                             </div>
                             <div class="ct-reports-kpi-card" title="Projected duration until callable lead exhaustion">
                                 <div class="ct-reports-kpi-label">ESTIMATED RUNWAY</div>
@@ -6753,7 +6907,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <small>Evidence-based conversion · verified goals · cross-feed reconciliation</small>
                         </div>
                         <div class="ct-exec-grid-4">
-                            <div class="ct-reports-kpi-card" title="Verified conversions confirmed with Contact Tags & duration logs">
+                            <div class="ct-reports-kpi-card" title="VERIFIED GOALS / SALES — Verified conversions confirmed with Contact Tags & duration logs">
                                 <div class="ct-reports-kpi-label">VERIFIED SALES</div>
                                 <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
                                 <div class="ct-reports-kpi-sub">VERIFIED GOALS / SALES</div>
@@ -6771,7 +6925,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <div class="ct-reports-kpi-card" title="Attribution evidence status">
                                 <div class="ct-reports-kpi-label">ATTRIBUTION STATUS</div>
                                 <div class="ct-reports-kpi-val">VERIFIED</div>
-                                <div class="ct-reports-kpi-sub">Evidence-Based Attribution</div>
+                                <div class="ct-reports-kpi-sub">ACTIVE CAMPAIGNS & Evidence-Based</div>
                             </div>
                         </div>
                     </div>
@@ -6790,6 +6944,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
             `;
+        
         } else if (tab === "filter-reports") {
             const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
             const lfiSummary = (lfi && lfi.summary) ? lfi.summary : { totalFilters: 0, activeFilters: 0, inactiveFilters: 0, availableContacts: 0, runningCampaigns: 0, verifiedConfigs: 0 };
@@ -10991,11 +11146,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (refs.lfiInventoryTableBody) {
             let nextInvHtml = "";
             if (!health.hasInventory && inventory.length === 0) {
-                nextInvHtml = '<tr><td colspan="13" class="ct-lfi-empty">Inventory has not loaded yet. Background observer is reading /manager/live-filters…</td></tr>';
+                nextInvHtml = '<tr><td colspan="15" class="ct-lfi-empty">Inventory has not loaded yet. Background observer is reading /manager/live-filters…</td></tr>';
             } else if (filteredInventory.length === 0) {
                 nextInvHtml = invQuery
-                    ? '<tr><td colspan="13" class="ct-lfi-empty">No live filters match search "' + escapeHtml(state.lfiInventorySearch) + '" in ' + escapeHtml(currentInvView.toUpperCase()) + ' view (' + statusFilteredInventory.length + ' in status tab). Clear search or switch status tab.</td></tr>'
-                    : '<tr><td colspan="13" class="ct-lfi-empty">No ' + escapeHtml(currentInvView.toUpperCase()) + ' live filters match this view (' + inventory.length + ' total filters exist in inventory). Select ALL or another filter tab to inspect.</td></tr>';
+                    ? '<tr><td colspan="15" class="ct-lfi-empty">No live filters match search "' + escapeHtml(state.lfiInventorySearch) + '" in ' + escapeHtml(currentInvView.toUpperCase()) + ' view (' + statusFilteredInventory.length + ' in status tab). Clear search or switch status tab.</td></tr>'
+                    : '<tr><td colspan="15" class="ct-lfi-empty">No ' + escapeHtml(currentInvView.toUpperCase()) + ' live filters match this view (' + inventory.length + ' total filters exist in inventory). Select ALL or another filter tab to inspect.</td></tr>';
             } else {
                 nextInvHtml = filteredInventory.map(function (f, idx) {
                     const rowKey = String(f.filterKey || f.id || f.name || idx);
@@ -11029,6 +11184,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         : '<span class="ct-lfi-unavail-label">' + escapeHtml(f.dialsState === "CONFLICT" ? "CONFLICT" : "NOT AVAILABLE") + '</span>';
 
                     let rateCell = '<span class="ct-lfi-unavail-label">NOT AVAILABLE</span>';
+                    const goalsCell = (f.goalsState === "UNVERIFIED")
+                        ? '<span class="ct-lfi-unavail-label" title="Goals attribution cannot be verified">NOT VERIFIED</span>'
+                        : (f.goalsToday !== null && f.goalsToday !== undefined)
+                            ? '<span class="ct-lfi-num-strong" title="Attributable verified goals on assigned campaigns">' + escapeHtml(formatNumber(f.goalsToday)) + '</span>' + (f.goalsToday > 0 ? '<div class="ct-lfi-filter-submeta">verified</div>' : '')
+                            : (f.dialsState === "NOT AVAILABLE" || f.runsState === "NOT AVAILABLE")
+                                ? '<span class="ct-lfi-unavail-label" title="Daily ledger started mid-day; earlier goals unavailable">NOT AVAILABLE</span>'
+                                : '<span class="ct-lfi-empty-val">—</span>';
                     if (f.dialsState === "CONFLICT") {
                         rateCell = '<span class="ct-lfi-unavail-label">CONFLICT</span>';
                     } else if (f.connectRate !== null && f.connectRate !== undefined) {
@@ -11060,6 +11222,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '<td class="ct-lfi-nowrap is-num">' + dialsCell + '</td>' +
                         '<td class="ct-lfi-nowrap is-num">' + humanCell + '</td>' +
                         '<td class="ct-lfi-nowrap is-num">' + rateCell + '</td>' +
+                        '<td class="ct-lfi-nowrap is-num">' + goalsCell + '</td>' +
                         '<td class="ct-lfi-perf-cell" title="' + escapeHtml(f.performanceReason || "") + '"><span class="ct-lfi-badge ' + escapeHtml(f.performanceTone || "is-neutral") + '">' + escapeHtml(f.performanceClass || "NOT AVAILABLE") + '</span>' + (perfSub ? '<div class="ct-lfi-perf-sub">' + escapeHtml(perfSub) + '</div>' : '') + '</td>' +
                         '<td class="ct-lfi-nowrap" title="Last observed run timestamp">' + escapeHtml(f.lastRunTimeStr || "Never today") + '</td>' +
                         '<td class="ct-lfi-nowrap"><button type="button" class="ct-btn ct-btn-text ct-lfi-report-btn" data-lfi-report-key="' + escapeHtml(rowKey) + '" title="Open 25-point Live Filter Operational Report">Show Report</button></td>' +

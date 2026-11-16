@@ -1296,6 +1296,7 @@
                 agg.runsToday += 1;
                 agg.dialsToday += Number(ep.attributedDials || 0);
                 agg.humanConnectsToday += Number(ep.attributedHuman || 0);
+                agg.goalsToday += Number(ep.attributedGoals || ep.goalsToday || 0);
                 agg.coldStartPreObsDials += Number(ep.coldStartPreObsDials || 0);
                 agg.unattributedGapDials += Number(ep.unattributedGapDials || 0);
                 if (ep.status === "OPEN") agg.openCount += 1;

@@ -9522,3 +9522,73 @@ test("EAST-3 UPGRADE 376: Structured Live Filter Daily Operational Report (Secti
     // 2. Verify anti-overwrite snapshot guard in intelligence.js
     assert.ok(intelSrc.includes('if (existing && existing.dialsToday !== null && existing.dialsToday > 0)'), "Must guard against overwriting valid active snapshot with empty observation");
 });
+
+test("EAST-3 UPGRADE 377: Executive Overview Compact Mode (10 Key KPIs, Collapsible Groups & LocalStorage Persistence)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify 10 Key KPI cards in compact summary
+    const requiredKpis = [
+        "OUTBOUND ATTEMPTS TODAY",
+        "HUMAN CONNECTS",
+        "AGENT BRIDGES",
+        "HUMAN CONNECT RATE",
+        "AGENT BRIDGE RATE",
+        "OUTBOUND ABANDONED CALLS",
+        "OUTBOUND ABANDONMENT RATE",
+        "LOGGED-IN AGENTS",
+        "WAITING CALLERS",
+        "VERIFIED GOALS / SALES"
+    ];
+    requiredKpis.forEach(kpi => {
+        assert.ok(dashSrc.includes(kpi), "Executive Overview compact summary must display KPI: " + kpi);
+    });
+
+    // 2. Verify Toggle Button and default collapsed state
+    assert.ok(dashSrc.includes('ct_east3_exec_overview_expanded'), "Must persist expanded/collapsed state to localStorage");
+    assert.ok(dashSrc.includes('▼ View Full Operational Intelligence'), "Must have collapsed toggle text");
+    assert.ok(dashSrc.includes('▲ Hide Detailed Intelligence'), "Must have expanded toggle text");
+    assert.ok(dashSrc.includes('ct-exec-groups-container'), "Must wrap detailed groups in collapsible container");
+
+    // 3. Verify CSS rules for compact executive summary
+    assert.ok(cssSrc.includes('.ct-exec-compact-summary') || dashSrc.includes('.ct-exec-compact-summary'), "Must have styles for .ct-exec-compact-summary");
+    assert.ok(cssSrc.includes('.ct-exec-compact-grid') || dashSrc.includes('.ct-exec-compact-grid'), "Must have styles for .ct-exec-compact-grid");
+});
+
+test("EAST-3 UPGRADE 378: Live Filter Inventory Dedicated GOALS Column & Per-Filter Attribution", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const intelSrc = fs.readFileSync(path.resolve(__dirname, "../src/intelligence.js"), "utf8");
+
+    // 1. Verify GOALS column header exists and is placed before PERFORMANCE ASSESSMENT
+    const goalsHeaderIdx = dashSrc.indexOf('<th class="is-num">GOALS</th>');
+    const perfHeaderIdx = dashSrc.indexOf('<th>PERFORMANCE ASSESSMENT</th>');
+    assert.ok(goalsHeaderIdx !== -1, "Live Filter Inventory must include <th class=\"is-num\">GOALS</th>");
+    assert.ok(perfHeaderIdx !== -1, "Live Filter Inventory must include PERFORMANCE ASSESSMENT");
+    assert.ok(goalsHeaderIdx < perfHeaderIdx, "GOALS column must precede PERFORMANCE ASSESSMENT");
+
+    // 2. Verify goalsCell rendering logic handles verified goals vs NOT AVAILABLE
+    assert.ok(dashSrc.includes('goalsCell'), "Must compute goalsCell per filter row");
+    assert.ok(dashSrc.includes('NOT AVAILABLE'), "Must display NOT AVAILABLE when attribution is mid-day or unavailable");
+
+    // 3. Verify intelligence tracking aggregates goalsToday
+    assert.ok(intelSrc.includes('agg.goalsToday +='), "Intelligence engine must aggregate goalsToday per filter");
+});
+
+test("EAST-3 UPGRADE 379: Reconciled Metric Governance (Agent Bridges > Human Connects Explanation, Scope & 3 Lead Metrics)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify multi-leg / transfer transparency explanation for Agent Bridges exceeding Human Connects
+    assert.ok(
+        dashSrc.includes("Native CallTools agent-connected legs") ||
+        dashSrc.includes("Agent Bridges can legitimately exceed Human Connects"),
+        "Must document and preserve authentic CallTools behavior where Agent Bridges exceed Human Connects due to multi-agent transfers"
+    );
+
+    // 2. Verify 3 lead metrics are distinctly delineated
+    assert.ok(dashSrc.includes("CALLABLE CONTACT POOL") || dashSrc.includes("Campaign Lead Pool"), "Must present campaign lead pool");
+    assert.ok(dashSrc.includes("AVAILABLE LEADS") || dashSrc.includes("Filter Available Leads"), "Must present filter available leads");
+    assert.ok(dashSrc.includes("MATCHING CONTACTS") || dashSrc.includes("Total Matching Contacts"), "Must present filter total matches");
+
+    // 3. Verify Outbound vs Inbound separation
+    assert.ok(dashSrc.includes("Inbound Queues") || dashSrc.includes("Inbound Load &amp; Service Health") || dashSrc.includes("Inbound Load & Service Health"), "Must preserve distinct Inbound section");
+});
