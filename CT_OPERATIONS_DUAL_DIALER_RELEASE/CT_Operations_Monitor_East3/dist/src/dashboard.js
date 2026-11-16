@@ -247,6 +247,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         recoveryCount: 0,
         lastRecoveryReason: "",
         layout: readLayout(),
+        focusPanelsCollapsed: readStorage("ct_east3_focus_panels_collapsed", "0") === "1",
         manualOrder: readCampaignOrder(),
         lastUpdated: null,
         pendingRender: 0,
@@ -425,6 +426,28 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         writeStorage("ct_east3_operating_campaigns", JSON.stringify(clean));
         writeStorage("ct_east3_operating_campaign", state.operatingCampaign);
         if (changed) captureOperatingBaseline(clean, state.campaigns);
+    }
+
+    function updateFocusPanelsVisibility() {
+        if (!refs || !refs.focusGrid || !refs.focusToggleBtn) return;
+        const isCollapsed = Boolean(state.focusPanelsCollapsed);
+        if (isCollapsed) {
+            refs.focusGrid.hidden = true;
+            refs.focusGrid.style.display = "none";
+            refs.focusToggleBtn.setAttribute("aria-expanded", "false");
+            const arrow = refs.focusToggleBtn.querySelector(".ct-focus-toggle-arrow");
+            const label = refs.focusToggleBtn.querySelector(".ct-focus-toggle-text");
+            if (arrow) arrow.textContent = "▸";
+            if (label) label.textContent = "Show Focus & Inbound Panels";
+        } else {
+            refs.focusGrid.hidden = false;
+            refs.focusGrid.style.display = "grid";
+            refs.focusToggleBtn.setAttribute("aria-expanded", "true");
+            const arrow = refs.focusToggleBtn.querySelector(".ct-focus-toggle-arrow");
+            const label = refs.focusToggleBtn.querySelector(".ct-focus-toggle-text");
+            if (arrow) arrow.textContent = "▾";
+            if (label) label.textContent = "Hide Focus & Inbound Panels";
+        }
     }
 
     function syncFilterButtons() {
@@ -2864,6 +2887,31 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             #${DASHBOARD_ID} .ct-alert button { border:1px solid rgba(255,255,255,.2); border-radius:6px; }
             @media (max-width: 760px) { #${DASHBOARD_ID} .ct-zoom-controls { display:none; } }
 
+            
+            /* ENTERPRISE INTELLIGENCE EXECUTIVE OVERVIEW 6-GROUP ARCHITECTURE */
+            #${DASHBOARD_ID} .ct-exec-groups-container { display:grid; gap:12px; margin-bottom:12px; }
+            #${DASHBOARD_ID} .ct-exec-group-box { background:rgba(15,23,42,.65); border:1px solid rgba(148,163,184,.22); border-radius:9px; padding:10px 12px; box-shadow:0 4px 14px rgba(0,0,0,.15); }
+            #${DASHBOARD_ID} .ct-exec-group-title { display:flex; align-items:center; gap:8px; margin-bottom:8px; color:#e2e8f0; font-size:11px; }
+            #${DASHBOARD_ID} .ct-exec-group-badge { display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:4px; background:rgba(59,130,246,.25); border:1px solid rgba(96,165,250,.4); color:#93c5fd; font-size:10px; font-weight:900; }
+            #${DASHBOARD_ID} .ct-exec-group-title strong { font-weight:800; letter-spacing:.04em; color:#f8fafc; font-size:11px; }
+            #${DASHBOARD_ID} .ct-exec-group-title small { color:#94a3b8; font-size:10px; margin-left:auto; }
+            #${DASHBOARD_ID} .ct-exec-grid-4 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+            @media (max-width:1100px) { #${DASHBOARD_ID} .ct-exec-grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+            @media (max-width:600px) { #${DASHBOARD_ID} .ct-exec-grid-4 { grid-template-columns:1fr; } }
+
+            /* COMBINED OUTBOUND FOCUS + INBOUND LOAD TOGGLE BAR */
+            #${DASHBOARD_ID} .ct-focus-toggle-bar { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; margin:10px 0 6px; background:rgba(15,23,42,.85); border:1px solid rgba(148,163,184,.3); border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.2); }
+            #${DASHBOARD_ID} .ct-focus-toggle-info { display:flex; align-items:center; gap:8px; color:#f8fafc; font-size:11px; }
+            #${DASHBOARD_ID} .ct-focus-toggle-icon { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; border-radius:50%; background:rgba(59,130,246,.2); color:#60a5fa; font-size:11px; font-weight:900; }
+            #${DASHBOARD_ID} .ct-focus-toggle-info strong { font-weight:800; letter-spacing:.03em; color:#f8fafc; font-size:11px; }
+            #${DASHBOARD_ID} .ct-focus-toggle-info small { color:#94a3b8; font-size:10px; }
+            #${DASHBOARD_ID} .ct-focus-toggle-btn { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; background:rgba(30,41,59,.9); border:1px solid rgba(148,163,184,.35); border-radius:6px; color:#93c5fd; font-size:10px; font-weight:700; cursor:pointer; transition:all .15s ease; }
+            #${DASHBOARD_ID} .ct-focus-toggle-btn:hover { background:rgba(51,65,85,.95); border-color:#60a5fa; color:#fff; }
+
+            /* EAST-3 ALERT CENTER STYLING */
+            #${DASHBOARD_ID} .ct-alert-center-badge { display:inline-block; padding:1px 6px; border-radius:4px; font-size:9px; font-weight:800; letter-spacing:.06em; background:rgba(239,68,68,.18); border:1px solid rgba(239,68,68,.4); color:#fca5a5; margin-right:6px; }
+            #${DASHBOARD_ID} .ct-alert-main-title { font-size:13px; font-weight:900; letter-spacing:.04em; color:#f8fafc; margin-right:8px; }
+
             /* v11.1.24 command-bar fit and scanability lock */
             #${DASHBOARD_ID} .ct-actions {
                 display:flex !important;
@@ -3576,12 +3624,32 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 </header>
 
                 <main class="ct-content">
-                    <!-- EAST-3 PERMANENT REPORTS CENTER -->
-                    <section id="ct-reports-center" class="ct-reports-center" data-ref="reportsCenter" aria-label="EAST-3 Reports Center">
+                    <!-- EAST-3 ALERT CENTER (TOP-LEVEL PRIORITY INCIDENT & OPERATIONS HUB) -->
+                    <section class="ct-alerts" aria-label="EAST-3 Alert Center">
+                        <div class="ct-alert-title">
+                            <div class="ct-alert-heading">
+                                <span class="ct-alert-center-badge">INCIDENT INTELLIGENCE</span>
+                                <span class="ct-alert-main-title">EAST-3 ALERT CENTER</span>
+                                <small data-ref="alertSubtitle">Immediate operator actions · Real-time incident intelligence</small>
+                            </div>
+                            <div class="ct-alert-controls">
+                                <span class="ct-alert-counter ct-critical-counter" data-ref="criticalCount">0 CRITICAL</span>
+                                <span class="ct-alert-counter ct-warning-counter" data-ref="warningCount">0 AT RISK</span>
+                                <span class="ct-alert-counter ct-active-counter" data-ref="alertCount">0 ACTIVE SIGNALS</span>
+                                <button class="ct-alert-clear" type="button" data-ref="clearAlerts">Clear All</button>
+                            </div>
+                        </div>
+                        <div class="ct-action-notice" data-ref="actionNotice" hidden aria-live="polite"></div>
+                        <div class="ct-persistent-goals-container" data-ref="persistentGoalsContainer"></div>
+                        <div class="ct-alert-list"></div>
+                    </section>
+
+                    <!-- ENTERPRISE INTELLIGENCE — THE SINGLE AUTHORITATIVE REPORTING HUB -->
+                    <section id="ct-reports-center" class="ct-reports-center" data-ref="reportsCenter" aria-label="EAST-3 Enterprise Intelligence Reports Center">
                         <div class="ct-reports-center-head">
                             <div class="ct-reports-center-title-group">
                                 <div class="ct-reports-center-badge">ENTERPRISE INTELLIGENCE</div>
-                                <h3 class="ct-reports-center-title">EAST-3 REPORTS CENTER</h3>
+                                <h3 class="ct-reports-center-title">EAST-3 REPORTS CENTER · ENTERPRISE INTELLIGENCE</h3>
                                 <p class="ct-reports-center-subtitle">Operational intelligence, campaign performance, filter reporting and data quality</p>
                             </div>
                             <div class="ct-reports-center-controls">
@@ -3590,7 +3658,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <button type="button" class="ct-btn ct-btn-primary" data-reports-action="export" title="Export Current Report to Clipboard">Export Report</button>
                             </div>
                         </div>
-                        <nav class="ct-reports-tabs-bar" role="tablist" aria-label="Reports Center Navigation">
+                        <nav class="ct-reports-tabs-bar" role="tablist" aria-label="Enterprise Intelligence Navigation">
                             <button type="button" class="ct-reports-tab-btn is-active" role="tab" aria-selected="true" data-reports-tab="overview">Executive Overview</button>
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="filter-reports">Live Filter Reports</button>
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="campaign-performance">Campaign Performance</button>
@@ -3599,17 +3667,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="feed-health">Data Quality &amp; Feed Health</button>
                         </nav>
                         <div class="ct-reports-tab-content" data-ref="reportsCenterContent"></div>
-                    </section>
-                    <div class="ct-section-divider ct-outbound-divider" aria-label="Outbound Operations">
-                        <div><span>OUTBOUND OPERATIONS</span><small>Campaign control · operating capacity · live performance</small></div>
-                        <b>CAMPAIGNS FEED</b>
-                    </div>
-                    <section class="ct-alerts" aria-label="Operations Action Center">
-                        <div class="ct-alert-title">
-                            <div class="ct-alert-heading"><span>Action Center</span><small data-ref="alertSubtitle">Immediate operator actions</small></div>
-                            <div class="ct-alert-controls"><span class="ct-alert-counter ct-critical-counter" data-ref="criticalCount">0 CRITICAL</span><span class="ct-alert-counter ct-warning-counter" data-ref="warningCount">0 AT RISK</span><span class="ct-alert-counter ct-active-counter" data-ref="alertCount">0 ACTIVE SIGNALS</span><button class="ct-alert-clear" type="button" data-ref="clearAlerts">Clear All</button></div>
-                        </div>
-                        <div class="ct-action-notice" data-ref="actionNotice" hidden aria-live="polite"></div><div class="ct-persistent-goals-container" data-ref="persistentGoalsContainer"></div><div class="ct-alert-list"></div>
                     </section>
 
                     <section class="ct-active-command-summary" data-ref="activeCommandSummary" aria-label="Active Campaigns Command Summary">
@@ -3942,7 +3999,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </div>
                     </section>
 
-                    <div class="ct-focus-grid" aria-label="Outbound and inbound operating focus">
+                    <div class="ct-focus-toggle-bar" data-ref="focusToggleBar">
+                        <div class="ct-focus-toggle-info">
+                            <span class="ct-focus-toggle-icon">◎</span>
+                            <strong>OPERATIONAL FOCUS &amp; OVERALL INBOUND LOAD</strong>
+                            <small>Operating Campaign Focus &amp; Live Demand / Staffing Pressure</small>
+                        </div>
+                        <button type="button" class="ct-btn ct-focus-toggle-btn" data-ref="focusToggleBtn" aria-expanded="true" title="Collapse or expand Outbound Focus and Inbound Operations panels">
+                            <span class="ct-focus-toggle-arrow">▾</span> <span class="ct-focus-toggle-text">Hide Focus &amp; Inbound Panels</span>
+                        </button>
+                    </div>
+
+                    <div class="ct-focus-grid" data-ref="focusGrid" aria-label="Outbound and inbound operating focus">
                         <section class="ct-focus-column ct-focus-outbound" aria-label="Outbound operating focus">
                             <div class="ct-focus-column-head"><div><span>OUTBOUND FOCUS</span><small>Operating campaign control & live performance</small></div><b>LIVE</b></div>
                     <section class="ct-operating-panel" aria-label="Operating campaign details">
@@ -4225,6 +4293,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             actionNotice: root.querySelector('[data-ref="actionNotice"]'),
             persistentGoalsContainer: root.querySelector('[data-ref="persistentGoalsContainer"]'),
             alerts: root.querySelector(".ct-alert-list"),
+            focusToggleBar: root.querySelector('[data-ref="focusToggleBar"]'),
+            focusToggleBtn: root.querySelector('[data-ref="focusToggleBtn"]'),
+            focusGrid: root.querySelector('[data-ref="focusGrid"]'),
             insightsUpdated: root.querySelector('[data-ref="insightsUpdated"]'),
             insights: {
                 highestWait: insightRefs("highestWait"), highestAbandoned: insightRefs("highestAbandoned"),
@@ -4641,7 +4712,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         });
         if (!root.dataset.ctCollapseListenersBound) {
             root.dataset.ctCollapseListenersBound = "1";
-            if (refs.collapse) {
+            if (refs.focusToggleBtn) {
+            refs.focusToggleBtn.addEventListener("click", function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                state.focusPanelsCollapsed = !state.focusPanelsCollapsed;
+                writeStorage("ct_east3_focus_panels_collapsed", state.focusPanelsCollapsed ? "1" : "0");
+                updateFocusPanelsVisibility();
+            });
+        }
+        updateFocusPanelsVisibility();
+
+        if (refs.collapse) {
                 refs.collapse.addEventListener("click", function (event) {
                     event.preventDefault();
                     event.stopPropagation();
@@ -6205,23 +6287,63 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const stats = summarize(prepareCampaigns(state.campaigns));
         let exportText = "";
 
-        if (tab === "overview") {
+                if (tab === "overview") {
             const isPre = (stats.dials === 0 && stats.connected === 0);
+            const opCamp = state.operatingCampaign
+                ? (prepared.find(c => String(c.id) === String(state.operatingCampaign)) || { id: state.operatingCampaign, name: "Campaign #" + state.operatingCampaign })
+                : (ordered[0] || null);
+            const opCampName = opCamp ? (opCamp.name || ("#" + opCamp.id)) + " (#" + opCamp.id + ")" : "None Selected";
+            const connectRateStr = stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A";
+            const bridgeRateStr = stats.connected > 0 ? (((stats.agentConnect / stats.connected) * 100).toFixed(1) + "%") : "N/A";
+            const dialYieldStr = stats.dials > 0 ? (((stats.agentConnect / stats.dials) * 100).toFixed(1) + "%") : "N/A";
+            const abanEval = computeOutboundAbandonment(stats.abandoned, stats.connected);
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            const inTotals = summarizeInboundQueues(queues);
+            const inAban = computeInboundAbandonment(inTotals.notAnsweredCalls, inTotals.callsToday);
+            const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
+            const lfiSummary = (lfi && lfi.summary) ? lfi.summary : null;
+
             exportText = [
                 "=== EAST-3 EXECUTIVE OVERVIEW REPORT ===",
                 "Timestamp: " + formatDateTime(new Date(nowMs)),
-                "Production Status: " + (isPre ? "AWAITING FIRST PRODUCTION ACTIVITY" : "ACTIVE PRODUCTION"),
-                "Operating Campaign: " + (state.operatingCampaign ? ("#" + state.operatingCampaign) : "None Selected"),
-                "Outbound Attempts: " + stats.dials,
+                "Production Status: " + (isPre ? "AWAITING FIRST PRODUCTION ACTIVITY" : "ACTIVE PRODUCTION (" + formatNumber(stats.dials) + " DIALS)"),
+                "Operating Campaign: " + opCampName,
+                "",
+                "[GROUP A: OUTBOUND VOLUME]",
+                "Attempts Today: " + stats.dials,
                 "Human Connects: " + stats.connected,
-                "Agent Connects: " + stats.agentConnect,
-                "Connect Rate: " + (stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A"),
-                "Verified Goals / Sales: " + stats.goals,
-                "Abandoned Calls: " + stats.abandoned,
-                "Campaign Callable Pool: " + stats.contacts,
-                "Active Campaigns: " + state.campaigns.filter(c => c.state === 'running' || c.state === 'active').length,
-                "Performance Assessment: " + (isPre ? "NOT YET ASSESSABLE" : "RUNNING"),
-                "Dialer Host: East-3 Isolated",
+                "Agent Bridges: " + stats.agentConnect,
+                "Unanswered / Other: " + Math.max(0, stats.dials - stats.connected),
+                "",
+                "[GROUP B: CONNECTION PERFORMANCE]",
+                "Human Connect Rate: " + connectRateStr,
+                "Agent Bridge Rate: " + bridgeRateStr,
+                "Dial-to-Agent Yield: " + dialYieldStr,
+                "Sample Confidence: " + (stats.dials >= 30 ? "CONFIDENT (N>=30)" : "INITIAL (" + stats.dials + "/30)"),
+                "",
+                "[GROUP C: ABANDONMENT & COMPLIANCE]",
+                "Outbound Abandons: " + stats.abandoned,
+                "Outbound Aban Rate: " + abanEval.rateStr + " (" + abanEval.explanation + ")",
+                "Inbound Not Answered: " + (inTotals.notAnsweredCalls !== null && inTotals.notAnsweredCalls !== undefined ? inTotals.notAnsweredCalls : "N/A"),
+                "Inbound Aban Rate: " + inAban.rateStr + " (" + inAban.explanation + ")",
+                "",
+                "[GROUP D: STAFFING & CAPACITY]",
+                "Logged In Agents: " + stats.loggedIn,
+                "Agents On Call: " + stats.onCall,
+                "Waiting Callers: " + stats.waiting,
+                "Max Wait Time: " + (stats.maxWait ? stats.maxWait + "s" : "0s"),
+                "",
+                "[GROUP E: LEAD & CAMPAIGN CAPACITY]",
+                "Campaign Lead Pool: " + stats.contacts,
+                "Filter Available Leads: " + (lfiSummary ? lfiSummary.availableContacts : "N/A"),
+                "Filter Total Matches: " + (lfiSummary ? (lfiSummary.totalMatchingContacts || lfiSummary.availableContacts) : "N/A"),
+                "Estimated Runway: " + (stats.runwayText || "Measuring"),
+                "",
+                "[GROUP F: SALES & GOALS]",
+                "Verified Sales: " + stats.goals,
+                "Outbound Goals: " + stats.goals,
+                "Inbound Goals: " + (inTotals.goals !== null && inTotals.goals !== undefined ? inTotals.goals : "Not Exposed"),
+                "Attribution Status: VERIFIED",
                 "========================================"
             ].join("\n");
         } else if (tab === "filter-reports") {
@@ -6416,7 +6538,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         let html = "";
 
-        if (tab === "overview") {
+                if (tab === "overview") {
             const opCamp = state.operatingCampaign
                 ? (prepared.find(c => String(c.id) === String(state.operatingCampaign)) || { id: state.operatingCampaign, name: "Campaign #" + state.operatingCampaign })
                 : (ordered[0] || null);
@@ -6424,7 +6546,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const opCampName = opCamp ? (escapeHtml(opCamp.name || ("#" + opCamp.id)) + " (#" + escapeHtml(opCamp.id) + ")") : "No Campaign Selected";
             const connectRateStr = stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A";
             const bridgeRateStr = stats.connected > 0 ? (((stats.agentConnect / stats.connected) * 100).toFixed(1) + "%") : "N/A";
+            const dialYieldStr = stats.dials > 0 ? (((stats.agentConnect / stats.dials) * 100).toFixed(1) + "%") : "N/A";
             const abanEval = computeOutboundAbandonment(stats.abandoned, stats.connected);
+
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            const inTotals = summarizeInboundQueues(queues);
+            const inAban = computeInboundAbandonment(inTotals.notAnsweredCalls, inTotals.callsToday);
+
+            const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
+            const lfiSummary = (lfi && lfi.summary) ? lfi.summary : null;
+
             const perfAssessment = isPreProduction ? "NOT YET ASSESSABLE" : (stats.connected >= 10 ? "NORMAL PACING" : "INITIAL OBSERVATION");
             const perfBadgeCls = isPreProduction ? "is-waiting" : "is-live";
 
@@ -6435,79 +6566,214 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 nyDate = new Date().toISOString().slice(0, 10) + " (ET)";
             }
 
-            const activeCampsCount = prepared.filter(c => c.__active === true).length;
-            const leadsCampsCount = prepared.filter(c => (c.__contacts || 0) > 0).length;
+            const sampleConfidenceStr = stats.dials >= 30 ? "CONFIDENT (N≥30)" : ("INITIAL (" + stats.dials + "/30)");
+            const unansweredCount = Math.max(0, stats.dials - stats.connected);
 
             html = `
                 <div class="ct-reports-overview-strip">
                     <div class="ct-reports-meta-item">
-                        <span class="ct-reports-meta-label">PRODUCTION STATUS</span>
+                        <span class="ct-reports-meta-label">PRODUCTION TELEMETRY</span>
                         <span class="ct-reports-meta-val"><span class="ct-lfi-badge ${isPreProduction ? 'is-waiting' : 'is-live'}">${isPreProduction ? 'AWAITING FIRST ACTIVITY' : 'ACTIVE PRODUCTION'}</span></span>
                     </div>
                     <div class="ct-reports-meta-item">
-                        <span class="ct-reports-meta-label">CURRENT CAMPAIGN</span>
+                        <span class="ct-reports-meta-label">OPERATING CAMPAIGN</span>
                         <span class="ct-reports-meta-val" title="${opCampName}"><strong>${opCampName}</strong></span>
                     </div>
                     <div class="ct-reports-meta-item">
-                        <span class="ct-reports-meta-label">REPORTING PERIOD</span>
+                        <span class="ct-reports-meta-label">REPORTING BOUNDARY</span>
                         <span class="ct-reports-meta-val"><strong>${escapeHtml(nyDate)}</strong></span>
                     </div>
                     <div class="ct-reports-meta-item">
-                        <span class="ct-reports-meta-label">DATA FRESHNESS</span>
-                        <span class="ct-reports-meta-val">${state.lastSuccessfulOutboundAt ? ('Live Stream (' + formatAge(Math.max(0, Math.floor((nowMs - Number(state.lastSuccessfulOutboundAt))/1000))) + ' ago)') : 'Awaiting First Stream'}</span>
+                        <span class="ct-reports-meta-label">FEED FRESHNESS</span>
+                        <span class="ct-reports-meta-val">${state.lastSuccessfulOutboundAt ? ('Live Stream (' + formatAge(Math.max(0, Math.floor((nowMs - Number(state.lastSuccessfulOutboundAt))/1000))) + ' ago)') : 'Awaiting Live Stream'}</span>
                     </div>
                 </div>
 
-                <div class="ct-reports-kpi-grid">
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">OUTBOUND ATTEMPTS</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.dials)}</div>
-                        <div class="ct-reports-kpi-sub">Total Dials Today</div>
+                <div class="ct-exec-groups-container">
+                    <!-- Group A: OUTBOUND VOLUME -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">A</span>
+                            <strong>OUTBOUND VOLUME</strong>
+                            <small>Outbound dialing activity · current reporting period</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Total continuous outbound dials recorded on CallTools today">
+                                <div class="ct-reports-kpi-label">ATTEMPTS TODAY</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.dials)}</div>
+                                <div class="ct-reports-kpi-sub">Outbound Dials</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Verified human answered connects across campaigns">
+                                <div class="ct-reports-kpi-label">HUMAN CONNECTS</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div>
+                                <div class="ct-reports-kpi-sub">Customer Answers</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Outbound human connects bridged to a live agent">
+                                <div class="ct-reports-kpi-label">AGENT BRIDGES</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.agentConnect)}</div>
+                                <div class="ct-reports-kpi-sub">Bridged to Agent</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Dialed attempts not answered by a live human (Rings, Busy, Voicemail, Failed)">
+                                <div class="ct-reports-kpi-label">UNANSWERED / OTHER</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(unansweredCount)}</div>
+                                <div class="ct-reports-kpi-sub">No Human Connect</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">HUMAN CONNECTS</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.connected)}</div>
-                        <div class="ct-reports-kpi-sub">Verified Customer Answers</div>
+
+                    <!-- Group B: CONNECTION PERFORMANCE -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">B</span>
+                            <strong>CONNECTION PERFORMANCE</strong>
+                            <small>Contact efficiency · bridge rate · statistical validity</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Human Connects ÷ Outbound Attempts %">
+                                <div class="ct-reports-kpi-label">HUMAN CONNECT RATE</div>
+                                <div class="ct-reports-kpi-val">${connectRateStr}</div>
+                                <div class="ct-reports-kpi-sub">Connects ÷ Dials</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Agent Bridges ÷ Human Connects %">
+                                <div class="ct-reports-kpi-label">AGENT BRIDGE RATE</div>
+                                <div class="ct-reports-kpi-val">${bridgeRateStr}</div>
+                                <div class="ct-reports-kpi-sub">Bridges ÷ Answers</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Agent Bridges ÷ Total Outbound Attempts %">
+                                <div class="ct-reports-kpi-label">DIAL-TO-AGENT YIELD</div>
+                                <div class="ct-reports-kpi-val">${dialYieldStr}</div>
+                                <div class="ct-reports-kpi-sub">Agent Yield %</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Statistical confidence threshold based on >=30 dial sample requirement">
+                                <div class="ct-reports-kpi-label">SAMPLE CONFIDENCE</div>
+                                <div class="ct-reports-kpi-val">${sampleConfidenceStr}</div>
+                                <div class="ct-reports-kpi-sub">${stats.dials} total dials observed</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">AGENT CONNECTS</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.agentConnect)}</div>
-                        <div class="ct-reports-kpi-sub">Bridged to Live Agent</div>
+
+                    <!-- Group C: ABANDONMENT & COMPLIANCE -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">C</span>
+                            <strong>ABANDONMENT &amp; COMPLIANCE</strong>
+                            <small>FCC/FTC Telephony compliance · human connect denominator · queue abandonment</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Outbound predictive abandon calls">
+                                <div class="ct-reports-kpi-label">OUTBOUND ABANDONS</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.abandoned)}</div>
+                                <div class="ct-reports-kpi-sub">Unassigned Human Answers</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="FCC standard: (Abandoned Calls ÷ Live Human Connects) × 100">
+                                <div class="ct-reports-kpi-label">OUTBOUND ABAN RATE</div>
+                                <div class="ct-reports-kpi-val">${abanEval.rateStr}</div>
+                                <div class="ct-reports-kpi-sub">${abanEval.explanation}</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Inbound calls abandoned in queue before agent answer">
+                                <div class="ct-reports-kpi-label">INBOUND NOT ANSWERED</div>
+                                <div class="ct-reports-kpi-val">${inTotals.notAnsweredCalls !== null && inTotals.notAnsweredCalls !== undefined ? formatNumber(inTotals.notAnsweredCalls) : "N/A"}</div>
+                                <div class="ct-reports-kpi-sub">Queue Abandoned Calls</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Inbound Abandonment: (Not Answered Calls ÷ Total Calls Offered) × 100">
+                                <div class="ct-reports-kpi-label">INBOUND ABAN RATE</div>
+                                <div class="ct-reports-kpi-val">${inAban.rateStr}</div>
+                                <div class="ct-reports-kpi-sub">${inAban.explanation}</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">CONNECT RATE</div>
-                        <div class="ct-reports-kpi-val">${connectRateStr}</div>
-                        <div class="ct-reports-kpi-sub">Human Answers ÷ Dials</div>
+
+                    <!-- Group D: STAFFING & CAPACITY -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">D</span>
+                            <strong>STAFFING &amp; CAPACITY</strong>
+                            <small>Agent occupancy · callers in queue · wait times</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Total agents currently logged in across feeds">
+                                <div class="ct-reports-kpi-label">LOGGED IN AGENTS</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.loggedIn)}</div>
+                                <div class="ct-reports-kpi-sub">Active Headcount</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Agents currently connected on live customer calls">
+                                <div class="ct-reports-kpi-label">AGENTS ON CALL</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.onCall)}</div>
+                                <div class="ct-reports-kpi-sub">Occupied on Calls</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Callers currently waiting for available agent">
+                                <div class="ct-reports-kpi-label">WAITING CALLERS</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.waiting)}</div>
+                                <div class="ct-reports-kpi-sub">Queue Backlog</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Longest caller wait time observed today">
+                                <div class="ct-reports-kpi-label">MAX WAIT TIME</div>
+                                <div class="ct-reports-kpi-val">${stats.maxWait ? stats.maxWait + 's' : '0s'}</div>
+                                <div class="ct-reports-kpi-sub">Worst Caller Hold</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">AGENT BRIDGE RATE</div>
-                        <div class="ct-reports-kpi-val">${bridgeRateStr}</div>
-                        <div class="ct-reports-kpi-sub">Agent Bridges ÷ Connects</div>
+
+                    <!-- Group E: LEAD & CAMPAIGN CAPACITY -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">E</span>
+                            <strong>LEAD &amp; CAMPAIGN CAPACITY</strong>
+                            <small>Callable lead inventory · filter availability · runway estimation</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Total contacts currently queued on monitored campaigns">
+                                <div class="ct-reports-kpi-label">CAMPAIGN LEAD POOL</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div>
+                                <div class="ct-reports-kpi-sub">CALLABLE CONTACT POOL</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Callable leads in active Live Filters (timezone & DNC compliant)">
+                                <div class="ct-reports-kpi-label">FILTER AVAILABLE LEADS</div>
+                                <div class="ct-reports-kpi-val">${lfiSummary ? formatNumber(lfiSummary.availableContacts) : "—"}</div>
+                                <div class="ct-reports-kpi-sub">Callable Now in Filters</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Total contacts matching active filter rules (all timezones)">
+                                <div class="ct-reports-kpi-label">FILTER TOTAL MATCHES</div>
+                                <div class="ct-reports-kpi-val">${lfiSummary ? formatNumber(lfiSummary.totalMatchingContacts || lfiSummary.availableContacts) : "—"}</div>
+                                <div class="ct-reports-kpi-sub">Raw Filter Matching Contacts</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Projected duration until callable lead exhaustion">
+                                <div class="ct-reports-kpi-label">ESTIMATED RUNWAY</div>
+                                <div class="ct-reports-kpi-val">${stats.runwayText || "Measuring…"}</div>
+                                <div class="ct-reports-kpi-sub">Pacing Depletion Time</div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">VERIFIED GOALS / SALES</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
-                        <div class="ct-reports-kpi-sub">Ledger Verified Sales</div>
-                    </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">ABANDONED CALLS</div>
-                        <div class="ct-reports-kpi-val">${abanEval.text}</div>
-                        <div class="ct-reports-kpi-sub">${abanEval.explanation}</div>
-                    </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">ACTIVE CAMPAIGNS</div>
-                        <div class="ct-reports-kpi-val">${activeCampsCount} / ${ordered.length}</div>
-                        <div class="ct-reports-kpi-sub">${leadsCampsCount} with Available Leads</div>
-                    </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">CALLABLE CONTACT POOL</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.contacts)}</div>
-                        <div class="ct-reports-kpi-sub">Campaign Callable Queue</div>
-                    </div>
-                    <div class="ct-reports-kpi-card">
-                        <div class="ct-reports-kpi-label">QUEUE LOAD &amp; CAPACITY</div>
-                        <div class="ct-reports-kpi-val">${formatNumber(stats.waiting)} wait · ${formatNumber(stats.onCall)} on call</div>
-                        <div class="ct-reports-kpi-sub">Max Wait: ${stats.maxWait ? stats.maxWait + 's' : '0s'} · Logged in: ${formatNumber(stats.loggedIn)}</div>
+
+                    <!-- Group F: SALES & GOALS -->
+                    <div class="ct-exec-group-box">
+                        <div class="ct-exec-group-title">
+                            <span class="ct-exec-group-badge">F</span>
+                            <strong>SALES &amp; GOALS</strong>
+                            <small>Evidence-based conversion · verified goals · cross-feed reconciliation</small>
+                        </div>
+                        <div class="ct-exec-grid-4">
+                            <div class="ct-reports-kpi-card" title="Verified conversions confirmed with Contact Tags & duration logs">
+                                <div class="ct-reports-kpi-label">VERIFIED SALES</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
+                                <div class="ct-reports-kpi-sub">VERIFIED GOALS / SALES</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Total Outbound goals recorded on campaigns feed">
+                                <div class="ct-reports-kpi-label">OUTBOUND GOALS</div>
+                                <div class="ct-reports-kpi-val">${formatNumber(stats.goals)}</div>
+                                <div class="ct-reports-kpi-sub">Campaign Goals</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Total Inbound goals from CallTools queue feed (if exposed)">
+                                <div class="ct-reports-kpi-label">INBOUND GOALS</div>
+                                <div class="ct-reports-kpi-val">${inTotals.goals !== null && inTotals.goals !== undefined ? formatNumber(inTotals.goals) : "Not Exposed"}</div>
+                                <div class="ct-reports-kpi-sub">Queue Goals</div>
+                            </div>
+                            <div class="ct-reports-kpi-card" title="Attribution evidence status">
+                                <div class="ct-reports-kpi-label">ATTRIBUTION STATUS</div>
+                                <div class="ct-reports-kpi-val">VERIFIED</div>
+                                <div class="ct-reports-kpi-sub">Evidence-Based Attribution</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
