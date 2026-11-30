@@ -5722,8 +5722,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <div style="font-size:9.5px;color:#94a3b8;font-weight:700;margin-bottom:3px;">Last Run (Latest Pass)</div>
                                     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;text-align:center;">
                                         <div><div data-ref="lft01Dialed" style="font-size:11px;font-weight:850;color:#f8fafc;">—</div><div style="font-size:8.5px;color:#94a3b8;">Dialed</div></div>
-                                        <div><div data-ref="lft01Connected" style="font-size:11px;font-weight:850;color:#f8fafc;">—</div><div style="font-size:8.5px;color:#94a3b8;">Conn. (H+M)</div></div>
-                                        <div><div data-ref="lft01ConnRate" style="font-size:11px;font-weight:850;color:#4ade80;">—</div><div style="font-size:8.5px;color:#94a3b8;">Conn. %</div></div>
+                                        <div><div data-ref="lft01Connected" style="font-size:11px;font-weight:850;color:#f8fafc;">—</div><div style="font-size:8.5px;color:#94a3b8;">Human Conn.</div></div>
+                                        <div><div data-ref="lft01ConnRate" style="font-size:11px;font-weight:850;color:#4ade80;">—</div><div style="font-size:8.5px;color:#94a3b8;">Human %</div></div>
                                     </div>
                                 </div>
                                 <div class="ct-lft-card-meta" style="margin-top:6px;display:flex;align-items:center;justify-content:space-between;">
@@ -5740,8 +5740,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Dials</span><span class="ct-lft-kv-val" data-ref="lft02Dials">—</span></div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Human Connects</span><span class="ct-lft-kv-val" data-ref="lft02Human">—</span></div>
-                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Connected (H+M)</span><span class="ct-lft-kv-val" data-ref="lft02Connected">—</span></div>
-                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Connection %</span><span class="ct-lft-kv-val" data-ref="lft02ConnRate" style="color:#4ade80 !important;">—</span></div>
+                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Machine / AMD</span><span class="ct-lft-kv-val" data-ref="lft02Connected">—</span></div>
+                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Human Conn. %</span><span class="ct-lft-kv-val" data-ref="lft02ConnRate" style="color:#4ade80 !important;">—</span></div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Abandoned Calls</span><span class="ct-lft-kv-val" data-ref="lft02Abandoned">—</span></div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Abandonment %</span><span class="ct-lft-kv-val" data-ref="lft02AbanRate" style="color:#f87171 !important;">—</span></div>
                                 </div>
@@ -5773,7 +5773,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 </div>
                                 <div style="flex:1;max-height:112px;overflow-y:auto;">
                                     <table class="ct-lft-pass-table">
-                                        <thead><tr><th>Pass</th><th>Dialed</th><th>Conn.</th><th>Conn. %</th></tr></thead>
+                                        <thead><tr><th>Pass</th><th>Dialed</th><th>Human</th><th>Human %</th></tr></thead>
                                         <tbody data-ref="lft04PassRows"><tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:8px 0;">Awaiting pass data</td></tr></tbody>
                                     </table>
                                 </div>
@@ -5817,8 +5817,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 </div>
                                 <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:11.5px;">
                                     <span><span style="color:#94a3b8;">Dials</span> <strong data-ref="lftSumDials" style="color:#ffffff;">—</strong></span>
-                                    <span><span style="color:#94a3b8;">Connected</span> <strong data-ref="lftSumConn" style="color:#ffffff;">—</strong></span>
-                                    <span><span style="color:#94a3b8;">Conn. %</span> <strong data-ref="lftSumConnRate" style="color:#4ade80;">—</strong></span>
+                                    <span><span style="color:#94a3b8;">Human</span> <strong data-ref="lftSumConn" style="color:#ffffff;">—</strong></span>
+                                    <span><span style="color:#94a3b8;">Human %</span> <strong data-ref="lftSumConnRate" style="color:#4ade80;">—</strong></span>
                                     <span><span style="color:#94a3b8;">Sales</span> <strong data-ref="lftSumSales" style="color:#fbbf24;">—</strong></span>
                                     <span><span style="color:#94a3b8;">Verified</span> <strong data-ref="lftSumVerified" style="color:#fbbf24;">—</strong></span>
                                     <span><span style="color:#94a3b8;">Ver. Rate</span> <strong data-ref="lftSumVerRate" style="color:#fbbf24;">—</strong></span>
@@ -6031,9 +6031,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <div class="ct-lfi-def-item"><strong>Available Leads (Inventory)</strong><span>Callable contacts matching this Live Filter right now (respects timezone, suppression &amp; DNC rules).</span></div>
                                     <div class="ct-lfi-def-item"><strong>Campaign Callable Pool</strong><span>Total queued/callable contacts shown on the Campaign row itself (/manager/campaigns).</span></div>
                                     <div class="ct-lfi-def-item"><strong>Total Matching Contacts</strong><span>Total contacts matching filter rules ignoring timezones (<code>ignore_time_zone_count</code>); not all are callable immediately.</span></div>
-                                    <div class="ct-lfi-def-item"><strong>Dials Today</strong><span>Continuous monotonic outbound dial deltas attributed while campaign dialed this verified Filter ID today (excludes swaps &amp; gaps).</span></div>
-                                    <div class="ct-lfi-def-item"><strong>Human Connects</strong><span>Verified outbound human-answered deltas attributed under the same anti-contamination episode guards.</span></div>
-                                    <div class="ct-lfi-def-item"><strong>Connect Rate &amp; 95% Wilson LCB</strong><span>Raw Human ÷ Dials paired with conservative 95% Wilson Lower Confidence Bound so tiny samples never outrank proven filters.</span></div>
+                                    <div class="ct-lfi-def-item"><strong>Dials Today</strong><span>Unique outbound call records attributed to this Filter ID today (America/New_York) via CallTools /api/calls/.</span></div>
+                                    <div class="ct-lfi-def-item"><strong>Human Connects</strong><span>Verified human answers (<code>system_disposition = Answered Human Agentconnect</code>); Machine/AMD detections are tracked separately and never counted as human answers.</span></div>
+                                    <div class="ct-lfi-def-item"><strong>Human Connection Rate &amp; 95% Wilson LCB</strong><span>Verified Human Answers ÷ Unique Outbound Dials × 100 paired with 95% Wilson LCB (min 30 dials). CONFLICT or UNVERIFIED rows are excluded from ranking.</span></div>
                                     <div class="ct-lfi-def-item"><strong>Runs Today</strong><span>Verified dialing episodes recorded on the current operational day (OPEN/CLOSED); pre-session runs are never backfilled.</span></div>
                                     <div class="ct-lfi-def-item"><strong>Verified Campaign Assignments</strong><span>Strict numeric Campaign ID join with /manager/campaigns/edit/&lt;id&gt; Live Filter &lt;select&gt;; unjoined campaigns stay unverified.</span></div>
                                 </div>
@@ -13054,23 +13054,25 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 // 3. Slots 01-06 & Today's Filter Summary (Filter-Specific Attribution; Connected = Total Connected Calls)
                 const invDials = lftApi ? Number(lftApi.dials) : ((invMatch && invMatch.dialsToday !== null && invMatch.dialsToday !== undefined) ? Number(invMatch.dialsToday) : null);
                 const invHuman = lftApi ? Number(lftApi.humanConnects) : ((invMatch && invMatch.humanConnectsToday !== null && invMatch.humanConnectsToday !== undefined) ? Number(invMatch.humanConnectsToday) : null);
+                const invMachine = lftApi && lftApi.machineConnects !== undefined && lftApi.machineConnects !== null ? Number(lftApi.machineConnects) : ((invMatch && invMatch.machineConnectsToday !== null && invMatch.machineConnectsToday !== undefined) ? Number(invMatch.machineConnectsToday) : null);
                 const invConn = lftApi ? Number(lftApi.connectedTotal) : ((invMatch && invMatch.totalConnectedToday !== null && invMatch.totalConnectedToday !== undefined) ? Number(invMatch.totalConnectedToday) : invHuman);
                 const invAban = lftApi ? Number(lftApi.abandoned) : ((invMatch && invMatch.abandonedToday !== null && invMatch.abandonedToday !== undefined) ? Number(invMatch.abandonedToday) : null);
-                const invConnPct = (invDials !== null && invDials > 0 && invConn !== null) ? ((invConn / invDials) * 100).toFixed(2) + "%" : "—";
+                const invConnPct = (invDials !== null && invDials > 0 && invHuman !== null) ? ((invHuman / invDials) * 100).toFixed(2) + "%" : "—";
+                const invMachPct = (invDials !== null && invDials > 0 && invMachine !== null) ? ((invMachine / invDials) * 100).toFixed(2) + "%" : "—";
                 const invAbanObj = (invAban !== null && invHuman !== null) ? computeOutboundAbandonment(invAban, invHuman) : null;
                 const invAbanPct = (invAbanObj && invAbanObj.rate !== null && Number.isFinite(invAbanObj.rate)) ? (invAbanObj.rate.toFixed(2) + "%") : (invAban === 0 ? "0.00%" : "—");
                 const invEps = (lftApi && Array.isArray(lftApi.passes))
-                    ? lftApi.passes.map(function (p) { return { attributedDials: p.dials, attributedHuman: p.humanConnects, attributedTotalConnected: p.totalConnected, hasCounterAnomaly: false }; })
+                    ? lftApi.passes.map(function (p) { return { attributedDials: p.dials, attributedHuman: p.humanConnects, attributedMachine: p.machineConnects, attributedTotalConnected: p.totalConnected, hasCounterAnomaly: false }; })
                     : ((invMatch && Array.isArray(invMatch.episodes)) ? invMatch.episodes : []);
                 const invRuns = lftApi ? invEps.length : ((invMatch && invMatch.runsToday !== null && invMatch.runsToday !== undefined) ? Number(invMatch.runsToday) : null);
                 const lastEp = invEps.length > 0 ? invEps[invEps.length - 1] : null;
                 const lastDials = lastEp ? Number(lastEp.attributedDials || 0) : invDials;
-                const lastConn = lastEp ? Number(lastEp.attributedTotalConnected !== undefined ? lastEp.attributedTotalConnected : (lastEp.attributedHuman || 0)) : invConn;
-                const lastConnPct = (lastDials !== null && lastDials > 0 && lastConn !== null) ? ((lastConn / lastDials) * 100).toFixed(2) + "%" : "—";
+                const lastHuman = lastEp ? Number(lastEp.attributedHuman || 0) : invHuman;
+                const lastHumanPct = (lastDials !== null && lastDials > 0 && lastHuman !== null) ? ((lastHuman / lastDials) * 100).toFixed(2) + "%" : "—";
 
                 if (refs.lft01Dialed) setText(refs.lft01Dialed, hasFullCallLogSource && lastDials !== null ? formatNumber(lastDials) : "UNVERIFIED");
-                if (refs.lft01Connected) setText(refs.lft01Connected, hasFullCallLogSource && lastConn !== null ? formatNumber(lastConn) : "UNVERIFIED");
-                if (refs.lft01ConnRate) setText(refs.lft01ConnRate, hasFullCallLogSource ? lastConnPct : "—");
+                if (refs.lft01Connected) setText(refs.lft01Connected, hasFullCallLogSource && lastHuman !== null ? formatNumber(lastHuman) : "UNVERIFIED");
+                if (refs.lft01ConnRate) setText(refs.lft01ConnRate, hasFullCallLogSource ? lastHumanPct : "—");
                 if (refs.lft01Round) setText(refs.lft01Round, hasFullCallLogSource && invRuns !== null ? (invRuns + (invEps.length > 0 ? ("/" + invEps.length) : "")) : "UNVERIFIED");
 
                 if (refs.topFilterAvailableContacts) {
@@ -13078,10 +13080,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 }
                 if (refs.lft02Dials) setText(refs.lft02Dials, hasFullCallLogSource && invDials !== null ? formatNumber(invDials) : "UNVERIFIED");
                 if (refs.lft02Human) {
-                    const hPct = (invDials !== null && invDials > 0 && invHuman !== null) ? (((invHuman / invDials) * 100).toFixed(2) + "%") : "—";
-                    setText(refs.lft02Human, hasFullCallLogSource && invHuman !== null ? (formatNumber(invHuman) + " (" + hPct + ")") : "UNVERIFIED");
+                    setText(refs.lft02Human, hasFullCallLogSource && invHuman !== null ? (formatNumber(invHuman) + " (" + invConnPct + ")") : "UNVERIFIED");
                 }
-                if (refs.lft02Connected) setText(refs.lft02Connected, hasFullCallLogSource && invConn !== null ? formatNumber(invConn) : "UNVERIFIED");
+                if (refs.lft02Connected) {
+                    setText(refs.lft02Connected, hasFullCallLogSource && invMachine !== null ? (formatNumber(invMachine) + " (" + invMachPct + ")") : (hasFullCallLogSource && invConn !== null ? formatNumber(invConn) : "UNVERIFIED"));
+                    if (invConn !== null && invDials > 0) refs.lft02Connected.title = "Machine/AMD: " + formatNumber(invMachine || 0) + " · Human: " + formatNumber(invHuman || 0) + " · Total (H+M): " + formatNumber(invConn) + " (" + ((invConn / invDials) * 100).toFixed(2) + "%)";
+                }
                 if (refs.lft02ConnRate) setText(refs.lft02ConnRate, hasFullCallLogSource ? invConnPct : "UNVERIFIED");
                 if (refs.lft02Abandoned) setText(refs.lft02Abandoned, hasFullCallLogSource && invAban !== null ? formatNumber(invAban) : "UNVERIFIED");
                 if (refs.lft02AbanRate) setText(refs.lft02AbanRate, hasFullCallLogSource ? invAbanPct : "UNVERIFIED");
@@ -13125,14 +13129,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     }
                 }
 
-                // Slot 04: Pass Analysis (actual observed episodes only; never inferred)
+                // Slot 04: Pass Analysis (actual observed episodes only; Human Connection Rate = Human / Dials)
                 let bestPassIdx = -1;
                 let bestPassRate = -1;
                 invEps.forEach(function (ep, idx) {
                     const ed = Number(ep.attributedDials || 0);
-                    const ec = Number(ep.attributedTotalConnected !== undefined ? ep.attributedTotalConnected : (ep.attributedHuman || 0));
-                    const isAnom = Boolean(ep.hasCounterAnomaly || (ed > 0 && ec > ed + 5));
-                    const er = (ed > 0 && !isAnom) ? (ec / ed) * 100 : -1;
+                    const eh = Number(ep.attributedHuman || 0);
+                    const isAnom = Boolean(ep.hasCounterAnomaly || (ed > 0 && eh > ed + 5));
+                    const er = (ed > 0 && !isAnom) ? (eh / ed) * 100 : -1;
                     if (ed > 0 && !isAnom && er > bestPassRate) { bestPassRate = er; bestPassIdx = idx; }
                 });
                 if (refs.lft04PassRows) {
@@ -13147,12 +13151,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         refs.lft04PassRows.innerHTML = invEps.map(function (ep, i) {
                             const pNum = i + 1;
                             const ed = Number(ep.attributedDials || 0);
-                            const ec = Number(ep.attributedTotalConnected !== undefined ? ep.attributedTotalConnected : (ep.attributedHuman || 0));
-                            const isAnom = Boolean(ep.hasCounterAnomaly || (ed > 0 && ec > ed + 5));
-                            const ecDisplay = isAnom ? "UNVERIFIED" : formatNumber(ec);
-                            const er = isAnom ? "UNVERIFIED" : (ed > 0 ? ((ec / ed) * 100).toFixed(2) + "%" : "—");
+                            const eh = Number(ep.attributedHuman || 0);
+                            const em = Number(ep.attributedMachine || 0);
+                            const isAnom = Boolean(ep.hasCounterAnomaly || (ed > 0 && eh > ed + 5));
+                            const ehDisplay = isAnom ? "UNVERIFIED" : formatNumber(eh);
+                            const er = isAnom ? "UNVERIFIED" : (ed > 0 ? ((eh / ed) * 100).toFixed(2) + "%" : "—");
                             const isBest = i === bestPassIdx;
-                            return '<tr class="ct-lft-pass-row' + (isBest ? ' is-best' : '') + '"><td>P' + pNum + (isBest ? ' ★' : '') + '</td><td>' + formatNumber(ed) + '</td><td>' + ecDisplay + '</td><td style="color:' + (isAnom ? '#fbbf24' : '#c084fc') + ' !important;">' + er + '</td></tr>';
+                            const rowTip = "P" + pNum + ": " + formatNumber(ed) + " dials · " + formatNumber(eh) + " Human (" + er + ") · " + formatNumber(em) + " Machine/AMD";
+                            return '<tr class="ct-lft-pass-row' + (isBest ? ' is-best' : '') + '" title="' + escapeHtml(rowTip) + '"><td>P' + pNum + (isBest ? ' ★' : '') + '</td><td>' + formatNumber(ed) + '</td><td>' + ehDisplay + '</td><td style="color:' + (isAnom ? '#fbbf24' : '#c084fc') + ' !important;">' + er + '</td></tr>';
                         }).join("");
                     }
                 }
@@ -13354,7 +13360,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 if (refs.lftSumFilter) setText(refs.lftSumFilter, fName || "No filter assigned");
                 if (refs.lftSumRound) setText(refs.lftSumRound, hasFullCallLogSource && invRuns !== null ? String(invRuns) : "UNVERIFIED");
                 if (refs.lftSumDials) setText(refs.lftSumDials, hasFullCallLogSource && invDials !== null ? formatNumber(invDials) : "UNVERIFIED");
-                if (refs.lftSumConn) setText(refs.lftSumConn, hasFullCallLogSource && invConn !== null ? formatNumber(invConn) : "UNVERIFIED");
+                if (refs.lftSumConn) setText(refs.lftSumConn, hasFullCallLogSource && invHuman !== null ? formatNumber(invHuman) : "UNVERIFIED");
                 if (refs.lftSumConnRate) setText(refs.lftSumConnRate, hasFullCallLogSource ? invConnPct : "UNVERIFIED");
                 if (refs.lftSumSales) setText(refs.lftSumSales, formatNumber(fTotalSale));
                 if (refs.lftSumVerified) setText(refs.lftSumVerified, formatNumber(fVerSale));
@@ -13364,7 +13370,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     if (!hasFullCallLogSource) {
                         ins.push("⚠ Per-call CallTools Recent Calls log unavailable (campaign counters excluded — fail-closed UNVERIFIED)");
                     } else if (invDials > 0) {
-                        ins.push("✓ Current filter at <strong style='color:#4ade80;'>" + invConnPct + "</strong> connection (" + formatNumber(invDials) + " dials)");
+                        ins.push("✓ Current filter at <strong style='color:#4ade80;'>" + invConnPct + "</strong> human conn. (" + formatNumber(invDials) + " dials · " + invMachPct + " AMD)");
                     }
                     if (hasFullCallLogSource && bestPassIdx >= 0) ins.push("✓ Pass P" + (bestPassIdx + 1) + " strongest (<strong style='color:#c084fc;'>" + bestPassRate.toFixed(2) + "%</strong>)");
                     if (fTotalSale > 0) ins.push("✓ Sales verification at <strong style='color:#fbbf24;'>" + fVerRate + "</strong> (" + fVerSale + " of " + fTotalSale + ")");

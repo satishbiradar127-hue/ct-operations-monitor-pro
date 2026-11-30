@@ -10399,3 +10399,33 @@ test("EAST-2 P0 FINAL ACCEPTANCE: Agent Monitor tab reuse, Live Alert Rules, Inv
         assert.ok(availBlock.includes('data-ref="' + ref + '"'), "Agent Availability card must contain " + ref);
     });
 });
+
+
+test("EAST-2 METRIC RECONCILIATION & CONFLICT FIX: Authoritative API wins over lagging TABLE_COLUMN, Human Connection Rate excludes AMD, and CONFLICT rows are excluded from ranking", () => {
+    const { CTDataIntelligenceEngine } = require(path.join(__dirname, "../src/intelligence.js"));
+    const dashSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Human Connection Rate = invHuman / invDials (not invConn / invDials)
+    assert.ok(dashSrc.includes("const invConnPct = (invDials !== null && invDials > 0 && invHuman !== null) ? ((invHuman / invDials) * 100).toFixed(2)"),
+        "Slot 02 and Today's Filter Summary must compute Human Connection Rate from invHuman / invDials");
+    assert.ok(dashSrc.includes("Machine / AMD") && dashSrc.includes("Human Conn. %"),
+        "Slot 02 must display Machine / AMD separately from Human Conn. %");
+    assert.ok(dashSrc.includes("<th>Pass</th><th>Dialed</th><th>Human</th><th>Human %</th>"),
+        "Slot 04 Pass Analysis must display Human and Human %");
+
+    // 2. API_CAMPAIGNS takes precedence over lagging TABLE_COLUMN without creating CONFLICT
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const now = Date.now();
+    storage.setItem("ct_east2_verified_live_filters_v1", JSON.stringify({
+        "1716": { campaignId: "1716", liveFilter: "Filter-B", filterId: "5552", source: "API_CAMPAIGNS", observedAt: now }
+    }));
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    engine.processSnapshot({
+        campaigns: [{ id: "1716", name: "TS FRESH DATA", active: true, liveFilter: "Filter-A", liveFilterSource: "TABLE_COLUMN", liveFilterTimestamp: now - 200, outbound: 100, connected: 5 }],
+        queues: [], isCampaignsRoute: true, campaignTableFound: true, now
+    });
+    const inv = engine.getLiveFilterIntelligenceSummary(now);
+    const conflictRow = (inv.inventory || []).find(r => r.dialsState === "CONFLICT");
+    assert.strictEqual(conflictRow, undefined, "Lagging TABLE_COLUMN must not trigger CONFLICT against authoritative API_CAMPAIGNS");
+});

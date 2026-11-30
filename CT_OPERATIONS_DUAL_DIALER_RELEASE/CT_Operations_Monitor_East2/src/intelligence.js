@@ -975,7 +975,14 @@
                 let verifySrc = "UNVERIFIED";
 
                 if (regFilter.valid && domFilter.valid && regFilter.filterKey !== domFilter.filterKey) {
-                    if (Math.abs(regTs - domTs) >= 1000) {
+                    const regIsAuthoritative = Boolean(reg && (reg.source === "API_CAMPAIGNS" || reg.source === "CAMPAIGN_EDIT_DOM"));
+                    const domIsTableCol = !c.liveFilterSource || c.liveFilterSource === "TABLE_COLUMN";
+                    if (regIsAuthoritative && domIsTableCol) {
+                        activeFilter = regFilter;
+                        assignTs = regTs;
+                        assignFresh = regFresh;
+                        verifySrc = reg.source;
+                    } else if (Math.abs(regTs - domTs) >= 1000) {
                         if (regTs > domTs) {
                             activeFilter = regFilter;
                             assignTs = regTs;
@@ -3873,7 +3880,17 @@
                 let dialsState = "NOT AVAILABLE";
                 let lastRunAt = fPerf ? fPerf.lastRunAt : null;
 
-                if (dailyPerf.hasLedger) {
+                const apiFeed = this._readJsonSafe ? (this._readJsonSafe(this.prefix + "sales_dom_feed_v1", {}) || {}) : {};
+                const apiByFid = apiFeed && apiFeed.liveFilterApiByFilterId && typeof apiFeed.liveFilterApiByFilterId === "object" ? apiFeed.liveFilterApiByFilterId : {};
+                const apiRec = f.id && apiByFid[String(f.id)] ? apiByFid[String(f.id)] : null;
+                if (apiRec && apiRec.isComplete && Number(apiRec.dials || 0) >= 0) {
+                    dialsToday = Number(apiRec.dials || 0);
+                    humanConnectsToday = Number(apiRec.humanConnects || 0);
+                    runsToday = Array.isArray(apiRec.passes) ? apiRec.passes.length : (fPerf ? fPerf.runsToday : 0);
+                    runsState = "VERIFIED";
+                    runsNote = "Verified CallTools /api/calls/ filter ledger (America/New_York)";
+                    dialsState = "VERIFIED";
+                } else if (dailyPerf.hasLedger) {
                     if (fPerf) {
                         runsToday = fPerf.runsToday;
                         runsState = dailyPerf.partialDayCoverage ? "PARTIAL_DAY" : "VERIFIED";
