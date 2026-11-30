@@ -12990,12 +12990,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const rcFeedMeta = curFeed.recentCallsMeta ? curFeed.recentCallsMeta : null;
                 const rcFeedRows = Array.isArray(curFeed.recentCalls) ? curFeed.recentCalls : [];
                 const hasFullCallLogSource = Boolean(
-                    lftApi ||
-                    (rcFeedMeta &&
-                    !rcFeedMeta.hasSaleDispositionFilter &&
-                    !rcFeedMeta.partialPagination &&
-                    rcFeedRows.length > 0 &&
-                    rcFeedRows.some(function (r) { return r && String(r.callDisposition || "").toUpperCase() !== "SALE"; }))
+                    lftApi && lftApi.isComplete && lftApi.source === "API_CALLS_LIVE_FILTER"
                 );
                 if (refs.topFilterCampaign) setText(refs.topFilterCampaign, cName);
                 if (refs.topFilterDialer) setText(refs.topFilterDialer, DIALER);
@@ -13003,13 +12998,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     if (isTargetingCurrent && hasFullCallLogSource) {
                         setText(refs.topFilterVerificationState, "TARGETING: VERIFIED");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-verified");
-                        refs.topFilterVerificationState.title = lftApi
-                            ? ("Verified from CallTools /api/calls/ (" + formatNumber(lftApi.dials) + " per-call records)")
-                            : "Verified from unfiltered per-call CallTools Recent Calls records";
+                        refs.topFilterVerificationState.title = "Verified from CallTools /api/calls/ (" + formatNumber(lftApi.dials) + " per-call records)";
                     } else if (isTargetingCurrent && !hasFullCallLogSource) {
-                        setText(refs.topFilterVerificationState, "TARGETING: UNVERIFIED (NO PER-CALL LOG)");
+                        setText(refs.topFilterVerificationState, "TARGETING: UNVERIFIED (NO API PER-CALL LOG)");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-unverified");
-                        refs.topFilterVerificationState.title = "Assigned filter & available leads are verified from CallTools DOM; per-filter dial/connected performance is UNVERIFIED because full unfiltered per-call Recent Calls records are not exposed in passive read-only mode (campaign counters excluded).";
+                        refs.topFilterVerificationState.title = "Assigned filter & available leads are observed from CallTools; per-filter dial/connected performance is UNVERIFIED until complete paginated /api/calls/ records are available (DOM-only data is never marked VERIFIED).";
                     } else if (fName && fSource !== "DOM_UNAVAILABLE") {
                         const ageStr = fTimeMs ? formatAge(Math.floor((Date.now() - fTimeMs)/1000)) + " ago" : "STALE";
                         setText(refs.topFilterVerificationState, "TARGETING: STALE (" + ageStr + ")");
@@ -13023,7 +13016,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     }
                 }
                 if (refs.topFilterSource) {
-                    const sourceLabel = fSource === "API_CAMPAIGNS" ? "CallTools API + DOM" :
+                    const sourceLabel = hasFullCallLogSource ? "CallTools /api/calls/ (API)" :
+                                        fSource === "API_CAMPAIGNS" ? "CallTools API + DOM" :
                                         fSource === "TABLE_COLUMN" ? "Campaigns Table" :
                                         fSource === "CAMPAIGN_EDIT_DOM" ? "Edit Page DOM" :
                                         fSource === "STALE_REGISTRY" ? "Edit Page DOM (Last Observed)" :
@@ -15068,7 +15062,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         // REALTIME rows have 0 agents / 0 waiting / 0 on-call. The lead alert must
         // therefore use ALL ACTIVE REALTIME rows, while other campaign alerts keep
         // the low-noise operational scope below.
-        if (realtime.length > 1) {
+        if (leadRuleEnabled && realtime.length > 1) {
             const values = realtime.map(function (c) { return c.__contacts; });
             const samePool = values.every(function (value) { return value === values[0]; });
             if (samePool) {
@@ -15098,7 +15092,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     );
                 }
             }
-        } else if (realtime.length === 1) {
+        } else if (leadRuleEnabled && realtime.length === 1) {
             const c = realtime[0];
             if (c.__contacts === 0) {
                 upsert(c.__id + ":OUT_OF_LEADS", safeValue(c.name, "REALTIME"), "critical", "OUT OF LEADS", "0 live leads reported by the active CallTools REALTIME campaign feed." + (alertChangeText(c, "contacts", "Live Leads", "") ? " " + alertChangeText(c, "contacts", "Live Leads", "") + "." : ""), "Move agents according to the current approved lead-allocation procedure.", c.__id, ALERT_LOGIC_VERSION + "|critical|OUT_OF_LEADS|leads:0");
@@ -15395,36 +15389,74 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         // independently so one queue cannot hide another queue's low runway.
         recordRunwaySamples(prepared, now);
         getOperatingCampaigns(prepared).forEach(function (selected) {
-            if (!leadRuleEnabled) return;
             const effPool = getEffectiveCampaignLeadPool(selected);
+            const verifiedLeads = effPool.hasFreshFilter
+                ? effPool.value
+                : (selected.__contactsAvailable ? Math.max(0, numberValue(selected.__contacts)) : null);
             const runway = estimateCampaignRunway(selected);
+            const rKey = "RUNWAY:" + (runway.shared ? "REALTIME_SHARED" : selected.__id);
+            const clearRunwayForScope = function () {
+                state.recentAlerts = state.recentAlerts.filter(function (a) {
+                    if (!a) return false;
+                    if (a.conditionKey === rKey) return false;
+                    if (String(a.label || "").toUpperCase().includes("LOW LEAD RUNWAY") && (String(a.campaignId || "") === String(selected.__id) || runway.shared)) return false;
+                    return true;
+                });
+                clearDismissalKeysForCondition(rKey);
+                if (intelligenceEngine && Array.isArray(intelligenceEngine.activeAlerts)) {
+                    const beforeIntel = intelligenceEngine.activeAlerts.length;
+                    intelligenceEngine.activeAlerts = intelligenceEngine.activeAlerts.filter(function (a) {
+                        if (!a) return false;
+                        const ck = String(a.conditionKey || "");
+                        const lbl = String(a.label || a.status || "").toUpperCase();
+                        return !(ck === rKey || (lbl.includes("LOW LEAD RUNWAY") && (String(a.targetId || a.campaignId || "") === String(selected.__id) || runway.shared)));
+                    });
+                    if (intelligenceEngine.activeAlerts.length !== beforeIntel && typeof intelligenceEngine.saveState === "function") {
+                        intelligenceEngine.saveState();
+                    }
+                }
+            };
+            if (!leadRuleEnabled) {
+                clearRunwayForScope();
+                return;
+            }
             const existingLow = state.recentAlerts.find(function (a) {
                 return a && (a.conditionKey === selected.__id + ":LOW_LEADS" || (runway.shared && a.conditionKey === "REALTIME:LOW_LEADS"));
             });
-            const rKey = "RUNWAY:" + (runway.shared ? "REALTIME_SHARED" : selected.__id);
-            if (runway.measured && runway.minutes <= 15) {
-                const severity = runway.minutes <= 5 ? "critical" : "warning";
-                if (existingLow) {
-                    // Consolidate runway telemetry into the single canonical lead-depletion alert
-                    if (severity === "critical") existingLow.severity = "critical";
-                    if (!String(existingLow.message || "").includes("runway")) {
-                        existingLow.message = String(existingLow.message || "") + " Projected runway: ~" + runway.label + ".";
-                    }
-                    return;
+            // Phase 3B: Mandatory Low Lead Runway rule — strictly BELOW 2,000 verified available/callable leads only (0 is handled by exhaustion rule)
+            if (verifiedLeads === null || !Number.isFinite(verifiedLeads)) {
+                // Unverified / stale inventory: never trigger false Low Lead Runway alert
+                return;
+            }
+            if (verifiedLeads >= 2000 || verifiedLeads === 0) {
+                // Recovery to >= 2,000 (or transition to 0-lead exhaustion) resolves Low Lead Runway
+                clearRunwayForScope();
+                return;
+            }
+            // Strictly 0 < verifiedLeads < 2000
+            const severity = (verifiedLeads < 500 || (runway.measured && runway.minutes <= 5)) ? "critical" : "warning";
+            const runwayText = runway.measured ? ("~" + runway.label + " at observed depletion rate") : "below 2,000 verified callable leads";
+            if (existingLow) {
+                // Consolidate into the single canonical lead-depletion alert without duplicating
+                if (severity === "critical") existingLow.severity = "critical";
+                existingLow.current = verifiedLeads;
+                existingLow.availableLeads = verifiedLeads;
+                if (!String(existingLow.message || "").includes("runway")) {
+                    existingLow.message = String(existingLow.message || "") + " Low Lead Runway: " + formatNumber(verifiedLeads) + " leads (" + runwayText + ").";
                 }
-                const rSig = ALERT_LOGIC_VERSION + "|RUNWAY|filter:" + (effPool.filterId || "pool") + "|tier:" + severity;
-                upsert(rKey, safeValue(selected.name), severity, "LOW LEAD RUNWAY",
-                    "Callable leads (" + formatNumber(effPool.value) + ") are projected to last about " + runway.label + " at the observed depletion rate.",
-                    "Review lead supply or switch to an approved backup Live Filter before exhaustion.", selected.__id, rSig);
-                const rwItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === rKey; });
-                if (rwItem) {
-                    rwItem.eventTitle = "Low Lead Runway (" + runway.label + ")";
-                    rwItem.current = effPool.value;
-                    rwItem.availableLeads = effPool.value;
-                    rwItem.totalLeads = effPool.totalMatchingContacts !== null && effPool.totalMatchingContacts !== undefined ? effPool.totalMatchingContacts : (selected.__contacts || effPool.value);
-                }
-            } else if (!runway.measured || runway.minutes > 20) {
-                clearDismissalKeysForCondition(rKey);
+                return;
+            }
+            const rSig = ALERT_LOGIC_VERSION + "|RUNWAY|filter:" + (effPool.filterId || "pool") + "|tier:" + severity + "|leads:" + verifiedLeads;
+            upsert(rKey, safeValue(selected.name), severity, "LOW LEAD RUNWAY",
+                "Verified callable leads (" + formatNumber(verifiedLeads) + ") fell strictly below 2,000 (" + runwayText + ").",
+                "Review lead supply or switch to an approved backup Live Filter before exhaustion.", selected.__id, rSig);
+            const rwItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === rKey; });
+            if (rwItem) {
+                rwItem.eventTitle = runway.measured ? ("Low Lead Runway (" + runway.label + ")") : "Low Lead Runway (<2,000 Leads)";
+                rwItem.current = verifiedLeads;
+                rwItem.availableLeads = verifiedLeads;
+                rwItem.threshold = 2000;
+                rwItem.totalLeads = effPool.totalMatchingContacts !== null && effPool.totalMatchingContacts !== undefined ? effPool.totalMatchingContacts : (selected.__contacts || verifiedLeads);
             }
         });
 
@@ -16343,8 +16375,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const savedOk = intelligenceEngine && typeof intelligenceEngine.saveAlertRules === "function"
                     ? intelligenceEngine.saveAlertRules(rules)
                     : false;
-                const readBack = (savedOk && intelligenceEngine && typeof intelligenceEngine.getAlertRules === "function")
-                    ? intelligenceEngine.getAlertRules()
+                const readBack = (savedOk && intelligenceEngine)
+                    ? ((typeof intelligenceEngine.readPersistedAlertRules === "function" ? intelligenceEngine.readPersistedAlertRules() : null) ||
+                       (typeof intelligenceEngine.getAlertRules === "function" ? intelligenceEngine.getAlertRules() : []))
                     : [];
                 const verifiedMatch = savedOk && rules.every(r => {
                     const rb = readBack.find(x => x && x.id === r.id);
@@ -17092,6 +17125,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
     function isAlertDismissed(a) {
         if (!a || a.__dismissed || a.__inactive) return true;
+        const ck0 = String(a.conditionKey || "");
+        const lbl0 = String(a.label || a.status || "").toUpperCase();
+        if (ck0.startsWith("RUNWAY:") || lbl0.includes("LOW LEAD RUNWAY")) {
+            const rwLeads = Number(a.availableLeads !== undefined ? a.availableLeads : a.current);
+            if (Number.isFinite(rwLeads) && (rwLeads >= 2000 || rwLeads === 0)) return true;
+        }
         const alertTs = Number(a.timestamp || a.detectedAt || a.createdAt || 0);
         const hasSig = Boolean(a.signature);
         const ck = String(a.conditionKey || "");

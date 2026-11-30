@@ -519,8 +519,18 @@
             }
             if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
                 try {
-                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.CHANGE_HISTORY_KEY, this.DAILY_LEDGER_KEY], (items) => {
+                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.CHANGE_HISTORY_KEY, this.DAILY_LEDGER_KEY, this.ALERT_RULES_KEY], (items) => {
                         if (items) {
+                            if (Array.isArray(items[this.ALERT_RULES_KEY]) && items[this.ALERT_RULES_KEY].length > 0) {
+                                // Only hydrate from chrome.storage.local if localStorage did not already have a saved rule set
+                                let hasLocalRules = false;
+                                try { hasLocalRules = Boolean(this.storage && this.storage.getItem(this.ALERT_RULES_KEY)); } catch (_) {}
+                                if (!hasLocalRules) {
+                                    const defaults = this.getDefaultAlertRules();
+                                    const byId = new Map(items[this.ALERT_RULES_KEY].filter(r => r && r.id).map(r => [r.id, r]));
+                                    this.alertRules = defaults.map(d => byId.has(d.id) ? Object.assign({}, d, byId.get(d.id)) : d);
+                                }
+                            }
                             if (items[this.BASELINES_KEY]) this.baselines = Object.assign(this.baselines, items[this.BASELINES_KEY]);
                             if (items[this.FILTER_BASELINES_KEY]) this.filterBaselines = Object.assign(this.filterBaselines, items[this.FILTER_BASELINES_KEY]);
                             if (items[this.PENDING_KEY]) this.pendingConfirmations = Object.assign(this.pendingConfirmations, items[this.PENDING_KEY]);
@@ -553,6 +563,14 @@
             const ledgerChanged = ledgerJson !== this._lastSavedLedgerSig;
 
             if (this.storage) {
+                // Persist authoritative Alert Rules FIRST in an isolated try/catch so large ledger/history keys cannot block rule writes via QuotaExceededError
+                if (Array.isArray(this.alertRules) && this.alertRules.length > 0) {
+                    try {
+                        this.storage.setItem(this.ALERT_RULES_KEY, JSON.stringify(this.alertRules));
+                    } catch (eRulesSave) {
+                        console.error("CTDataIntelligence failed to persist alertRules:", eRulesSave);
+                    }
+                }
                 try {
                     this.storage.setItem(this.BASELINES_KEY, JSON.stringify(this.baselines));
                     this.storage.setItem(this.FILTER_BASELINES_KEY, JSON.stringify(this.filterBaselines));
@@ -562,9 +580,6 @@
                     this.storage.setItem(this.CHANGE_HISTORY_KEY, JSON.stringify(this.liveFilterChangeHistory.slice(0, 100)));
                     if (ledgerChanged) {
                         this.storage.setItem(this.DAILY_LEDGER_KEY, ledgerJson);
-                    }
-                    if (Array.isArray(this.alertRules) && this.alertRules.length > 0) {
-                        this.storage.setItem(this.ALERT_RULES_KEY, JSON.stringify(this.alertRules));
                     }
                 } catch (e) {
                     console.error("CTDataIntelligence failed to persist state:", e);
@@ -2098,10 +2113,17 @@
                     ? (absOk && (previousValue >= profile.minBaseline ? pctOk : true))
                     : (absOk || (previousValue >= profile.minBaseline && pctOk));
 
-                // Outbound Wait-Time also honors operational tier crossings (>= 60s critical Queue Delay, >= 30s warning High Wait) over a comparable increase (>= 10s)
-                const isWaitCriticalCross = profileKey === "outbound_wait_time" && currentValue >= 60 && previousValue < 60 && diff >= 10;
-                const isWaitWarningCross = profileKey === "outbound_wait_time" && currentValue >= 30 && previousValue < 30 && diff >= 10;
-                const isAnomaly = surgeAnomaly || isWaitCriticalCross || isWaitWarningCross;
+                // Outbound Wait-Time honors configured rule_outbound_wait_sla threshold (default 44s) as well as critical >= 60s / warning >= 30s crossings
+                const cfgOutWait = this.getRuleThreshold("rule_outbound_wait_sla", 44);
+                const cfgInbWait = this.getRuleThreshold("rule_inbound_max_wait", 120);
+                const cfgInbSurge = this.getRuleThreshold("rule_inbound_callers_surge", 3);
+                const isWaitCriticalCross = profileKey === "outbound_wait_time" && currentValue >= Math.max(60, cfgOutWait) && previousValue < Math.max(60, cfgOutWait) && diff >= 10;
+                const isWaitWarningCross = profileKey === "outbound_wait_time" && currentValue >= Math.min(30, cfgOutWait) && previousValue < Math.min(30, cfgOutWait) && diff >= 10;
+                const isConfiguredSlaCross =
+                    (profileKey === "outbound_wait_time" && cfgOutWait !== 44 && currentValue > cfgOutWait && previousValue <= cfgOutWait) ||
+                    (profileKey === "inbound_max_wait" && currentValue > cfgInbWait && previousValue <= cfgInbWait) ||
+                    (profileKey === "inbound_callers_waiting" && currentValue > cfgInbSurge && previousValue <= cfgInbSurge);
+                const isAnomaly = surgeAnomaly || isWaitCriticalCross || isWaitWarningCross || isConfiguredSlaCross;
                 const resolvedSeverity = (profileKey === "outbound_wait_time" && !surgeAnomaly && !isWaitCriticalCross && isWaitWarningCross)
                     ? "warning"
                     : profile.severity;
@@ -3124,20 +3146,56 @@
             });
         }
 
+        readPersistedAlertRules() {
+            if (this.storage) {
+                try {
+                    const raw = this.storage.getItem(this.ALERT_RULES_KEY);
+                    if (raw) {
+                        const parsed = JSON.parse(raw);
+                        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                    }
+                } catch (_) {}
+            }
+            return null;
+        }
+
         saveAlertRules(rules) {
             if (!Array.isArray(rules)) return false;
-            this.alertRules = rules;
+            const cleanRules = JSON.parse(JSON.stringify(rules));
+            cleanRules.forEach(r => { if (r) delete r._draftThresholdRaw; });
+            this.alertRules = cleanRules;
             if (!this.ruleEvaluations) this.ruleEvaluations = {};
             const now = Date.now();
-            rules.forEach(r => {
+            cleanRules.forEach(r => {
                 if (r && r.id && r.enabled === false) {
                     this.ruleEvaluations[r.id] = { lastEvaluatedAt: now, lastStatus: "DISABLED" };
                 } else if (r && r.id && this.ruleEvaluations[r.id] && this.ruleEvaluations[r.id].lastStatus === "DISABLED") {
                     this.ruleEvaluations[r.id] = { lastEvaluatedAt: now, lastStatus: "OK" };
                 }
             });
+            let persistedOk = false;
+            if (this.storage) {
+                try {
+                    this.storage.setItem(this.ALERT_RULES_KEY, JSON.stringify(this.alertRules));
+                    const rb = this.readPersistedAlertRules();
+                    persistedOk = Array.isArray(rb) && this.alertRules.every(r => {
+                        const match = rb.find(x => x && x.id === r.id);
+                        return match && Boolean(match.enabled) === Boolean(r.enabled) &&
+                            (r.thresholdValue === undefined || Number(match.thresholdValue) === Number(r.thresholdValue));
+                    });
+                } catch (e) {
+                    console.error("CTDataIntelligence saveAlertRules storage write failed:", e);
+                    persistedOk = false;
+                }
+            }
+            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                try {
+                    chrome.storage.local.set({ [this.ALERT_RULES_KEY]: this.alertRules });
+                    if (!this.storage) persistedOk = true;
+                } catch (_) {}
+            }
             this.saveState();
-            return true;
+            return persistedOk;
         }
 
         getRuleThreshold(ruleId, fallback) {
@@ -6435,8 +6493,15 @@
                     ? Number(rawActiveCallDur)
                     : null;
 
-                const hasCallEvidence = (liveCallsCount !== null && liveCallsCount > 0) || subCallsMax > 0 || Boolean(r.activeCallId || activeCallDurationSec !== null);
-                const liveCallsKnownZero = (liveCallsCount === 0) && subCallsMax === 0 && !r.activeCallId && activeCallDurationSec === null;
+                // Strict live-call evidence: if CallTools explicitly reports liveCallsCount === 0 (and subCallsMax === 0),
+                // an unverified or stale activeCallId/activeCallDurationSec must NEVER manufacture live-call evidence.
+                const explicitZeroLiveCalls = (liveCallsCount === 0 && subCallsMax === 0);
+                const hasCallEvidence = !explicitZeroLiveCalls && (
+                    (liveCallsCount !== null && liveCallsCount > 0) ||
+                    subCallsMax > 0 ||
+                    Boolean(r.activeCallId || activeCallDurationSec !== null)
+                );
+                const liveCallsKnownZero = explicitZeroLiveCalls || (liveCallsCount === 0 && subCallsMax === 0 && !r.activeCallId && activeCallDurationSec === null);
                 const liveCalls = liveCallsCount !== null ? liveCallsCount : subCallsMax;
 
                 const isWebPhoneActive = webPhone === "Registered" || webPhone === "On Call";
@@ -6534,6 +6599,7 @@
                     liveCallsNum: liveCalls,
                     hasCallEvidence: hasCallEvidence,
                     liveCallsKnownZero: liveCallsKnownZero,
+                    isStaleCallVsLar: Boolean(r.isStaleCallVsLar),
                     onCallClassification: onCallClassification,
                     transitionState: transitionState,
                     activeCallId: r.activeCallId || null,
@@ -6639,6 +6705,9 @@
                 if (r.app_user) registerKey(r.app_user, idx);
                 if (r.agentId) registerKey(r.agentId, idx);
                 if (r.userId) registerKey(r.userId, idx);
+                if (r.agentName) registerKey(r.agentName, idx);
+                if (r.fullName) registerKey(r.fullName, idx);
+                if (r.extension) registerKey(r.extension, idx);
             });
 
             // Deduplicate active calls strictly by call_uuid
@@ -6662,11 +6731,15 @@
                 const appUserKey = call.app_user !== undefined && call.app_user !== null ? String(call.app_user).trim().toLowerCase() : "";
                 const userIdKey = call.user_id !== undefined && call.user_id !== null ? String(call.user_id).trim().toLowerCase() : "";
 
-                // Optional server primary-key bridge via usersMap (only immutable ID -> ID)
+                // Optional server primary-key bridge via usersMap (only immutable ID -> ID or unique fullName/extension)
                 const linkedUser = (appUserKey && usersMap[appUserKey]) ? usersMap[appUserKey] : null;
                 const linkedNumericId = linkedUser && linkedUser.id ? String(linkedUser.id).trim().toLowerCase() : "";
+                const linkedFullName = linkedUser && linkedUser.fullName ? String(linkedUser.fullName).trim().toLowerCase() : "";
+                const linkedUsername = linkedUser && linkedUser.username ? String(linkedUser.username).trim().toLowerCase() : "";
+                const linkedExt = linkedUser && linkedUser.extension ? String(linkedUser.extension).trim().toLowerCase() : "";
+                const callAgentName = call.agent_name || call.full_name ? String(call.agent_name || call.full_name).trim().toLowerCase() : "";
 
-                const candidateKeys = [appUserKey, userIdKey, linkedNumericId].filter(Boolean);
+                const candidateKeys = [appUserKey, userIdKey, linkedNumericId, linkedFullName, linkedUsername, linkedExt, callAgentName].filter(Boolean);
                 if (candidateKeys.some(k => ambiguousIds.has(k))) {
                     ambiguousCalls.push({ callUuid, appUser: call.app_user || null, reason: "Duplicate deterministic agent ID in population" });
                     return;
@@ -6715,6 +6788,12 @@
             rows.forEach((r, idx) => {
                 const calls = mappedByRowIdx.get(idx) || [];
                 if (calls.length > 0) {
+                    // If CallTools LAR / API_AGENTSTATUSES explicitly reports 0 live calls for this agent,
+                    // treat the livephonecalls record as stale rather than overwriting liveCallsCount 0 -> 1.
+                    if (r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0) {
+                        r.isStaleCallVsLar = true;
+                        return;
+                    }
                     mappedCallsCount += calls.length;
                     const primaryCall = calls.slice().sort((a, b) => (b.durationSec ?? -1) - (a.durationSec ?? -1))[0];
                     r.activeCallId = primaryCall.callUuid;
@@ -6800,7 +6879,22 @@
             const isStale = ageMs > freshnessStaleMs || (Array.isArray(sourceRows) && sourceRows.length === 0);
 
             // 3. Verified Active-Call Duration Thresholds (10+, 30+, 60+ min)
-            const activeCallAgentsWithDuration = activeAgents.filter(a => a.hasCallEvidence && a.activeCallDurationSec !== null);
+            // Strict eligibility: active ON_CALL agent with liveCallsNum > 0, non-stale call, deduplicated by stable agent identity.
+            const seenActiveBucketAgents = new Set();
+            const activeCallAgentsWithDuration = activeAgents.map(a => {
+                if (!a.hasCallEvidence || a.liveCallsKnownZero || a.liveCallsNum <= 0 || a.agentState !== "ON_CALL" || a.isStaleCallVsLar) return null;
+                const stableKey = String(a.appUserId || a.agentId || a.agentName || "").trim().toLowerCase();
+                if (stableKey && seenActiveBucketAgents.has(stableKey)) return null;
+                if (stableKey) seenActiveBucketAgents.add(stableKey);
+                if (a.activeCallDurationSec !== null && Number.isFinite(a.activeCallDurationSec)) return a;
+                if (a.statusDurationSec !== null && Number.isFinite(a.statusDurationSec)) {
+                    return Object.assign({}, a, {
+                        activeCallDurationSec: a.statusDurationSec,
+                        activeCallDurationSource: "ON_CALL_STATUS_DURATION_FALLBACK"
+                    });
+                }
+                return null;
+            }).filter(Boolean);
             const activeCallDurationsAvailable = Boolean(activeCallAgentsWithDuration.length > 0 || (liveCallsMeta && liveCallsMeta.available));
             const over10m = activeCallAgentsWithDuration.filter(a => a.activeCallDurationSec >= 600);
             const over30m = activeCallAgentsWithDuration.filter(a => a.activeCallDurationSec >= 1800);

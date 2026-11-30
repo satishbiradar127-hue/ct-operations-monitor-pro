@@ -1363,11 +1363,15 @@ console.log("CT Operations Monitor (" + ("EAST-2") + ") — Production live feed
             if (callsRes.status === "fulfilled" && callsRes.value) {
                 const firstPage = callsRes.value;
                 let allCalls = unwrapApiList(firstPage).slice();
-                if (!Array.isArray(firstPage) && firstPage.next && typeof firstPage.next === "string" && firstPage.next.includes("east-2.calltools.io/api/livephonecalls")) {
+                let nextCallsUrl = (!Array.isArray(firstPage) && typeof firstPage.next === "string") ? firstPage.next : null;
+                let callPages = 1;
+                while (nextCallsUrl && nextCallsUrl.includes("east-2.calltools.io/api/livephonecalls") && callPages < 20) {
+                    callPages++;
                     try {
-                        const page2 = await readOnlyJsonGet(firstPage.next);
-                        allCalls = allCalls.concat(unwrapApiList(page2));
-                    } catch (ePage2) {}
+                        const np = await readOnlyJsonGet(nextCallsUrl);
+                        allCalls = allCalls.concat(unwrapApiList(np));
+                        nextCallsUrl = (!Array.isArray(np) && typeof np.next === "string") ? np.next : null;
+                    } catch (ePage) { break; }
                 }
                 patch.livePhoneCalls = allCalls;
                 patch.livePhoneCallsAt = Date.now();
@@ -1382,7 +1386,18 @@ console.log("CT Operations Monitor (" + ("EAST-2") + ") — Production live feed
             }
 
             if (agentRes.status === "fulfilled" && agentRes.value) {
-                const rawStatuses = unwrapApiList(agentRes.value);
+                const firstAgentPage = agentRes.value;
+                let rawStatuses = unwrapApiList(firstAgentPage).slice();
+                let nextAgentUrl = (!Array.isArray(firstAgentPage) && typeof firstAgentPage.next === "string") ? firstAgentPage.next : null;
+                let agentPages = 1;
+                while (nextAgentUrl && nextAgentUrl.includes("east-2.calltools.io/api/agentstatuses") && agentPages < 20) {
+                    agentPages++;
+                    try {
+                        const ap = await readOnlyJsonGet(nextAgentUrl);
+                        rawStatuses = rawStatuses.concat(unwrapApiList(ap));
+                        nextAgentUrl = (!Array.isArray(ap) && typeof ap.next === "string") ? ap.next : null;
+                    } catch (eAg) { break; }
+                }
                 const apiRows = rawStatuses.map(function (r) {
                     return normalizeApiAgentStatusRow(r, cachedUsersMap, cachedStatusesMap, Date.now());
                 }).filter(Boolean);
