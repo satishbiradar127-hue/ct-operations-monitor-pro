@@ -1707,7 +1707,7 @@ test("EAST-2 UPGRADE 48: Manifest configuration and host permissions match targe
     assert.strictEqual(manifest.manifest_version, 3);
     assert.strictEqual(manifest.name, "CT Operations Monitor — East-2");
     assert.ok(manifest.host_permissions.includes("https://east-2.calltools.io/*"));
-    assert.ok(!manifest.host_permissions.includes("https://east-2.calltools.io/*"), "Must not permit other dialer host");
+    assert.ok(!manifest.host_permissions.includes("https://east-3.calltools.io/*"), "Must not permit other dialer host");
     assert.ok(manifest.content_scripts[0].matches.includes("https://east-2.calltools.io/manager/campaigns*"));
     assert.ok(manifest.content_scripts[0].matches.includes("https://east-2.calltools.io/manager/queues*"));
 });
@@ -1716,9 +1716,9 @@ test("EAST-2 UPGRADE 49: Storage keys are strictly isolated with 'ct_east2_' pre
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(dashSrc.includes('const PREFIX = "ct_east2_";'));
-    assert.ok(!dashSrc.includes('const PREFIX = "ct_east2_";'));
+    assert.ok(!dashSrc.includes('const PREFIX = "ct_east3_";'));
     assert.ok(contentSrc.includes('ct_east2_last_known_queues_v1'));
-    assert.ok(!contentSrc.includes('ct_east2_last_known_queues_v1'));
+    assert.ok(!contentSrc.includes('ct_east3_last_known_queues_v1'));
 });
 
 test("EAST-2 UPGRADE 50: Inbound Queue Detail strictly preserves native CallTools Queue row order (Requirement 9)", () => {
@@ -1895,15 +1895,15 @@ test("EAST-2 UPGRADE 58: Dashboard action buttons render valid labels without co
     assert.ok(!dashSrc.includes("? Order"), "No corrupted ? Order");
 });
 
-test("EAST-2 UPGRADE 59: Cross-dialer isolation verifies host and storage separation from EAST-2", () => {
+test("EAST-2 UPGRADE 59: Cross-dialer isolation verifies host and storage separation from EAST-3", () => {
     const thisManifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    const otherManifestPath = path.resolve(__dirname, "../../CT_Operations_Monitor_East2/manifest.json");
+    const otherManifestPath = path.resolve(__dirname, "../../CT_Operations_Monitor_East3/manifest.json");
     const otherManifest = JSON.parse(fs.readFileSync(otherManifestPath, "utf-8"));
 
     assert.notStrictEqual(thisManifest.name, otherManifest.name);
     assert.notStrictEqual(thisManifest.host_permissions[0], otherManifest.host_permissions[0]);
     assert.strictEqual(thisManifest.host_permissions[0], "https://east-2.calltools.io/*");
-    assert.strictEqual(otherManifest.host_permissions[0], "https://east-2.calltools.io/*");
+    assert.strictEqual(otherManifest.host_permissions[0], "https://east-3.calltools.io/*");
 });
 
 // ===============================================================================
@@ -2618,13 +2618,13 @@ test("EAST-2 UPGRADE 100: Observer-only refresh executes 0 native .click() calls
     assert.strictEqual(clickCount, 0);
 });
 
-test("EAST-2 UPGRADE 101: Dialer isolation verifies event names and namespaces (CT_EAST_2_UPDATE vs CT_EAST_2_UPDATE)", () => {
+test("EAST-2 UPGRADE 101: Dialer isolation verifies event names and namespaces (CT_EAST_2_UPDATE vs CT_EAST_3_UPDATE)", () => {
     const fs = require('fs');
     const path = require('path');
     const dashPath = path.resolve(__dirname, '../src/dashboard.js');
     const dashCode = fs.readFileSync(dashPath, 'utf8');
     assert.ok(dashCode.includes('CT_EAST_2_UPDATE'));
-    assert.ok(!dashCode.includes('CT_EAST_2_UPDATE'));
+    assert.ok(!dashCode.includes('CT_EAST_3_UPDATE'));
 });
 
 test("EAST-2 UPGRADE 102: Missing denominator returns '—' without NaN or division by zero", () => {
@@ -2717,11 +2717,11 @@ test("EAST-2 UPGRADE 113: Browser restart recovery restores active alerts from s
     assert.strictEqual(loaded[0].id, "goal-saved");
 });
 
-test("EAST-2 UPGRADE 114: East-2 and East-2 storage keys do not collide", () => {
-    const e2Key = "ct_east2_alerts";
+test("EAST-2 UPGRADE 114: East-3 and East-2 storage keys do not collide", () => {
+    const e2Key = "ct_east3_alerts";
     const e3Key = "ct_east2_alerts";
     assert.notStrictEqual(e2Key, e3Key);
-    assert.ok(e2Key.startsWith("ct_east2_"));
+    assert.ok(e2Key.startsWith("ct_east3_"));
     assert.ok(e3Key.startsWith("ct_east2_"));
 });
 
@@ -2834,11 +2834,11 @@ test("EAST-2 UPGRADE 124: Insights abandonRate card formats 13 / 44,369 as 0.03%
     assert.strictEqual(corrected, "0.03%", "Corrected 2-decimal formatting matches campaign table at 0.03%");
 });
 
-test("EAST-2 UPGRADE 125: East-2 and East-2 maintain strictly isolated goal baselines and storage namespaces", () => {
-    const e2GoalKey = "ct_east2_goal_baselines_v1";
+test("EAST-2 UPGRADE 125: East-3 and East-2 maintain strictly isolated goal baselines and storage namespaces", () => {
+    const e2GoalKey = "ct_east3_goal_baselines_v1";
     const e3GoalKey = "ct_east2_goal_baselines_v1";
     assert.notStrictEqual(e2GoalKey, e3GoalKey, "Storage keys must never collide");
-    assert.ok(e2GoalKey.startsWith("ct_east2_"));
+    assert.ok(e2GoalKey.startsWith("ct_east3_"));
     assert.ok(e3GoalKey.startsWith("ct_east2_"));
 });
 
@@ -3101,7 +3101,7 @@ test("EAST-2 UPGRADE 142: Once acknowledged via [NOTED], page reload does NOT re
     assert.strictEqual(unacknowledgedOnReload[0].id, "alert_2");
 });
 
-test("EAST-2 UPGRADE 143: Independent storage namespaces: acknowledging an EAST-2 alert does not affect EAST-2 alert state", () => {
+test("EAST-2 UPGRADE 143: Independent storage namespaces: acknowledging an EAST-2 alert does not affect EAST-3 alert state", () => {
     const ct_east2_storage = { acknowledged: new Set(["EAST-2_ALERT_1"]) };
     const ct_east3_storage = { acknowledged: new Set() };
 
@@ -3217,13 +3217,13 @@ test("EAST-2 UPGRADE 154: Strict read-only: no fetch or XMLHttpRequest network c
     assert.strictEqual(xhrUsedForMetrics, false);
 });
 
-test("EAST-2 UPGRADE 155: Strict URL host boundary: EAST-2 only matches east-2.calltools.io and rejects east-2.calltools.io", () => {
+test("EAST-2 UPGRADE 155: Strict URL host boundary: EAST-2 only matches east-2.calltools.io and rejects east-3.calltools.io", () => {
     function isValidHost(candidateHost) {
         return candidateHost === "east-2.calltools.io";
     }
 
     assert.strictEqual(isValidHost("east-2.calltools.io"), true, "Must match native target host");
-    assert.strictEqual(isValidHost("east-2.calltools.io"), false, "Must reject opposite dialer host");
+    assert.strictEqual(isValidHost("east-3.calltools.io"), false, "Must reject opposite dialer host");
     assert.strictEqual(isValidHost("evil.calltools.io"), false, "Must reject arbitrary hosts");
 });
 
@@ -4468,9 +4468,9 @@ test("EAST-2 UPGRADE 206: Page refresh / reinitialization restores top-header an
     assert.strictEqual(engine2.activeAlerts[0].id, "alert_restore_test");
 });
 
-test("EAST-2 UPGRADE 207: East-2 and East-2 filter registry and baselines maintain 100% cross-dialer namespace isolation", () => {
+test("EAST-2 UPGRADE 207: East-3 and East-2 filter registry and baselines maintain 100% cross-dialer namespace isolation", () => {
     const sharedStorage = new TestStorage();
-    const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
+    const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: sharedStorage });
     const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
 
     e3Engine.checkCampaignLiveFilter({
@@ -4488,7 +4488,7 @@ test("EAST-2 UPGRADE 207: East-2 and East-2 filter registry and baselines mainta
 
     // Registry keys check
     sharedStorage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({ "999": "E3-Data" }));
-    assert.strictEqual(sharedStorage.getItem("ct_east2_verified_campaign_filters_v1"), null);
+    assert.strictEqual(sharedStorage.getItem("ct_east3_verified_campaign_filters_v1"), null);
 });
 
 test("EAST-2 UPGRADE 208: 15-second live monitoring cycle updates top-header observation timestamp", () => {
@@ -4829,12 +4829,12 @@ test("EAST-2 UPGRADE 222: Live filter collapse/expand toggle persists preference
     assert.strictEqual(mockStorage.getItem(key), "0", "Must store expanded state as 0");
 });
 
-test("EAST-2 UPGRADE 223: Dual-dialer storage namespace isolation between ct_east2_live_filters_inventory_v1 and ct_east2_live_filters_inventory_v1", () => {
+test("EAST-2 UPGRADE 223: Dual-dialer storage namespace isolation between ct_east3_live_filters_inventory_v1 and ct_east2_live_filters_inventory_v1", () => {
     const sharedStorage = new TestStorage();
-    const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
+    const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: sharedStorage });
     const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
 
-    sharedStorage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({ items: { "1": { name: "E2 Filter" } }, totalCount: 1 }));
+    sharedStorage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({ items: { "1": { name: "E2 Filter" } }, totalCount: 1 }));
     sharedStorage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({ items: { "2": { name: "E3 Filter" } }, totalCount: 1 }));
 
     const e2Summary = e2Engine.getLiveFilterIntelligenceSummary();
@@ -5082,12 +5082,12 @@ test("EAST-2 UPGRADE 234: Persistent Goals & Intelligence alerts remain in stora
 });
 
 test("EAST-2 UPGRADE 235: Complete dual-dialer namespace and event isolation", () => {
-    const e2Prefix = "ct_east2_";
+    const e2Prefix = "ct_east3_";
     const e3Prefix = "ct_east2_";
 
     assert.notStrictEqual(e2Prefix, e3Prefix);
-    assert.strictEqual("ct_east2_", true ? "ct_east2_" : "ct_east2_");
-    assert.strictEqual("EAST-2", true ? "EAST-2" : "EAST-2");
+    assert.strictEqual("ct_east2_", true ? "ct_east2_" : "ct_east3_");
+    assert.strictEqual("EAST-2", true ? "EAST-2" : "EAST-3");
 });
 
 // ============================================================================
@@ -5691,8 +5691,8 @@ test("EAST-2 UPGRADE 266: Inbound queue monitoring and iframe bridge remain full
     assert.strictEqual(inboundQueue.callsTodayNotAnswered, 7);
 });
 
-test("EAST-2 UPGRADE 267: EAST-2 and EAST-2 complete namespace and event isolation", () => {
-    const e2Namespace = { storage: "ct_east2_storage", event: "CT_EAST_2_REFRESH", host: "east-2.calltools.io" };
+test("EAST-2 UPGRADE 267: EAST-3 and EAST-2 complete namespace and event isolation", () => {
+    const e2Namespace = { storage: "ct_east3_storage", event: "CT_EAST_3_REFRESH", host: "east-3.calltools.io" };
     const e3Namespace = { storage: "ct_east2_storage", event: "CT_EAST_2_REFRESH", host: "east-2.calltools.io" };
     assert.notStrictEqual(e2Namespace.storage, e3Namespace.storage);
     assert.notStrictEqual(e2Namespace.event, e3Namespace.event);
@@ -6782,13 +6782,13 @@ test("EAST-2 UPGRADE 319: Cross-tab verified filter storage sync updates campaig
     assert.strictEqual(transitionRecorded, true);
 });
 
-test("EAST-2 UPGRADE 320: Final v11.3.9 EAST-2 build integrity and zero EAST-2 mutation", () => {
+test("EAST-2 UPGRADE 320: Final v11.3.9 EAST-2 build integrity and zero EAST-3 mutation", () => {
     const releaseDir = path.join(__dirname, '..', '..');
-    const east2Dir = path.join(releaseDir, 'CT_Operations_Monitor_East2');
     const east3Dir = path.join(releaseDir, 'CT_Operations_Monitor_East3');
+    const east2Dir = path.join(releaseDir, 'CT_Operations_Monitor_East2');
 
-    assert.ok(fs.existsSync(east2Dir), "EAST-2 directory must exist");
     assert.ok(fs.existsSync(east3Dir), "EAST-3 directory must exist");
+    assert.ok(fs.existsSync(east2Dir), "EAST-2 directory must exist");
 
     const east2Manifest = JSON.parse(fs.readFileSync(path.join(east2Dir, 'manifest.json'), 'utf8'));
     assert.ok(east2Manifest.version === "11.3.9" || east2Manifest.version === "11.4.0" || east2Manifest.version === "11.5.0");
@@ -7200,9 +7200,9 @@ test("EAST-2 UPGRADE 337: Full functional multi-module isolation, refresh event 
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     const ngBridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
 
-    const otherHost = "east-2.calltools.io" === "east-2.calltools.io" ? "east-2.calltools.io" : "east-2.calltools.io";
-    const otherPrefix = "ct_east2_" === "ct_east2_" ? "ct_east2_" : "ct_east2_";
-    const otherEv = "CT_EAST_2_" === "CT_EAST_2_" ? "CT_EAST_2_" : "CT_EAST_2_";
+    const otherHost = "east-2.calltools.io" === "east-3.calltools.io" ? "east-2.calltools.io" : "east-3.calltools.io";
+    const otherPrefix = "ct_east2_" === "ct_east3_" ? "ct_east2_" : "ct_east3_";
+    const otherEv = "CT_EAST_2_" === "CT_EAST_3_" ? "CT_EAST_2_" : "CT_EAST_3_";
 
     [manifest.host_permissions.join(" "), parserSrc, intelSrc, dashSrc, contentSrc, ngBridgeSrc].forEach((txt, i) => {
         assert.strictEqual(txt.includes(otherHost), false, "File index " + i + " must not reference " + otherHost);
@@ -7349,8 +7349,8 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
                 current: 0
             },
             {
-                id: "EAST-2_leak_id",
-                dialer: "EAST-2",
+                id: "EAST-3_leak_id",
+                dialer: "EAST-3",
                 category: "THRESHOLD",
                 status: "INCREASE",
                 metric: "Callers Waiting",
@@ -7359,7 +7359,7 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
             }
         ]));
         const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
-        assert.strictEqual(engine.activeAlerts.length, 0, "Legacy gauge RESET and foreign EAST-2 alerts must be purged on load");
+        assert.strictEqual(engine.activeAlerts.length, 0, "Legacy gauge RESET and foreign EAST-3 alerts must be purged on load");
 
         // 1. Non-cumulative gauges dropping to 0 must NEVER emit RESET
         for (let i = 0; i < 3; i++) {
@@ -7482,7 +7482,7 @@ test("EAST-2 UPGRADE 340: Strict dual-dialer isolation, scoped CSS, empty snapsh
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
     const bridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
 
-    assert.strictEqual(cssSrc.includes("CT_Operations_Monitor_East2") || /east[-_]?2/i.test(cssSrc), false, "East2 CSS must contain zero East2 leakage");
+    assert.strictEqual(cssSrc.includes("CT_Operations_Monitor_East3") || /east[-_]?2/i.test(cssSrc), false, "East2 CSS must contain zero East3 leakage");
     assert.ok(cssSrc.includes("#ct-operations-dashboard-east2 .ct-intelligence-card"), "Intelligence card styles must be scoped to #ct-operations-dashboard-east2");
     assert.ok(cssSrc.includes("#ct-operations-dashboard-east2 .ct-alert-explain-grid"), "Alert explainability CSS must exist and be scoped");
 
@@ -8323,7 +8323,7 @@ test("EAST-2 UPGRADE 351: Campaign Assignment Matrix prioritizes Running Campaig
     }
 });
 
-test("EAST-2 UPGRADE 352: Read-only security boundary, manifest permissions, and strict EAST-2 non-modification lock", () => {
+test("EAST-2 UPGRADE 352: Read-only security boundary, manifest permissions, and strict EAST-3 non-modification lock", () => {
     const e3Dir = path.resolve(__dirname, "..");
     const manifest = JSON.parse(fs.readFileSync(path.join(e3Dir, "manifest.json"), "utf-8"));
     assert.deepStrictEqual(manifest.permissions, ["storage"]);
@@ -8338,7 +8338,7 @@ test("EAST-2 UPGRADE 352: Read-only security boundary, manifest permissions, and
         assert.strictEqual((code.match(/\bfetch\s*\(/g) || []).length, 0, `${file} must not call fetch()`);
         assert.strictEqual((code.match(/new\s+XMLHttpRequest/g) || []).length, 0, `${file} must not use XHR`);
         assert.strictEqual((code.match(/new\s+WebSocket/g) || []).length, 0, `${file} must not use WebSocket`);
-        assert.strictEqual(/east-2\.calltools\.io|ct_east2_|CT_EAST_2/i.test(code), false, `${file} must have zero EAST-2 references or storage/event keys`);
+        assert.strictEqual(/east-3\.calltools\.io|ct_east3_|CT_EAST_3/i.test(code), false, `${file} must have zero EAST-3 references or storage/event keys`);
     });
 });
 
@@ -8714,7 +8714,7 @@ test("EAST-2 UPGRADE 357 (GROUP A): Sales lookup & eligibility engine handles in
     }
 });
 
-test("EAST-2 UPGRADE 358 (GROUP B): Contact Tags DOM parser & enrichment cache isolation prevent Phone badge confusion, cross-contact bleed, stale reuse & EAST-2 cross-contamination", () => {
+test("EAST-2 UPGRADE 358 (GROUP B): Contact Tags DOM parser & enrichment cache isolation prevent Phone badge confusion, cross-contact bleed, stale reuse & EAST-3 cross-contamination", () => {
     const parser = require("../src/parser.js");
     const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
 
@@ -8770,7 +8770,7 @@ test("EAST-2 UPGRADE 358 (GROUP B): Contact Tags DOM parser & enrichment cache i
     assert.strictEqual(tagsObs.tagsObserved, true);
     assert.deepStrictEqual(tagsObs.tags, ["TS FRESH", "64726111013 11.3k 5-10m 20261111"]);
 
-    // 3. Cross-contact isolation, stale observation rejection, and EAST-2 isolation
+    // 3. Cross-contact isolation, stale observation rejection, and EAST-3 isolation
     const mem = new Map();
     const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
     const now = Date.UTC(2026, 10, 11, 18, 0, 0);
@@ -8779,13 +8779,13 @@ test("EAST-2 UPGRADE 358 (GROUP B): Contact Tags DOM parser & enrichment cache i
         items: {
             "55996367": { dialer: "EAST-2", contactId: "55996367", tagsObserved: true, tags: ["TS FRESH", "64726111013 11.3k"], observedAt: now - 1000, validationStatus: "VERIFIED" },
             "77700001": { dialer: "EAST-2", contactId: "77700001", tagsObserved: true, tags: ["OLD LIST", "47400011122"], observedAt: now - (25 * 3600 * 1000), validationStatus: "VERIFIED" },
-            "99900002": { dialer: "EAST-2", contactId: "99900002", tagsObserved: true, tags: ["EAST2 LIST", "99900011122"], observedAt: now, validationStatus: "VERIFIED" }
+            "99900002": { dialer: "EAST-3", contactId: "99900002", tagsObserved: true, tags: ["EAST3 LIST", "99900011122"], observedAt: now, validationStatus: "VERIFIED" }
         }
     }));
     const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
     assert.strictEqual(eng.getContactTagsForId("43448808", now), null, "Contact A tags must NEVER match Contact B");
     assert.strictEqual(eng.getContactTagsForId("77700001", now).isStale, true, "Expired contact observation must be flagged STALE");
-    assert.strictEqual(eng.getContactTagsForId("99900002", now), null, "EAST-2 cache entry must NEVER leak into EAST-2");
+    assert.strictEqual(eng.getContactTagsForId("99900002", now), null, "EAST-3 cache entry must NEVER leak into EAST-2");
 });
 
 test("EAST-2 UPGRADE 359 (GROUP C): Exact compact WhatsApp Sales Report generation (multi-list, inbound, sequence order, zero phones, HOLD/EXCLUDE suppression & clipboard failures)", async () => {
@@ -8884,7 +8884,7 @@ test("EAST-2 UPGRADE 360 (GROUP D & GROUP E): Outbound Wait-Time exact campaign 
     }
 });
 
-test("EAST-2 UPGRADE 361 (GROUP F): Action Center repeated dedup & history preservation + Source Health decoupling + EAST-2 checksum untouched", () => {
+test("EAST-2 UPGRADE 361 (GROUP F): Action Center repeated dedup & history preservation + Source Health decoupling + EAST-3 checksum untouched", () => {
     const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
 
@@ -9095,14 +9095,14 @@ test("EAST-2 UPGRADE 366: Dashboard Usability decluttering, 1024px .ct-inbound-k
     assert.strictEqual(dashSrc.includes('>N/A</span>'), false, "Matrix must use explicit NOT AVAILABLE instead of N/A");
 });
 
-test("EAST-2 UPGRADE 367: All 6 src JS files strict read-only audit (no fetch/XHR/WS/.submit/.click) & EAST-2 isolation untouched", () => {
+test("EAST-2 UPGRADE 367: All 6 src JS files strict read-only audit (no fetch/XHR/WS/.submit/.click) & EAST-3 isolation untouched", () => {
     const srcFiles = ["ng_bridge.js", "helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js"];
     srcFiles.forEach((fname) => {
         const code = fs.readFileSync(path.resolve(__dirname, "../src", fname), "utf-8");
         assert.strictEqual(/\bfetch\s*\(|new\s+XMLHttpRequest\b|new\s+WebSocket\b|\.submit\s*\(/i.test(code), false, fname + " must remain strictly read-only");
         const cleaned = code.replace(/refs\.refreshBtn\.click\s*\(\)/g, "");
         assert.strictEqual(/\.click\s*\(/i.test(cleaned), false, fname + " must never programmatically .click() CallTools UI elements");
-        assert.strictEqual(/east[-_]?2/i.test(code), false, fname + " must contain zero EAST-2 contamination");
+        assert.strictEqual(/east[-_]?2/i.test(code), false, fname + " must contain zero EAST-3 contamination");
     });
 });
 

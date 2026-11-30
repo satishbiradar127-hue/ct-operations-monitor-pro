@@ -14835,11 +14835,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             refs.alerts.dataset.signature = "";
         }
         updateAlerts();
-        showActionNotice(
-            (!state.alertCampaignFilter || state.alertCampaignFilter === "ALL")
-                ? "All active alerts cleared (history preserved). Monitoring active."
-                : "Cleared all active alerts for selected filter scope (history preserved)."
-        );
+        const remainingVisibleRows = refs.alerts ? refs.alerts.querySelectorAll(".ct-alert-row").length : 0;
+        if ((!state.alertCampaignFilter || state.alertCampaignFilter === "ALL") && remainingVisibleRows === 0) {
+            showActionNotice("All active alerts cleared (history preserved). Monitoring active.");
+        } else if (remainingVisibleRows === 0) {
+            showActionNotice("Cleared all active alerts for selected filter scope (history preserved).");
+        } else {
+            showActionNotice("Cleared scoped alerts; " + remainingVisibleRows + " active alert(s) remain.");
+        }
         scheduleRender();
     }
 
@@ -17142,14 +17145,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             }
         });
 
-        // Compute total counts
-        const criticalCount = unifiedAlerts.filter(a => alertPriorityRank(a) === 1).length;
-        const warningCount = unifiedAlerts.filter(a => alertPriorityRank(a) === 2).length;
-        const activeCount = unifiedAlerts.filter(a => alertPriorityRank(a) >= 3).length;
-        const totalCount = unifiedAlerts.length;
-
-        renderAlertCountsHeader(criticalCount, warningCount, activeCount, totalCount);
-
         // Filter alerts by selected campaign/queue if any
         let filteredAlerts = unifiedAlerts;
         if (state.alertCampaignFilter && state.alertCampaignFilter !== "ALL") {
@@ -17163,9 +17158,24 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             } else {
                 filteredAlerts = filteredAlerts.filter(function (a) {
                     const cId = String(a.campaignId || a.targetId || "").toLowerCase();
-                    return cId === filterKey;
+                    const cName = String(a.targetName || a.campaignName || a.name || "").toLowerCase();
+                    return cId === filterKey || cName.includes(filterKey) || (a.conditionKey && String(a.conditionKey).toLowerCase().includes(filterKey));
                 });
             }
+        }
+
+        // Compute header counts from the active scope's filteredAlerts so counters ALWAYS match visible rows
+        const criticalCount = filteredAlerts.filter(a => alertPriorityRank(a) === 1).length;
+        const warningCount = filteredAlerts.filter(a => alertPriorityRank(a) === 2).length;
+        const activeCount = filteredAlerts.filter(a => alertPriorityRank(a) >= 3).length;
+        const totalCount = filteredAlerts.length;
+
+        renderAlertCountsHeader(criticalCount, warningCount, activeCount, totalCount);
+
+        // Never leave a stale "All active alerts cleared" notice visible while active alerts are rendered
+        if (totalCount > 0 && refs.actionNotice && /all active alerts cleared/i.test(refs.actionNotice.textContent || "")) {
+            refs.actionNotice.textContent = "";
+            refs.actionNotice.classList.remove("is-visible");
         }
 
         // Sort Critical -> At Risk -> Active
