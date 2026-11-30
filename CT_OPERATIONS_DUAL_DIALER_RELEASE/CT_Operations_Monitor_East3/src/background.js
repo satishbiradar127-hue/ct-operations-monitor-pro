@@ -41,25 +41,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                     });
                     return;
                 }
-                const idx = (sender && sender.tab && typeof sender.tab.index === "number") ? (sender.tab.index + 1) : undefined;
-                const winId = (sender && sender.tab && sender.tab.windowId !== undefined) ? sender.tab.windowId : undefined;
-                const opts = { url: targetUrl, active: true };
-                if (idx !== undefined) opts.index = idx;
-                if (winId !== undefined) opts.windowId = winId;
-                chrome.tabs.create(opts, (tab) => {
-                    if (chrome.runtime.lastError || !tab || !tab.id) {
-                        sendResponse({ ok: false, error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Failed to create tab" });
-                        return;
-                    }
-                    sendResponse({
-                        ok: true,
-                        reused: false,
-                        tabId: tab.id,
-                        index: tab.index,
-                        openerIndex: (sender && sender.tab) ? sender.tab.index : null,
-                        url: targetUrl
+                if (sender && sender.tab && typeof sender.tab.id === "number") {
+                    chrome.tabs.duplicate(sender.tab.id, (dupTab) => {
+                        if (chrome.runtime.lastError || !dupTab || !dupTab.id) {
+                            sendResponse({ ok: false, error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Failed to duplicate authenticated tab" });
+                            return;
+                        }
+                        chrome.tabs.update(dupTab.id, { url: targetUrl, active: true }, (updated) => {
+                            if (chrome.runtime.lastError) {
+                                sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+                                return;
+                            }
+                            sendResponse({
+                                ok: true,
+                                reused: false,
+                                duplicatedSession: true,
+                                tabId: dupTab.id,
+                                index: updated ? updated.index : dupTab.index,
+                                openerIndex: sender.tab.index,
+                                url: targetUrl
+                            });
+                        });
                     });
-                });
+                    return;
+                }
+                sendResponse({ ok: false, error: "No authenticated sender tab available for CallTools session" });
             });
             return true;
         } catch (err) {

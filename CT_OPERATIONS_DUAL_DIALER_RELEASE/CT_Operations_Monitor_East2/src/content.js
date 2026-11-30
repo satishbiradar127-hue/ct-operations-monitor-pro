@@ -1815,14 +1815,16 @@ console.log("CT Operations Monitor (" + ("EAST-2") + ") — Production live feed
                         const baseUrl = "https://east-2.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__date_local_today=true&ordering=-pk&page_size=1000";
                         if (!fCache.complete) {
                             const firstPage = await readOnlyJsonGet(baseUrl + "&page=1");
+                            const p1Rows = unwrapApiList(firstPage);
                             const totalCount = Number(firstPage && firstPage.count ? firstPage.count : dials);
-                            unwrapApiList(firstPage).forEach(c => {
+                            p1Rows.forEach(c => {
                                 if (!c || c.id === undefined) return;
                                 const compact = compactApiCallRecord(c);
                                 fCache.callsById.set(compact.id, compact);
                                 if (compact.id > fCache.maxId) fCache.maxId = compact.id;
                             });
-                            const totalPages = Math.min(100, Math.ceil(totalCount / 1000));
+                            const actualPageSize = Math.max(1, p1Rows.length || 1000);
+                            const totalPages = Math.min(150, Math.ceil(totalCount / actualPageSize));
                             for (let p = 2; p <= totalPages; p += 5) {
                                 const batch = [];
                                 for (let k = p; k < p + 5 && k <= totalPages; k++) {

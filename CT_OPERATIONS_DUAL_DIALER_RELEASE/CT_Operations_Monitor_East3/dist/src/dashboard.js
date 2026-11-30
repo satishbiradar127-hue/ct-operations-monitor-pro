@@ -5474,7 +5474,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             </div>
                             <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:4px;">
                                 <div class="ct-wf-kpi-tile is-teal is-highlighted" style="padding:5px 7px;" title="AVAILABLE — Agents with explicit Available status">
-                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px;">
                                         <strong class="ct-wf-kpi-num" data-ref="topOpAvailable" style="font-size:17px;">—</strong>
                                         <span class="ct-wf-kpi-pct" data-ref="wfAvailPct" style="font-size:10px;">—%</span>
                                     </div>
@@ -5483,7 +5483,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <span data-ref="topOpWaiting" style="display:none;" aria-label="Waiting for Calls">—</span>
                                 </div>
                                 <div class="ct-wf-kpi-tile is-green" style="padding:5px 7px;" title="ON CALL — Agents actively handling live calls">
-                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px;">
                                         <strong class="ct-wf-kpi-num" data-ref="topOpOnCall" style="font-size:17px;">—</strong>
                                         <span class="ct-wf-kpi-pct" data-ref="topOpOnCallPct" style="font-size:10px;">—%</span>
                                     </div>
@@ -5492,7 +5492,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <svg viewBox="0 0 36 36" style="display:none;"><path class="ct-op-gauge-fg" data-ref="topOpOnCallPctGauge" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" /></svg>
                                 </div>
                                 <div class="ct-wf-kpi-tile is-amber" style="padding:5px 7px;" title="POST CALL / WRAP — Agents in post-call wrap-up">
-                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px;">
                                         <strong class="ct-wf-kpi-num" data-ref="topOpWrap" style="font-size:17px;">—</strong>
                                         <span class="ct-wf-kpi-pct" data-ref="wfWrapPct" style="font-size:10px;">—%</span>
                                     </div>
@@ -5500,7 +5500,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfWrapBar" style="width:0%"></span></div>
                                 </div>
                                 <div class="ct-wf-kpi-tile is-purple" style="padding:5px 7px;" title="BREAK / PAUSED — Agents on break, lunch, or paused">
-                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px;">
                                         <strong class="ct-wf-kpi-num" data-ref="topOpPaused" style="font-size:17px;">—</strong>
                                         <span class="ct-wf-kpi-pct" data-ref="wfPausedPct" style="font-size:10px;">—%</span>
                                     </div>
