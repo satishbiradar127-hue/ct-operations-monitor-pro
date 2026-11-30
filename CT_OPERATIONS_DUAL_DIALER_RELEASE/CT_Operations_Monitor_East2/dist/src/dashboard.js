@@ -5472,7 +5472,22 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                                 </div>
                                 <span class="ct-wf-count-pill" data-ref="wfAvailZeroTotal" title="Available agents with 0 live calls">0</span>
                             </div>
-                            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:4px;">
+                            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:4px;margin-bottom:5px;padding:4px 6px;border-radius:5px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);font-size:9.5px;">
+                                <div class="ct-top-op-hero-stat" style="display:flex;flex-direction:column;" title="TOTAL LEADS — Campaign lead pool">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Total Leads</span>
+                                    <strong data-ref="topOpTotalLeads" style="color:#f8fafc;font-size:11.5px;">—</strong>
+                                </div>
+                                <div class="ct-op-card-row" style="display:flex;flex-direction:column;padding:0;border:none;background:transparent;" title="AVAILABLE LEADS — Callable now under active filter">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Avail Leads</span>
+                                    <strong data-ref="topOpAvailLeads" style="color:#4ade80;font-size:11.5px;">—</strong>
+                                </div>
+                                <div style="display:flex;flex-direction:column;" title="CALLABLE LEADS — Active filter callable count">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Callable</span>
+                                    <strong data-ref="topOpCallableLeads" style="color:#22d3ee;font-size:11.5px;">—</strong>
+                                </div>
+                                <span data-ref="topOpAssignedLeads" style="display:none;"></span>
+                            </div>
+                            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;">
                                 <div class="ct-wf-kpi-tile is-teal is-highlighted" style="padding:5px 7px;" title="AVAILABLE — Agents with explicit Available status">
                                     <div style="display:flex;align-items:baseline;justify-content:space-between;gap:6px;">
                                         <strong class="ct-wf-kpi-num" data-ref="topOpAvailable" style="font-size:17px;">—</strong>
@@ -5517,21 +5532,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                                     <span class="ct-wf-ready-lbl" style="font-size:9.5px;">Ready = FALSE</span>
                                     <strong class="ct-wf-ready-val" data-ref="wfAvailReadyFalse" style="font-size:12px;">0</strong>
                                 </div>
-                            </div>
-                            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:6px;padding-top:5px;border-top:1px solid rgba(16,185,129,0.2);font-size:9.5px;">
-                                <div class="ct-top-op-hero-stat" style="display:flex;flex-direction:column;" title="TOTAL LEADS — Campaign lead pool">
-                                    <span style="color:#94a3b8;font-size:8.5px;">Total Leads</span>
-                                    <strong data-ref="topOpTotalLeads" style="color:#f8fafc;font-size:11.5px;">—</strong>
-                                </div>
-                                <div class="ct-op-card-row" style="display:flex;flex-direction:column;padding:0;border:none;background:transparent;" title="AVAILABLE LEADS — Callable now under active filter">
-                                    <span style="color:#94a3b8;font-size:8.5px;">Avail Leads</span>
-                                    <strong data-ref="topOpAvailLeads" style="color:#4ade80;font-size:11.5px;">—</strong>
-                                </div>
-                                <div style="display:flex;flex-direction:column;" title="CALLABLE LEADS — Active filter callable count">
-                                    <span style="color:#94a3b8;font-size:8.5px;">Callable</span>
-                                    <strong data-ref="topOpCallableLeads" style="color:#22d3ee;font-size:11.5px;">—</strong>
-                                </div>
-                                <span data-ref="topOpAssignedLeads" style="display:none;"></span>
                             </div>
                         </div>
 
@@ -15052,7 +15052,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 c.__abandoned >= 500 ||
                 selectedIds.has(c.__id);
         });
-        const threshold = Math.max(0, numberValue(state.contactThreshold));
+        const leadRuleEnabled = !intelligenceEngine || typeof intelligenceEngine.isRuleEnabled !== "function" || intelligenceEngine.isRuleEnabled("rule_lead_inventory_exhaustion");
+        const ruleLeadThresh = (intelligenceEngine && typeof intelligenceEngine.getRuleThreshold === "function")
+            ? intelligenceEngine.getRuleThreshold("rule_lead_inventory_exhaustion", null)
+            : null;
+        const threshold = (ruleLeadThresh !== null && Number.isFinite(Number(ruleLeadThresh)))
+            ? Math.max(0, Number(ruleLeadThresh))
+            : Math.max(0, numberValue(state.contactThreshold));
+        const abanRuleEnabled = !intelligenceEngine || typeof intelligenceEngine.isRuleEnabled !== "function" || intelligenceEngine.isRuleEnabled("rule_statutory_abandonment");
+        const ruleAbanPct = (intelligenceEngine && typeof intelligenceEngine.getRuleThreshold === "function")
+            ? intelligenceEngine.getRuleThreshold("rule_statutory_abandonment", 3.0)
+            : 3.0;
 
         // REALTIME lead supply is operationally important even when the current
         // REALTIME rows have 0 agents / 0 waiting / 0 on-call. The lead alert must
@@ -15221,32 +15231,43 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 const effPool = getEffectiveCampaignLeadPool(c);
                 const effectiveLeads = effPool.value;
                 const fScope = effPool.filterId || "pool";
-                const ruleFloor = 500;
-                const effectiveThreshold = Math.max(threshold, ruleFloor);
-                if (effectiveLeads === 0) {
-                    upsert(c.__id + ":OUT_OF_LEADS", name, "critical", "OUT OF LEADS", "0 live leads remaining in the active filter/campaign pool." + (alertChangeText(c, "contacts", "Live Leads", "") ? " " + alertChangeText(c, "contacts", "Live Leads", "") + "." : ""), "Move agents or switch Live Filter immediately according to the approved lead procedure.", c.__id, ALERT_LOGIC_VERSION + "|critical|OUT_OF_LEADS|filter:" + fScope + "|leads:0");
-                    const outItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === c.__id + ":OUT_OF_LEADS"; });
+                const canonicalLeadKey = c.__id + ":LOW_LEADS";
+                if (!leadRuleEnabled) {
+                    if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                        intelligenceEngine.recordRuleEvaluation("rule_lead_inventory_exhaustion", "DISABLED", now);
+                    }
+                } else if (effectiveLeads === 0) {
+                    if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                        intelligenceEngine.recordRuleEvaluation("rule_lead_inventory_exhaustion", "TRIGGERED", now);
+                    }
+                    upsert(canonicalLeadKey, name, "critical", "OUT OF LEADS", "0 live leads remaining in the active filter/campaign pool." + (alertChangeText(c, "contacts", "Live Leads", "") ? " " + alertChangeText(c, "contacts", "Live Leads", "") + "." : ""), "Move agents or switch Live Filter immediately according to the approved lead procedure.", c.__id, ALERT_LOGIC_VERSION + "|LEAD_DEPLETION|filter:" + fScope + "|tier:critical|leads:0");
+                    const outItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === canonicalLeadKey; });
                     if (outItem) {
                         outItem.eventTitle = "Campaign Pool Exhausted (0 Leads)";
                         outItem.current = 0;
                         outItem.availableLeads = 0;
                         outItem.totalLeads = effPool.totalMatchingContacts || c.__contacts || 0;
                     }
-                } else {
-                    clearDismissalKeysForCondition(c.__id + ":OUT_OF_LEADS");
-                    if (effectiveLeads <= effectiveThreshold) {
-                        const lowSev = effectiveLeads <= ruleFloor ? "critical" : "warning";
-                        upsert(c.__id + ":LOW_LEADS", name, lowSev, "LOW LEADS", formatNumber(effectiveLeads) + " live leads remaining; alert threshold is " + formatNumber(effectiveThreshold) + (lowSev === "critical" ? " (Exhaustion Buffer <= 500)." : "."), "Prepare or switch the next approved Live Filter before the pool is exhausted.", c.__id, ALERT_LOGIC_VERSION + "|LOW_LEADS|filter:" + fScope + "|tier:" + lowSev + "|threshold:" + effectiveThreshold);
-                        const lowItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === c.__id + ":LOW_LEADS"; });
-                        if (lowItem) {
-                            lowItem.eventTitle = "Lead Inventory Running Low";
-                            lowItem.current = effectiveLeads;
-                            lowItem.availableLeads = effectiveLeads;
-                            lowItem.totalLeads = effPool.totalMatchingContacts !== null && effPool.totalMatchingContacts !== undefined ? effPool.totalMatchingContacts : (c.__contacts || effectiveLeads);
-                        }
-                    } else {
-                        clearDismissalKeysForCondition(c.__id + ":LOW_LEADS");
+                } else if (effectiveLeads !== null && effectiveLeads !== undefined && effectiveLeads <= threshold) {
+                    if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                        intelligenceEngine.recordRuleEvaluation("rule_lead_inventory_exhaustion", "TRIGGERED", now);
                     }
+                    const critFloor = Math.min(threshold, 10);
+                    const lowSev = effectiveLeads <= critFloor ? "critical" : "warning";
+                    upsert(canonicalLeadKey, name, lowSev, "LOW LEADS", formatNumber(effectiveLeads) + " live leads remaining; alert threshold is " + formatNumber(threshold) + ".", "Prepare or switch the next approved Live Filter before the pool is exhausted.", c.__id, ALERT_LOGIC_VERSION + "|LEAD_DEPLETION|filter:" + fScope + "|tier:" + lowSev + "|threshold:" + threshold);
+                    const lowItem = state.recentAlerts.find(function (a) { return a && a.conditionKey === canonicalLeadKey; });
+                    if (lowItem) {
+                        lowItem.eventTitle = "Lead Inventory Running Low";
+                        lowItem.current = effectiveLeads;
+                        lowItem.availableLeads = effectiveLeads;
+                        lowItem.totalLeads = effPool.totalMatchingContacts !== null && effPool.totalMatchingContacts !== undefined ? effPool.totalMatchingContacts : (c.__contacts || effectiveLeads);
+                    }
+                } else {
+                    if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                        intelligenceEngine.recordRuleEvaluation("rule_lead_inventory_exhaustion", "OK", now);
+                    }
+                    clearDismissalKeysForCondition(canonicalLeadKey);
+                    clearDismissalKeysForCondition(c.__id + ":OUT_OF_LEADS");
                 }
             }
 
@@ -15286,6 +15307,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
         if (!abanBaselineMap.alertedCounts) abanBaselineMap.alertedCounts = {};
         let abanBaselineDirty = false;
         activeCampaigns.forEach(function (c) {
+            if (!abanRuleEnabled) {
+                if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                    intelligenceEngine.recordRuleEvaluation("rule_statutory_abandonment", "DISABLED", now);
+                }
+                return;
+            }
             const name = safeValue(c.name, "Unnamed Campaign");
             const condKey = c.__id + ":ABANDON";
             if (c.__abandoned <= 0) {
@@ -15312,7 +15339,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             const prevStoredAbandoned = hasStoredBaseline ? Number(abanBaselineMap.counts[c.__id]) : null;
             const prevAlertedAbandoned = (abanBaselineMap.alertedCounts[c.__id] !== undefined) ? Number(abanBaselineMap.alertedCounts[c.__id]) : 0;
             const dismissedCount = extractDismissedAbandonCount(condKey);
-            const fccBreached = abanCalc.isCritical || abandonRate >= 3;
+            const fccBreached = abanCalc.isCritical || abandonRate >= ruleAbanPct;
 
             // Cold start without any prior today observation establishes baseline quietly unless FCC >= 3% or count already exceeds an earlier dismissal count
             if (!hasStoredBaseline && prevMemAbandoned === null && !existingAbanAlert && !fccBreached && !(dismissedCount > 0 && c.__abandoned > dismissedCount)) {
@@ -15368,11 +15395,23 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
         // independently so one queue cannot hide another queue's low runway.
         recordRunwaySamples(prepared, now);
         getOperatingCampaigns(prepared).forEach(function (selected) {
+            if (!leadRuleEnabled) return;
             const effPool = getEffectiveCampaignLeadPool(selected);
             const runway = estimateCampaignRunway(selected);
+            const existingLow = state.recentAlerts.find(function (a) {
+                return a && (a.conditionKey === selected.__id + ":LOW_LEADS" || (runway.shared && a.conditionKey === "REALTIME:LOW_LEADS"));
+            });
             const rKey = "RUNWAY:" + (runway.shared ? "REALTIME_SHARED" : selected.__id);
             if (runway.measured && runway.minutes <= 15) {
                 const severity = runway.minutes <= 5 ? "critical" : "warning";
+                if (existingLow) {
+                    // Consolidate runway telemetry into the single canonical lead-depletion alert
+                    if (severity === "critical") existingLow.severity = "critical";
+                    if (!String(existingLow.message || "").includes("runway")) {
+                        existingLow.message = String(existingLow.message || "") + " Projected runway: ~" + runway.label + ".";
+                    }
+                    return;
+                }
                 const rSig = ALERT_LOGIC_VERSION + "|RUNWAY|filter:" + (effPool.filterId || "pool") + "|tier:" + severity;
                 upsert(rKey, safeValue(selected.name), severity, "LOW LEAD RUNWAY",
                     "Callable leads (" + formatNumber(effPool.value) + ") are projected to last about " + runway.label + " at the observed depletion rate.",
@@ -16192,6 +16231,32 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
 
         document.body.appendChild(backdrop);
 
+        const showRuleStatus = function (text, colorHex) {
+            const statusMsg = backdrop.querySelector(".ct-rules-save-status");
+            if (!statusMsg) return;
+            statusMsg.textContent = text;
+            statusMsg.style.color = colorHex || "#22c55e";
+            statusMsg.style.display = "inline";
+            clearTimeout(showRuleStatus._t);
+            showRuleStatus._t = setTimeout(() => { if (statusMsg) statusMsg.style.display = "none"; }, 4000);
+        };
+
+        const syncDomDraftToRules = function () {
+            backdrop.querySelectorAll(".ct-rule-toggle").forEach(cb => {
+                const rule = rules.find(r => r.id === cb.dataset.ruleId);
+                if (rule) rule.enabled = cb.checked;
+            });
+            const dedCb = backdrop.querySelector(".ct-inv-dedicated-toggle");
+            if (dedCb) {
+                const invR = rules.find(r => r.id === "rule_live_agent_investigation");
+                if (invR) invR.enabled = dedCb.checked;
+            }
+            backdrop.querySelectorAll(".ct-rule-threshold-input").forEach(inp => {
+                const rule = rules.find(r => r.id === inp.dataset.ruleId);
+                if (rule) rule._draftThresholdRaw = inp.value;
+            });
+        };
+
         const onEscRules = function(e) {
             if (e.key === "Escape" || e.keyCode === 27) {
                 backdrop.remove();
@@ -16199,6 +16264,27 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             }
         };
         document.addEventListener("keydown", onEscRules);
+
+        backdrop.addEventListener("input", function(e) {
+            if (e.target && e.target.classList && e.target.classList.contains("ct-rule-threshold-input")) {
+                const rule = rules.find(r => r.id === e.target.dataset.ruleId);
+                if (rule) rule._draftThresholdRaw = e.target.value;
+            }
+        });
+
+        backdrop.addEventListener("change", function(e) {
+            if (e.target && e.target.classList && e.target.classList.contains("ct-rule-toggle")) {
+                const rule = rules.find(r => r.id === e.target.dataset.ruleId);
+                if (rule) rule.enabled = e.target.checked;
+                if (e.target.dataset.ruleId === "rule_live_agent_investigation") {
+                    const ded = backdrop.querySelector(".ct-inv-dedicated-toggle");
+                    if (ded) ded.checked = e.target.checked;
+                }
+            }
+        });
+
+        let resetConfirmPending = false;
+        let resetConfirmTimer = 0;
 
         backdrop.addEventListener("click", function(e) {
             if (e.target === backdrop || e.target.closest('[data-action="close"]')) {
@@ -16209,6 +16295,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
 
             const pill = e.target.closest(".ct-rule-pill");
             if (pill) {
+                syncDomDraftToRules();
                 backdrop.querySelectorAll(".ct-rule-pill").forEach(p => {
                     p.classList.remove("is-active");
                     p.style.borderColor = "rgba(255,255,255,0.15)";
@@ -16226,6 +16313,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
 
             const dedToggle = e.target.closest(".ct-inv-dedicated-toggle");
             if (dedToggle) {
+                const invR = rules.find(r => r.id === "rule_live_agent_investigation");
+                if (invR) invR.enabled = dedToggle.checked;
                 const invRowCb = backdrop.querySelector('.ct-rule-toggle[data-rule-id="rule_live_agent_investigation"]');
                 if (invRowCb) invRowCb.checked = dedToggle.checked;
                 const badge = backdrop.querySelector(".ct-inv-rule-badge");
@@ -16238,44 +16327,69 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
 
             const saveBtn = e.target.closest(".ct-rules-save-btn");
             if (saveBtn) {
-                const checkboxes = backdrop.querySelectorAll(".ct-rule-toggle");
-                checkboxes.forEach(cb => {
-                    const rid = cb.dataset.ruleId;
-                    const rule = rules.find(r => r.id === rid);
-                    if (rule) rule.enabled = cb.checked;
-                });
-                const dedCb = backdrop.querySelector(".ct-inv-dedicated-toggle");
-                if (dedCb) {
-                    const invR = rules.find(r => r.id === "rule_live_agent_investigation");
-                    if (invR) invR.enabled = dedCb.checked;
-                }
-                backdrop.querySelectorAll(".ct-rule-threshold-input").forEach(inp => {
-                    const rid = inp.dataset.ruleId;
-                    const rule = rules.find(r => r.id === rid);
-                    const v = Number(inp.value);
-                    if (rule && Number.isFinite(v) && v >= 0) {
-                        rule.thresholdValue = v;
+                syncDomDraftToRules();
+                for (let i = 0; i < rules.length; i++) {
+                    const r = rules[i];
+                    if (r._draftThresholdRaw !== undefined) {
+                        const v = Number(r._draftThresholdRaw);
+                        if (!Number.isFinite(v) || v < 0 || (r.unit === "%" && v > 100)) {
+                            showRuleStatus("INVALID: " + r.name + " threshold must be valid.", "#f87171");
+                            return;
+                        }
+                        r.thresholdValue = v;
+                        delete r._draftThresholdRaw;
                     }
-                });
-                if (intelligenceEngine && typeof intelligenceEngine.saveAlertRules === "function") {
-                    intelligenceEngine.saveAlertRules(rules);
                 }
+                const savedOk = intelligenceEngine && typeof intelligenceEngine.saveAlertRules === "function"
+                    ? intelligenceEngine.saveAlertRules(rules)
+                    : false;
+                const readBack = (savedOk && intelligenceEngine && typeof intelligenceEngine.getAlertRules === "function")
+                    ? intelligenceEngine.getAlertRules()
+                    : [];
+                const verifiedMatch = savedOk && rules.every(r => {
+                    const rb = readBack.find(x => x && x.id === r.id);
+                    return rb && Boolean(rb.enabled) === Boolean(r.enabled) && (r.thresholdValue === undefined || Number(rb.thresholdValue) === Number(r.thresholdValue));
+                });
+                if (!verifiedMatch) {
+                    showRuleStatus("SAVE FAILED — Could not verify saved rules.", "#f87171");
+                    return;
+                }
+                // Immediately run evaluators with new saved configuration
+                state._intelPending = true;
+                try { checkPersistentGoalAlerts(state.campaigns || [], state.queues || []); } catch (_) {}
+                try { render(); } catch (_) {}
+                const refreshed = intelligenceEngine.getAlertRules();
+                rules.length = 0;
+                refreshed.forEach(r => rules.push(r));
                 const activePill = backdrop.querySelector(".ct-rule-pill.is-active");
                 const tbody = backdrop.querySelector(".ct-rules-tbody");
                 if (tbody) tbody.innerHTML = renderRows((activePill && activePill.dataset.scope) || "ALL");
-                const statusMsg = backdrop.querySelector(".ct-rules-save-status");
-                if (statusMsg) {
-                    statusMsg.style.display = "inline";
-                    setTimeout(() => { if (statusMsg) statusMsg.style.display = "none"; }, 3000);
-                }
-                state._intelPending = true;
-                scheduleRender();
-                showActionNotice("Alert rules applied live and saved.");
+                showRuleStatus("SAVED & APPLIED (" + DIALER + ")", "#22c55e");
+                showActionNotice("Alert rules verified & applied live (" + DIALER + ").");
                 return;
             }
 
             const resetBtn = e.target.closest(".ct-rules-reset-btn");
             if (resetBtn) {
+                if (!resetConfirmPending) {
+                    resetConfirmPending = true;
+                    resetBtn.textContent = "Confirm Reset?";
+                    resetBtn.style.borderColor = "#f59e0b";
+                    resetBtn.style.color = "#fbbf24";
+                    clearTimeout(resetConfirmTimer);
+                    resetConfirmTimer = setTimeout(() => {
+                        resetConfirmPending = false;
+                        resetBtn.textContent = "Reset Defaults";
+                        resetBtn.style.borderColor = "rgba(255,255,255,0.2)";
+                        resetBtn.style.color = "#94a3b8";
+                    }, 4000);
+                    return;
+                }
+                resetConfirmPending = false;
+                clearTimeout(resetConfirmTimer);
+                resetBtn.textContent = "Reset Defaults";
+                resetBtn.style.borderColor = "rgba(255,255,255,0.2)";
+                resetBtn.style.color = "#94a3b8";
                 if (intelligenceEngine && typeof intelligenceEngine.resetAlertRulesToDefault === "function") {
                     const fresh = intelligenceEngine.resetAlertRulesToDefault();
                     if (Array.isArray(fresh)) {
@@ -16283,9 +16397,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                         fresh.forEach(r => rules.push(r));
                     }
                 }
+                state._intelPending = true;
+                try { checkPersistentGoalAlerts(state.campaigns || [], state.queues || []); } catch (_) {}
+                try { render(); } catch (_) {}
+                const activePill = backdrop.querySelector(".ct-rule-pill.is-active");
                 const tbody = backdrop.querySelector(".ct-rules-tbody");
-                if (tbody) tbody.innerHTML = renderRows("ALL");
-                showActionNotice("Alert rules reset to defaults.");
+                if (tbody) tbody.innerHTML = renderRows((activePill && activePill.dataset.scope) || "ALL");
+                showRuleStatus("DEFAULTS RESTORED & APPLIED", "#22c55e");
+                showActionNotice("Alert rules reset to defaults and applied.");
                 return;
             }
         });
@@ -17052,6 +17171,28 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
         if ((u.category === "LIVE_FILTER" || String(u.status || "").includes("FILTER")) &&
             (a.category === "LIVE_FILTER" || String(a.status || "").includes("FILTER"))) {
             if (uTgt && aTgt && uTgt === aTgt) return true;
+        }
+
+        const isLeadDep = function (item) {
+            if (!item) return false;
+            const st = String(item.status || item.label || "").toUpperCase();
+            const ck = String(item.conditionKey || "").toUpperCase();
+            const cat = String(item.category || "").toUpperCase();
+            const met = String(item.metric || "").toUpperCase();
+            return st.includes("LOW LEADS") || st.includes("OUT OF LEADS") || st.includes("LOW LEAD RUNWAY") ||
+                st.includes("LEAD INVENTORY") || st.includes("FILTER POOL EXHAUSTED") ||
+                ck.includes("LOW_LEADS") || ck.includes("OUT_OF_LEADS") || ck.includes("RUNWAY:") ||
+                cat === "LEAD_INVENTORY" || met === "LEAD INVENTORY";
+        };
+        if (isLeadDep(u) && isLeadDep(a)) {
+            const normName = function (x) {
+                return String(x.campaignName || x.targetName || x.name || "").replace(/#\d+/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+            };
+            const uCid = String(u.campaignId || u.targetId || "").replace(/[^0-9]/g, "");
+            const aCid = String(a.campaignId || a.targetId || "").replace(/[^0-9]/g, "");
+            if ((uCid && aCid && uCid === aCid) || (uTgt && aTgt && uTgt === aTgt) || (normName(u) && normName(u) === normName(a))) {
+                return true;
+            }
         }
         if (u.metric && a.metric && u.metric === a.metric) {
             if (uTgt && aTgt && uTgt === aTgt) return true;

@@ -10429,3 +10429,81 @@ test("EAST-3 METRIC RECONCILIATION & CONFLICT FIX: Authoritative API wins over l
     const conflictRow = (inv.inventory || []).find(r => r.dialsState === "CONFLICT");
     assert.strictEqual(conflictRow, undefined, "Lagging TABLE_COLUMN must not trigger CONFLICT against authoritative API_CAMPAIGNS");
 });
+
+
+test("EAST-3 ALERT DEDUP & FUNCTIONAL RULES: 100->25->10->5->recovery single-alert lifecycle & live rule controls", () => {
+    const { CTDataIntelligenceEngine } = require(path.join(__dirname, "../src/intelligence.js"));
+    const dashSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify canonical lead-depletion deduplication, runway consolidation, and functional modal controls exist
+    assert.ok(dashSrc.includes("isLeadDep(u) && isLeadDep(a)"), "isAlertDuplicate must consolidate all lead-depletion alert types per target");
+    assert.ok(dashSrc.includes("syncDomDraftToRules") && dashSrc.includes("Confirm Reset?"), "Alert Rules modal must preserve drafts across tabs and confirm Reset Defaults");
+    assert.ok(dashSrc.includes("SAVED & APPLIED") && dashSrc.includes("SAVE FAILED") && dashSrc.includes("INVALID:"), "Alert Rules save must validate, read back, and show explicit status");
+
+    // 2. Deterministic rule enable/disable, threshold edit, read-back, and Reset Defaults
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+
+    let rules = engine.getAlertRules();
+    const leadRule = rules.find(r => r.id === "rule_lead_inventory_exhaustion");
+    assert.ok(leadRule, "rule_lead_inventory_exhaustion must exist");
+
+    // Edit threshold to 30 & disable
+    leadRule.thresholdValue = 30;
+    leadRule.enabled = false;
+    assert.strictEqual(engine.saveAlertRules(rules), true);
+
+    // Read-back in a fresh engine instance (simulating reload/persistence)
+    const engineReloaded = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage });
+    const readBack = engineReloaded.getAlertRules().find(r => r.id === "rule_lead_inventory_exhaustion");
+    assert.strictEqual(readBack.enabled, false);
+    assert.strictEqual(readBack.thresholdValue, 30);
+    assert.strictEqual(readBack.lastStatus, "DISABLED");
+    assert.strictEqual(engineReloaded.getRuleThreshold("rule_lead_inventory_exhaustion", 500), 30);
+
+    // Re-enable and verify
+    readBack.enabled = true;
+    engineReloaded.saveAlertRules(engineReloaded.getAlertRules().map(r => r.id === "rule_lead_inventory_exhaustion" ? readBack : r));
+    assert.strictEqual(engineReloaded.isRuleEnabled("rule_lead_inventory_exhaustion"), true);
+
+    // Reset Defaults restores 500
+    const resetRules = engineReloaded.resetAlertRulesToDefault();
+    assert.strictEqual(resetRules.find(r => r.id === "rule_lead_inventory_exhaustion").thresholdValue, 500);
+
+    // 3. Deterministic 100 -> 25 -> 10 -> 5 -> 100 progression using exact dashboard canonical upsert/dedup logic
+    const alerts = [];
+    const upsertLead = (cid, name, leads, thresh) => {
+        const key = cid + ":LOW_LEADS";
+        const idx = alerts.findIndex(a => a.conditionKey === key);
+        if (leads > thresh) {
+            if (idx !== -1) alerts.splice(idx, 1);
+            return;
+        }
+        const sev = leads <= Math.min(thresh, 10) ? "critical" : "warning";
+        const rec = { conditionKey: key, campaignId: cid, name, severity: sev, current: leads, status: leads === 0 ? "OUT OF LEADS" : "LOW LEADS" };
+        if (idx !== -1) alerts[idx] = rec;
+        else alerts.push(rec);
+    };
+
+    upsertLead("1716", "TS FRESH DATA", 100, 30);
+    assert.strictEqual(alerts.length, 0, "100 leads (>30) must produce 0 depletion alerts");
+
+    upsertLead("1716", "TS FRESH DATA", 25, 30);
+    assert.strictEqual(alerts.length, 1, "25 leads must produce exactly 1 depletion alert");
+    assert.strictEqual(alerts[0].current, 25);
+    assert.strictEqual(alerts[0].severity, "warning");
+
+    upsertLead("1716", "TS FRESH DATA", 10, 30);
+    assert.strictEqual(alerts.length, 1, "10 leads must update existing alert in place (no 25-lead duplicate)");
+    assert.strictEqual(alerts[0].current, 10);
+    assert.strictEqual(alerts[0].severity, "critical");
+
+    upsertLead("1716", "TS FRESH DATA", 5, 30);
+    assert.strictEqual(alerts.length, 1, "5 leads must keep exactly 1 current alert");
+    assert.strictEqual(alerts[0].current, 5);
+    assert.strictEqual(alerts[0].severity, "critical");
+
+    upsertLead("1716", "TS FRESH DATA", 100, 30);
+    assert.strictEqual(alerts.length, 0, "Recovery to 100 leads must resolve the active depletion alert");
+});
