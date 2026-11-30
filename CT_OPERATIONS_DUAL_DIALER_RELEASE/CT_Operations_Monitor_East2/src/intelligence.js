@@ -700,7 +700,10 @@
             }
 
             // ENGINE D: Data Integrity - Stale Source Feed
-            if (isStale) {
+            if (!this.isRuleEnabled("rule_monitoring_health")) {
+                this.recordRuleEvaluation("rule_monitoring_health", "DISABLED", now);
+            } else if (isStale) {
+                this.recordRuleEvaluation("rule_monitoring_health", "TRIGGERED", now);
                 this.recordIntegrityAlert({
                     id: `${this.dialer}_FEED_STALE_${now}`,
                     metric: "Feed Heartbeat",
@@ -716,6 +719,7 @@
                 this.saveState();
                 return this.activeAlerts;
             } else {
+                this.recordRuleEvaluation("rule_monitoring_health", "OK", now);
                 this.resolveAlertsByStatus("FEED_STALE");
             }
 
@@ -1947,6 +1951,18 @@
         evaluateOperationalMetric(profileKey, currentValue, direction, targetId, targetName, now, timeStr, meta = null) {
             // Rule-level disablement: failed-call volume alerts are strictly disabled
             if (profileKey === "outbound_failed_calls" || profileKey === "failed_calls") return;
+            const ruleMap = {
+                outbound_wait_time: "rule_outbound_wait_sla",
+                outbound_abandoned: "rule_statutory_abandonment",
+                inbound_max_wait: "rule_inbound_max_wait",
+                inbound_callers_waiting: "rule_inbound_callers_surge"
+            };
+            const mappedRuleId = ruleMap[profileKey] || null;
+            if (mappedRuleId && !this.isRuleEnabled(mappedRuleId)) {
+                this.recordRuleEvaluation(mappedRuleId, "DISABLED", now);
+                return;
+            }
+            if (mappedRuleId) this.recordRuleEvaluation(mappedRuleId, "OK", now);
             const profile = METRIC_THRESHOLDS[profileKey];
             if (!profile || !Number.isFinite(currentValue)) return;
 
@@ -1970,6 +1986,12 @@
 
             // 2. Midnight / Counter Reset Handling (Strictly ONLY for true cumulative daily counters!)
             if (profile.isCumulativeCounter && currentValue === 0 && previousValue > 0) {
+                if (!this.isRuleEnabled("rule_system_integrity")) {
+                    this.recordRuleEvaluation("rule_system_integrity", "DISABLED", now);
+                    this.baselines[bKey] = { val: currentValue, updatedAt: now, lastObservedAt: now };
+                    return;
+                }
+                this.recordRuleEvaluation("rule_system_integrity", "OK", now);
                 if (this.isMidnightResetWindow()) {
                     baseline.val = currentValue;
                     baseline.updatedAt = now;
@@ -2307,6 +2329,16 @@
          * Distinct alerts for A -> B -> A transitions.
          */
         checkCampaignLiveFilter({ cid, cName, filterVal, status, source, confidence, now, timeStr }) {
+            if (!this.isRuleEnabled("rule_live_filter_tampering")) {
+                this.recordRuleEvaluation("rule_live_filter_tampering", "DISABLED", now);
+                return false;
+            }
+            this.recordRuleEvaluation("rule_live_filter_tampering", "OK", now);
+            if (!this.isRuleEnabled("rule_live_filter_tampering")) {
+                this.recordRuleEvaluation("rule_live_filter_tampering", "DISABLED", now);
+                return false;
+            }
+            this.recordRuleEvaluation("rule_live_filter_tampering", "OK", now);
             const pKey = `filter_change_${cid}`;
 
             // If source is unavailable or unreadable, preserve existing baseline and do not alert
@@ -3048,22 +3080,73 @@
                     actionStandard: "Audit proof & supervisor verification",
                     enabled: true,
                     isDefault: true
+                },
+                {
+                    id: "rule_live_agent_investigation",
+                    name: "LIVE AGENT INVESTIGATION (EXCEPTIONS ONLY)",
+                    description: "Investigates Available+Registered (>60s) & Ready/On-Call mismatches",
+                    scope: "SYSTEM",
+                    thresholdDisplay: "Exception duration > 60s",
+                    thresholdValue: 60,
+                    unit: "s",
+                    severity: "warning",
+                    actionStandard: "Inspect agent Ready/WebPhone state without interrupting active calls",
+                    enabled: true,
+                    isDefault: true
                 }
             ];
         }
 
         getAlertRules() {
+            const defaults = this.getDefaultAlertRules();
             if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) {
-                this.alertRules = this.getDefaultAlertRules();
+                this.alertRules = defaults;
+            } else {
+                const existingIds = new Set(this.alertRules.map(r => r && r.id));
+                defaults.forEach(d => {
+                    if (!existingIds.has(d.id)) this.alertRules.push(JSON.parse(JSON.stringify(d)));
+                });
             }
-            return JSON.parse(JSON.stringify(this.alertRules));
+            const evals = this.ruleEvaluations || {};
+            return JSON.parse(JSON.stringify(this.alertRules)).map(r => {
+                const ev = evals[r.id] || {};
+                return Object.assign({}, r, {
+                    lastEvaluatedAt: ev.lastEvaluatedAt || null,
+                    lastStatus: r.enabled === false ? "DISABLED" : (ev.lastStatus || "PENDING")
+                });
+            });
         }
 
         saveAlertRules(rules) {
             if (!Array.isArray(rules)) return false;
             this.alertRules = rules;
+            if (!this.ruleEvaluations) this.ruleEvaluations = {};
+            const now = Date.now();
+            rules.forEach(r => {
+                if (r && r.id && r.enabled === false) {
+                    this.ruleEvaluations[r.id] = { lastEvaluatedAt: now, lastStatus: "DISABLED" };
+                } else if (r && r.id && this.ruleEvaluations[r.id] && this.ruleEvaluations[r.id].lastStatus === "DISABLED") {
+                    this.ruleEvaluations[r.id] = { lastEvaluatedAt: now, lastStatus: "OK" };
+                }
+            });
             this.saveState();
             return true;
+        }
+
+        getRuleThreshold(ruleId, fallback) {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return fallback;
+            const r = this.alertRules.find(rule => rule.id === ruleId);
+            const v = r && r.thresholdValue !== undefined && r.thresholdValue !== null ? Number(r.thresholdValue) : NaN;
+            return Number.isFinite(v) ? v : fallback;
+        }
+
+        recordRuleEvaluation(ruleId, status, nowMs) {
+            if (!ruleId) return;
+            if (!this.ruleEvaluations) this.ruleEvaluations = {};
+            this.ruleEvaluations[ruleId] = {
+                lastEvaluatedAt: nowMs || Date.now(),
+                lastStatus: status || "OK"
+            };
         }
 
         toggleAlertRule(ruleId, enabled) {

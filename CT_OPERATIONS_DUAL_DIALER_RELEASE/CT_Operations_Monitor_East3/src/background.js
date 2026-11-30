@@ -1,13 +1,34 @@
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg && msg.type === "CT_OPEN_ADJACENT_TAB" && msg.url) {
         const targetUrl = String(msg.url);
-        const matchPattern = targetUrl.split("?")[0].split("#")[0] + "*";
+        let parsedOrigin = "";
+        let targetPath = "/manager/live-agent-report";
         try {
-            chrome.tabs.query({ url: matchPattern }, (existingTabs) => {
-                const found = Array.isArray(existingTabs) && existingTabs.length > 0 ? existingTabs[0] : null;
+            const u = new URL(targetUrl);
+            parsedOrigin = u.origin;
+            targetPath = u.pathname.replace(/\/+$/, "");
+        } catch (e) {
+            sendResponse({ ok: false, error: "Invalid target URL" });
+            return false;
+        }
+        try {
+            chrome.tabs.query({ url: parsedOrigin + "/*" }, (originTabs) => {
+                if (chrome.runtime.lastError) {
+                    sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+                    return;
+                }
+                const list = Array.isArray(originTabs) ? originTabs : [];
+                const found = list.find((t) => {
+                    const tu = String(t.url || t.pendingUrl || "");
+                    return tu.startsWith(parsedOrigin + targetPath);
+                });
                 if (found && found.id) {
                     chrome.windows.update(found.windowId, { focused: true }, () => {
                         chrome.tabs.update(found.id, { active: true }, (updated) => {
+                            if (chrome.runtime.lastError) {
+                                sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+                                return;
+                            }
                             sendResponse({
                                 ok: true,
                                 reused: true,
@@ -26,11 +47,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (idx !== undefined) opts.index = idx;
                 if (winId !== undefined) opts.windowId = winId;
                 chrome.tabs.create(opts, (tab) => {
+                    if (chrome.runtime.lastError || !tab || !tab.id) {
+                        sendResponse({ ok: false, error: (chrome.runtime.lastError && chrome.runtime.lastError.message) || "Failed to create tab" });
+                        return;
+                    }
                     sendResponse({
-                        ok: Boolean(tab && tab.id),
+                        ok: true,
                         reused: false,
-                        tabId: tab ? tab.id : null,
-                        index: tab ? tab.index : null,
+                        tabId: tab.id,
+                        index: tab.index,
                         openerIndex: (sender && sender.tab) ? sender.tab.index : null,
                         url: targetUrl
                     });

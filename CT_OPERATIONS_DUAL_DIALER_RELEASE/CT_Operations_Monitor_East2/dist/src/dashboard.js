@@ -5316,45 +5316,15 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                                     <span class="ct-wf-freshness-pill" data-ref="wfFreshness" title="Live Agent Report feed freshness">LIVE</span>
                                 </div>
                             </div>
-                            <div class="ct-wf-subhead">Real-Time Agent State · Call Activity · Availability · Exceptions</div>
+                            <div class="ct-wf-subhead">Real-Time Workforce · Active Calls · Exceptions</div>
 
-                            <!-- 5 PRIMARY WORKFORCE METRICS -->
-                            <div class="ct-wf-primary-grid">
-                                <div class="ct-wf-kpi-tile is-cyan" title="LOGGED IN — Unique active signed-in agents">
-                                    <strong class="ct-wf-kpi-num" data-ref="topOpLoggedIn">—</strong>
+                            <!-- WORKFORCE TOP ROW: LOGGED IN + ACTIVE CALLS (10/30/60 MIN) -->
+                            <div class="ct-wf-intel-row" style="margin-top:4px;">
+                                <div class="ct-wf-kpi-tile is-cyan" style="min-width:96px;display:flex;flex-direction:column;justify-content:center;align-items:center;" title="LOGGED IN — Unique active signed-in agents">
+                                    <strong class="ct-wf-kpi-num" data-ref="topOpLoggedIn" style="font-size:26px;">—</strong>
                                     <span class="ct-wf-kpi-label" data-ref="topOpLoggedInSub">LOGGED IN</span>
                                 </div>
-                                <div class="ct-wf-kpi-tile is-teal is-highlighted" title="AVAILABLE — Agents with explicit Available status (distinct from Waiting for Calls)">
-                                    <strong class="ct-wf-kpi-num" data-ref="topOpAvailable">—</strong>
-                                    <span class="ct-wf-kpi-label">AVAILABLE</span>
-                                    <div class="ct-wf-kpi-bar"><span data-ref="wfAvailBar" style="width:0%"></span></div>
-                                    <span class="ct-wf-kpi-pct" data-ref="wfAvailPct">—%</span>
-                                    <span data-ref="topOpWaiting" style="display:none;" aria-label="Waiting for Calls">—</span>
-                                </div>
-                                <div class="ct-wf-kpi-tile is-green" title="ON CALL — Agents actively handling live calls">
-                                    <strong class="ct-wf-kpi-num" data-ref="topOpOnCall">—</strong>
-                                    <span class="ct-wf-kpi-label">ON CALL</span>
-                                    <div class="ct-wf-kpi-bar"><span data-ref="wfOnCallBar" style="width:0%"></span></div>
-                                    <span class="ct-wf-kpi-pct" data-ref="topOpOnCallPct">—%</span>
-                                    <svg viewBox="0 0 36 36" style="display:none;"><path class="ct-op-gauge-fg" data-ref="topOpOnCallPctGauge" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" /></svg>
-                                </div>
-                                <div class="ct-wf-kpi-tile is-amber" title="POST CALL / WRAP — Agents in post-call wrap-up">
-                                    <strong class="ct-wf-kpi-num" data-ref="topOpWrap">—</strong>
-                                    <span class="ct-wf-kpi-label">POST CALL / WRAP</span>
-                                    <div class="ct-wf-kpi-bar"><span data-ref="wfWrapBar" style="width:0%"></span></div>
-                                    <span class="ct-wf-kpi-pct" data-ref="wfWrapPct">—%</span>
-                                </div>
-                                <div class="ct-wf-kpi-tile is-purple" title="BREAK / PAUSED — Agents on break, lunch, or paused">
-                                    <strong class="ct-wf-kpi-num" data-ref="topOpPaused">—</strong>
-                                    <span class="ct-wf-kpi-label">BREAK / PAUSED</span>
-                                    <div class="ct-wf-kpi-bar"><span data-ref="wfPausedBar" style="width:0%"></span></div>
-                                    <span class="ct-wf-kpi-pct" data-ref="wfPausedPct">—%</span>
-                                </div>
-                            </div>
-
-                            <!-- SECONDARY INTELLIGENCE ROW: ACTIVE CALLS (CUMULATIVE) + AVAILABLE ZERO LIVE CALLS -->
-                            <div class="ct-wf-intel-row">
-                                <div class="ct-wf-subpanel is-calls">
+                                <div class="ct-wf-subpanel is-calls" style="flex:1;">
                                     <div class="ct-wf-subpanel-head">
                                         <span>ACTIVE CALLS (AGENTS)</span>
                                         <span class="ct-wf-source-note" data-ref="wfActiveCallStatus"></span>
@@ -5372,22 +5342,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                                             <span class="ct-wf-thresh-lbl">60+ min</span>
                                             <strong class="ct-wf-thresh-val" data-ref="wfActive60m">—</strong>
                                         </button>
-                                    </div>
-                                </div>
-                                <div class="ct-wf-subpanel is-avail-zero">
-                                    <div class="ct-wf-subpanel-head">
-                                        <span>AVAILABLE — NO LIVE CALLS</span>
-                                        <span class="ct-wf-count-pill" data-ref="wfAvailZeroTotal">0</span>
-                                    </div>
-                                    <div class="ct-wf-ready-split">
-                                        <div class="ct-wf-ready-box is-true" title="Agent Status = Available, Live Calls = 0, Ready = TRUE">
-                                            <span class="ct-wf-ready-lbl">Ready = TRUE</span>
-                                            <strong class="ct-wf-ready-val" data-ref="wfAvailReadyTrue">0</strong>
-                                        </div>
-                                        <div class="ct-wf-ready-box is-false" title="Status Mismatch Candidate: Agent Status = Available, Live Calls = 0, Ready = FALSE">
-                                            <span class="ct-wf-ready-lbl">Ready = FALSE</span>
-                                            <strong class="ct-wf-ready-val" data-ref="wfAvailReadyFalse">0</strong>
-                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -5507,26 +5461,76 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                             </div>
                         </div>
 
-                        <!-- CARD 4 — LEAD INVENTORY (EMERALD GREEN THEME) -->
-                        <div class="ct-top-op-card is-inventory" id="ct-card-lead-inventory" aria-label="Lead Inventory">
-                            <div class="ct-top-op-card-head">
-                                <span class="ct-top-op-card-icon" style="color:#10b981;">
-                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                                </span>
-                                <span class="ct-top-op-card-title">LEAD INVENTORY</span>
+                        <!-- CARD 4 — AGENT AVAILABILITY & LEAD OPERATIONS (DEDICATED CARD IN LEAD INVENTORY SLOT) -->
+                        <div class="ct-top-op-card is-inventory" id="ct-card-lead-inventory" aria-label="Agent Availability">
+                            <div class="ct-top-op-card-head" style="justify-content:space-between;">
+                                <div style="display:flex;align-items:center;gap:6px;">
+                                    <span class="ct-top-op-card-icon" style="color:#10b981;">
+                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg>
+                                    </span>
+                                    <span class="ct-top-op-card-title">AGENT AVAILABILITY</span>
+                                </div>
+                                <span class="ct-wf-count-pill" data-ref="wfAvailZeroTotal" title="Available agents with 0 live calls">0</span>
                             </div>
-                            <div class="ct-top-op-hero-row">
-                                <div class="ct-top-op-hero-stat" title="CALLABLE CONTACT POOL — Total lead contacts assigned in campaign pool">
-                                    <strong class="ct-top-op-hero-num" data-ref="topOpTotalLeads">—</strong>
-                                    <span class="ct-top-op-hero-sub">Total Leads</span>
+                            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:4px;">
+                                <div class="ct-wf-kpi-tile is-teal is-highlighted" style="padding:5px 7px;" title="AVAILABLE — Agents with explicit Available status">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                        <strong class="ct-wf-kpi-num" data-ref="topOpAvailable" style="font-size:17px;">—</strong>
+                                        <span class="ct-wf-kpi-pct" data-ref="wfAvailPct" style="font-size:10px;">—%</span>
+                                    </div>
+                                    <span class="ct-wf-kpi-label" style="font-size:9px;">AVAILABLE</span>
+                                    <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfAvailBar" style="width:0%"></span></div>
+                                    <span data-ref="topOpWaiting" style="display:none;" aria-label="Waiting for Calls">—</span>
+                                </div>
+                                <div class="ct-wf-kpi-tile is-green" style="padding:5px 7px;" title="ON CALL — Agents actively handling live calls">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                        <strong class="ct-wf-kpi-num" data-ref="topOpOnCall" style="font-size:17px;">—</strong>
+                                        <span class="ct-wf-kpi-pct" data-ref="topOpOnCallPct" style="font-size:10px;">—%</span>
+                                    </div>
+                                    <span class="ct-wf-kpi-label" style="font-size:9px;">ON CALL</span>
+                                    <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfOnCallBar" style="width:0%"></span></div>
+                                    <svg viewBox="0 0 36 36" style="display:none;"><path class="ct-op-gauge-fg" data-ref="topOpOnCallPctGauge" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" /></svg>
+                                </div>
+                                <div class="ct-wf-kpi-tile is-amber" style="padding:5px 7px;" title="POST CALL / WRAP — Agents in post-call wrap-up">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                        <strong class="ct-wf-kpi-num" data-ref="topOpWrap" style="font-size:17px;">—</strong>
+                                        <span class="ct-wf-kpi-pct" data-ref="wfWrapPct" style="font-size:10px;">—%</span>
+                                    </div>
+                                    <span class="ct-wf-kpi-label" style="font-size:9px;">POST CALL / WRAP</span>
+                                    <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfWrapBar" style="width:0%"></span></div>
+                                </div>
+                                <div class="ct-wf-kpi-tile is-purple" style="padding:5px 7px;" title="BREAK / PAUSED — Agents on break, lunch, or paused">
+                                    <div style="display:flex;align-items:baseline;justify-content:space-between;">
+                                        <strong class="ct-wf-kpi-num" data-ref="topOpPaused" style="font-size:17px;">—</strong>
+                                        <span class="ct-wf-kpi-pct" data-ref="wfPausedPct" style="font-size:10px;">—%</span>
+                                    </div>
+                                    <span class="ct-wf-kpi-label" style="font-size:9px;">BREAK / PAUSED</span>
+                                    <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfPausedBar" style="width:0%"></span></div>
                                 </div>
                             </div>
-                            <div class="ct-top-op-list-rows" style="margin-top:6px;">
-                                <div class="ct-op-card-row" title="AVAILABLE LEADS — Leads callable right now under active filter criteria and timezone constraints (Filter Callable)">
-                                    <span class="ct-op-row-label"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> Available Leads</span>
-                                    <strong class="ct-op-row-val" data-ref="topOpAvailLeads">—</strong>
+                            <div class="ct-wf-ready-split" style="margin-top:5px;gap:5px;">
+                                <div class="ct-wf-ready-box is-true" style="padding:3px 6px;" title="Agent Status = Available, Live Calls = 0, Ready = TRUE">
+                                    <span class="ct-wf-ready-lbl" style="font-size:9.5px;">Ready = TRUE</span>
+                                    <strong class="ct-wf-ready-val" data-ref="wfAvailReadyTrue" style="font-size:12px;">0</strong>
                                 </div>
-                                <span data-ref="topOpCallableLeads" style="display:none;"></span>
+                                <div class="ct-wf-ready-box is-false" style="padding:3px 6px;" title="Agent Status = Available, Live Calls = 0, Ready = FALSE">
+                                    <span class="ct-wf-ready-lbl" style="font-size:9.5px;">Ready = FALSE</span>
+                                    <strong class="ct-wf-ready-val" data-ref="wfAvailReadyFalse" style="font-size:12px;">0</strong>
+                                </div>
+                            </div>
+                            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:6px;padding-top:5px;border-top:1px solid rgba(16,185,129,0.2);font-size:9.5px;">
+                                <div class="ct-top-op-hero-stat" style="display:flex;flex-direction:column;" title="TOTAL LEADS — Campaign lead pool">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Total Leads</span>
+                                    <strong data-ref="topOpTotalLeads" style="color:#f8fafc;font-size:11.5px;">—</strong>
+                                </div>
+                                <div class="ct-op-card-row" style="display:flex;flex-direction:column;padding:0;border:none;background:transparent;" title="AVAILABLE LEADS — Callable now under active filter">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Avail Leads</span>
+                                    <strong data-ref="topOpAvailLeads" style="color:#4ade80;font-size:11.5px;">—</strong>
+                                </div>
+                                <div style="display:flex;flex-direction:column;" title="CALLABLE LEADS — Active filter callable count">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Callable</span>
+                                    <strong data-ref="topOpCallableLeads" style="color:#22d3ee;font-size:11.5px;">—</strong>
+                                </div>
                                 <span data-ref="topOpAssignedLeads" style="display:none;"></span>
                             </div>
                         </div>
@@ -7844,16 +7848,25 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
             refs.headerAgentMonitor.addEventListener("click", function (e) {
                 e.preventDefault();
                 e.stopPropagation();
-                const targetUrl = "https://east-2.calltools.io/manager/live-agent-report";
+                const nativeLink = document.querySelector('a[href*="/manager/live-agent-report"]');
+                const origin = (window.location && window.location.origin && /^https:\/\/east-\d\.calltools\.io$/i.test(window.location.origin))
+                    ? window.location.origin
+                    : "https://east-2.calltools.io";
+                const targetUrl = (nativeLink && nativeLink.href && nativeLink.href.startsWith(origin))
+                    ? nativeLink.href.split("?")[0].split("#")[0]
+                    : (origin + "/manager/live-agent-report");
                 if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
                     chrome.runtime.sendMessage({ type: "CT_OPEN_ADJACENT_TAB", url: targetUrl }, function (resp) {
                         window.__CT_LAST_AGENT_MONITOR_TAB__ = resp || null;
                         if (chrome.runtime.lastError || !resp || !resp.ok) {
-                            window.open(targetUrl, "_blank");
+                            const errMsg = (chrome.runtime.lastError && chrome.runtime.lastError.message) || (resp && resp.error) || "Unable to open Live Agent Report";
+                            showActionNotice("Agent Monitor navigation failed: " + errMsg);
+                            return;
                         }
+                        showActionNotice(resp.reused ? "Focused existing Live Agent Report tab." : "Opened Live Agent Report in authenticated session.");
                     });
                 } else {
-                    window.open(targetUrl, "_blank");
+                    window.open(targetUrl, "ct_live_agent_report_" + DIALER);
                 }
             });
         }
@@ -12268,6 +12281,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
 
             // Conditional Investigation Table (Operational Exceptions + Web Phone Registration Eligible Population)
             if (refs.wfExceptionsSection) {
+                const invRuleEnabled = !intelligenceEngine || typeof intelligenceEngine.isRuleEnabled !== "function" || intelligenceEngine.isRuleEnabled("rule_live_agent_investigation");
+                if (!invRuleEnabled) {
+                    if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                        intelligenceEngine.recordRuleEvaluation("rule_live_agent_investigation", "DISABLED", Date.now());
+                    }
+                    refs.wfExceptionsSection.style.display = "none";
+                    if (refs.wfExceptionsBody) refs.wfExceptionsBody.innerHTML = "";
+                    _lastWfExceptionsSig = "__DISABLED__";
+                } else {
+                if (intelligenceEngine && typeof intelligenceEngine.recordRuleEvaluation === "function") {
+                    const hasExc = (wfIntel && Array.isArray(wfIntel.exceptions) && wfIntel.exceptions.length > 0) || (wfIntel && wfIntel.webPhoneInvestigation && Array.isArray(wfIntel.webPhoneInvestigation.eligibleAgents) && wfIntel.webPhoneInvestigation.eligibleAgents.length > 0);
+                    intelligenceEngine.recordRuleEvaluation("rule_live_agent_investigation", hasExc ? "TRIGGERED" : "OK", Date.now());
+                }
                 const exList = wfIntel && Array.isArray(wfIntel.exceptions) ? wfIntel.exceptions : [];
                 const wpEligible = (wfIntel && wfIntel.webPhoneInvestigation && Array.isArray(wfIntel.webPhoneInvestigation.eligibleAgents))
                     ? wfIntel.webPhoneInvestigation.eligibleAgents
@@ -12314,6 +12340,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                             refs.wfExceptionsMore.style.display = "none";
                         }
                     }
+                }
                 }
             }
             } catch (wfErr) {
@@ -12388,8 +12415,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 if (availRow) availRow.title = poolNote;
                 if (heroStat) heroStat.title = poolNote;
             }
-            setText(refs.topOpCallableLeads, "N/A");
-            setText(refs.topOpAssignedLeads, "N/A");
+            setText(refs.topOpCallableLeads, availLeads !== null ? formatCompact(availLeads) : "N/A");
+            setText(refs.topOpAssignedLeads, totalLeads !== null ? formatCompact(totalLeads) : "N/A");
 
             // CARD 5: QUEUE & WAIT (Authoritative Outbound Abandoned with FCC % & Wait Telemetry — never fabricate waits)
             setText(refs.topOpAvgWait, (stats.averageWait !== undefined && stats.averageWait !== null) ? (stats.averageWait + "s") : "0s");
@@ -16088,15 +16115,26 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 const sevClass = isCrit ? "ct-rule-sev-critical" : (isWarn ? "ct-rule-sev-warning" : "ct-rule-sev-info");
                 const sevLabel = isCrit ? "CRITICAL" : (isWarn ? "AT RISK" : (r.severity === "info" ? "VERIFIED" : "ACTIVE"));
                 const isChecked = r.enabled !== false;
-                return '<tr data-rule-id="' + escapeHtml(r.id) + '">' +
+                const evalStatus = !isChecked ? "DISABLED" : (r.lastStatus || "PENDING");
+                const evalColor = evalStatus === "DISABLED" ? "#64748b" : (evalStatus === "TRIGGERED" ? "#f87171" : (evalStatus === "OK" ? "#4ade80" : "#38bdf8"));
+                const evalTime = r.lastEvaluatedAt ? new Date(r.lastEvaluatedAt).toLocaleTimeString() : "—";
+                const canEditThresh = r.thresholdValue !== undefined && r.thresholdValue !== null && r.unit && r.unit !== "event" && r.unit !== "anomalies";
+                const threshHtml = canEditThresh
+                    ? '<div style="display:flex;align-items:center;gap:4px;"><input type="number" step="any" class="ct-rule-threshold-input" data-rule-id="' + escapeHtml(r.id) + '" value="' + escapeHtml(String(r.thresholdValue)) + '" style="width:62px;padding:2px 5px;font-size:11px;font-weight:700;background:#0f172a;color:#38bdf8;border:1px solid rgba(56,189,248,0.4);border-radius:4px;" /><span style="font-size:10px;color:#94a3b8;">' + escapeHtml(r.unit || "") + '</span></div><div style="font-size:9px;color:#64748b;margin-top:2px;">' + escapeHtml(r.thresholdDisplay) + '</div>'
+                    : '<span class="ct-rule-tag">' + escapeHtml(r.thresholdDisplay) + '</span>';
+                return '<tr data-rule-id="' + escapeHtml(r.id) + '" style="' + (isChecked ? '' : 'opacity:0.62;') + '">' +
                     '<td><input type="checkbox" class="ct-rule-toggle" data-rule-id="' + escapeHtml(r.id) + '" ' + (isChecked ? 'checked' : '') + ' style="cursor:pointer; width:16px; height:16px;" aria-label="Toggle rule" /></td>' +
                     '<td><strong>' + escapeHtml(r.name) + '</strong><br><small style="color:#94a3b8;">' + escapeHtml(r.description || r.scope) + '</small></td>' +
-                    '<td><span class="ct-rule-tag">' + escapeHtml(r.thresholdDisplay) + '</span></td>' +
+                    '<td>' + threshHtml + '</td>' +
                     '<td><span class="' + sevClass + '">' + escapeHtml(sevLabel) + '</span></td>' +
-                    '<td>' + escapeHtml(r.actionStandard) + '</td>' +
+                    '<td style="font-size:10.5px;">' + escapeHtml(r.actionStandard) + '</td>' +
+                    '<td style="white-space:nowrap;"><span style="font-size:10px;font-weight:800;color:' + evalColor + ';">' + escapeHtml(evalStatus) + '</span><br><small style="color:#64748b;">' + escapeHtml(evalTime) + '</small></td>' +
                 '</tr>';
             }).join("");
         }
+        const invRule = rules.find(r => r.id === "rule_live_agent_investigation");
+        const invChecked = !invRule || invRule.enabled !== false;
+        const invEvalTime = invRule && invRule.lastEvaluatedAt ? new Date(invRule.lastEvaluatedAt).toLocaleTimeString() : "—";
 
         backdrop.innerHTML = '<div class="ct-alert-rules-modal-dialog ct-modal-window" style="width: 780px; max-width: 95vw; max-height: 85vh;">' +
             '<div class="ct-alert-modal-header">' +
@@ -16112,12 +16150,23 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                     '<button type="button" class="ct-rule-pill" data-scope="INBOUND" style="padding:3px 10px; font-size:11px; font-weight:700; border-radius:4px; border:1px solid rgba(255,255,255,0.15); background:transparent; color:#94a3b8; cursor:pointer;">INBOUND</button>' +
                     '<button type="button" class="ct-rule-pill" data-scope="OUTBOUND" style="padding:3px 10px; font-size:11px; font-weight:700; border-radius:4px; border:1px solid rgba(255,255,255,0.15); background:transparent; color:#94a3b8; cursor:pointer;">OUTBOUND</button>' +
                     '<button type="button" class="ct-rule-pill" data-scope="SYSTEM" style="padding:3px 10px; font-size:11px; font-weight:700; border-radius:4px; border:1px solid rgba(255,255,255,0.15); background:transparent; color:#94a3b8; cursor:pointer;">SYSTEM</button>' +
+                    '<button type="button" class="ct-rule-pill" data-scope="SALES" style="padding:3px 10px; font-size:11px; font-weight:700; border-radius:4px; border:1px solid rgba(255,255,255,0.15); background:transparent; color:#94a3b8; cursor:pointer;">SALES</button>' +
                 '</div>' +
-                '<span class="ct-rules-save-status" style="font-size:11px; color:#22c55e; display:none; font-weight:700;">Configuration saved successfully.</span>' +
+                '<span class="ct-rules-save-status" style="font-size:11px; color:#22c55e; display:none; font-weight:700;">Configuration applied live.</span>' +
+            '</div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:rgba(14,165,233,0.08);border-bottom:1px solid rgba(56,189,248,0.22);">' +
+                '<div>' +
+                    '<span style="font-size:11px;font-weight:800;color:#e0f2fe;">LIVE AGENT INVESTIGATION (EXCEPTIONS ONLY)</span>' +
+                    '<span class="ct-inv-rule-badge" style="margin-left:8px;font-size:10px;font-weight:800;padding:1px 6px;border-radius:4px;background:' + (invChecked ? 'rgba(34,197,94,0.2)' : 'rgba(100,116,139,0.25)') + ';color:' + (invChecked ? '#4ade80' : '#94a3b8') + ';">' + (invChecked ? 'ENABLED' : 'DISABLED') + '</span>' +
+                    '<div style="font-size:10px;color:#94a3b8;">Controls agent exception diagnostics only (normal Agent Workforce continues). Last eval: ' + escapeHtml(invEvalTime) + '</div>' +
+                '</div>' +
+                '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11px;font-weight:700;color:#f8fafc;">' +
+                    '<input type="checkbox" class="ct-inv-dedicated-toggle" ' + (invChecked ? 'checked' : '') + ' style="width:16px;height:16px;cursor:pointer;" /> Active' +
+                '</label>' +
             '</div>' +
             '<div class="ct-alert-modal-body">' +
                 '<table class="ct-alert-rules-table">' +
-                    '<thead><tr><th style="width:30px;">Active</th><th>Condition / Scope</th><th>Threshold</th><th>Severity</th><th>Action Standard</th></tr></thead>' +
+                    '<thead><tr><th style="width:30px;">Active</th><th>Condition / Scope</th><th>Threshold</th><th>Severity</th><th>Action Standard</th><th>Last Eval / Status</th></tr></thead>' +
                     '<tbody class="ct-rules-tbody">' +
                         renderRows("ALL") +
                     '</tbody>' +
@@ -16166,6 +16215,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 return;
             }
 
+            const dedToggle = e.target.closest(".ct-inv-dedicated-toggle");
+            if (dedToggle) {
+                const invRowCb = backdrop.querySelector('.ct-rule-toggle[data-rule-id="rule_live_agent_investigation"]');
+                if (invRowCb) invRowCb.checked = dedToggle.checked;
+                const badge = backdrop.querySelector(".ct-inv-rule-badge");
+                if (badge) {
+                    badge.textContent = dedToggle.checked ? "ENABLED" : "DISABLED";
+                    badge.style.background = dedToggle.checked ? "rgba(34,197,94,0.2)" : "rgba(100,116,139,0.25)";
+                    badge.style.color = dedToggle.checked ? "#4ade80" : "#94a3b8";
+                }
+            }
+
             const saveBtn = e.target.closest(".ct-rules-save-btn");
             if (saveBtn) {
                 const checkboxes = backdrop.querySelectorAll(".ct-rule-toggle");
@@ -16174,15 +16235,33 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                     const rule = rules.find(r => r.id === rid);
                     if (rule) rule.enabled = cb.checked;
                 });
+                const dedCb = backdrop.querySelector(".ct-inv-dedicated-toggle");
+                if (dedCb) {
+                    const invR = rules.find(r => r.id === "rule_live_agent_investigation");
+                    if (invR) invR.enabled = dedCb.checked;
+                }
+                backdrop.querySelectorAll(".ct-rule-threshold-input").forEach(inp => {
+                    const rid = inp.dataset.ruleId;
+                    const rule = rules.find(r => r.id === rid);
+                    const v = Number(inp.value);
+                    if (rule && Number.isFinite(v) && v >= 0) {
+                        rule.thresholdValue = v;
+                    }
+                });
                 if (intelligenceEngine && typeof intelligenceEngine.saveAlertRules === "function") {
                     intelligenceEngine.saveAlertRules(rules);
                 }
+                const activePill = backdrop.querySelector(".ct-rule-pill.is-active");
+                const tbody = backdrop.querySelector(".ct-rules-tbody");
+                if (tbody) tbody.innerHTML = renderRows((activePill && activePill.dataset.scope) || "ALL");
                 const statusMsg = backdrop.querySelector(".ct-rules-save-status");
                 if (statusMsg) {
                     statusMsg.style.display = "inline";
                     setTimeout(() => { if (statusMsg) statusMsg.style.display = "none"; }, 3000);
                 }
-                showActionNotice("Alert rules updated and saved.");
+                state._intelPending = true;
+                scheduleRender();
+                showActionNotice("Alert rules applied live and saved.");
                 return;
             }
 

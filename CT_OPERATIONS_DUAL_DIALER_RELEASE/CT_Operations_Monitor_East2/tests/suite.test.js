@@ -3101,7 +3101,7 @@ test("EAST-2 UPGRADE 142: Once acknowledged via [NOTED], page reload does NOT re
     assert.strictEqual(unacknowledgedOnReload[0].id, "alert_2");
 });
 
-test("EAST-2 UPGRADE 143: Independent storage namespaces: acknowledging an EAST-2 alert does not affect EAST-3 alert state", () => {
+test("EAST-2 UPGRADE 143: Independent storage namespaces: acknowledging an EAST-2 alert does not affect EAST-2 alert state", () => {
     const ct_east2_storage = { acknowledged: new Set(["EAST-2_ALERT_1"]) };
     const ct_east3_storage = { acknowledged: new Set() };
 
@@ -10357,4 +10357,45 @@ test("EAST-2 PERFORMANCE & INTERACTIONS: Agent Workforce order, Slot 05 Copy del
         "Dashboard must coalesce rapid scheduleRender calls and cache readStorage lookups");
     assert.ok(contentSrc.includes("NB_7D_CACHE_KEY") && contentSrc.includes("poll._lastDomReadAt"),
         "Content script must cache 7D Next Best Filters lookups and throttle idle DOM polls");
+});
+
+
+test("EAST-2 P0 FINAL ACCEPTANCE: Agent Monitor tab reuse, Live Alert Rules, Investigation Toggle, and Workforce/Availability split", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../manifest.json"), "utf8"));
+    const bgSrc = fs.readFileSync(path.join(__dirname, "../src/background.js"), "utf8");
+    const dashSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.js"), "utf8");
+    const { CTDataIntelligenceEngine } = require(path.join(__dirname, "../src/intelligence.js"));
+
+    // P0-1: Agent Monitor tab reuse & tabs permission
+    assert.ok(Array.isArray(manifest.permissions) && manifest.permissions.includes("tabs"), "manifest.json must include tabs permission");
+    assert.ok(bgSrc.includes("chrome.tabs.query") && bgSrc.includes("reused: true"), "background.js must reuse existing authenticated Live Agent Report tab");
+    assert.ok(dashSrc.includes('a[href*="/manager/live-agent-report"]') && dashSrc.includes("CT_OPEN_ADJACENT_TAB"), "dashboard.js must discover native link and message background.js");
+
+    // P0-2 & P0-3: Live Alert Rules + Live Agent Investigation toggle
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_" });
+    const rules = engine.getAlertRules();
+    const expectedIds = [
+        "rule_inbound_max_wait", "rule_inbound_callers_surge", "rule_outbound_wait_sla",
+        "rule_statutory_abandonment", "rule_lead_inventory_exhaustion", "rule_live_filter_tampering",
+        "rule_system_integrity", "rule_monitoring_health", "rule_sale_qualification", "rule_live_agent_investigation"
+    ];
+    expectedIds.forEach(id => assert.ok(rules.some(r => r.id === id), "Missing alert rule: " + id));
+
+    // Disabling rule_live_filter_tampering stops its alerts while preserving others
+    const updatedRules = rules.map(r => r.id === "rule_live_filter_tampering" ? Object.assign({}, r, { enabled: false }) : r);
+    engine.saveAlertRules(updatedRules);
+    assert.strictEqual(engine.isRuleEnabled("rule_live_filter_tampering"), false);
+    assert.strictEqual(engine.isRuleEnabled("rule_live_agent_investigation"), true);
+    const filterRes = engine.checkCampaignLiveFilter({ cid: "1716", cName: "TS FRESH", filterVal: "F2", status: "ASSIGNED", source: "leaf", now: Date.now(), timeStr: "10:00:00 AM" });
+    assert.strictEqual(filterRes, false, "Disabled rule_live_filter_tampering must not emit filter alerts");
+    assert.strictEqual(engine.getAlertRules().find(r => r.id === "rule_live_filter_tampering").lastStatus, "DISABLED");
+
+    // P0-4: Separate Agent Workforce and Agent Availability cards
+    assert.ok(dashSrc.includes('id="ct-card-agent-workforce"') && dashSrc.includes('aria-label="Agent Availability"'), "Agent Workforce and Agent Availability must be separate cards");
+    const availStart = dashSrc.indexOf('aria-label="Agent Availability"');
+    const queueStart = dashSrc.indexOf('id="ct-card-queue-wait"');
+    const availBlock = dashSrc.slice(availStart, queueStart);
+    ["topOpAvailable", "topOpOnCall", "topOpWrap", "topOpPaused", "wfAvailReadyTrue", "wfAvailReadyFalse", "topOpTotalLeads", "topOpAvailLeads", "topOpCallableLeads"].forEach(ref => {
+        assert.ok(availBlock.includes('data-ref="' + ref + '"'), "Agent Availability card must contain " + ref);
+    });
 });
