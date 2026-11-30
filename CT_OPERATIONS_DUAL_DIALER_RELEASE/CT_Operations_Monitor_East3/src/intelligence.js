@@ -7612,8 +7612,11 @@
                     (ev.tags && Array.isArray(ev.tags) && ev.tags.some(t => /(?:^|[^a-zA-Z0-9])(yes|sale_confirmed|sold)(?:[^a-zA-Z0-9]|$)/i.test(String(t)))) ||
                     Boolean(ev.hasExplicitYesConfirmation)
                 );
-                const isTenMinuteOrMore = Boolean(durationSec !== null && durationSec >= 600);
-                const isShortDuration = Boolean(durationSec !== null && durationSec < 600);
+                const saleQualEnabled = typeof this.isRuleEnabled !== "function" || this.isRuleEnabled("rule_sale_qualification");
+                const saleQualThresh = typeof this.getRuleThreshold === "function" ? this.getRuleThreshold("rule_sale_qualification", 60) : 60;
+                const minSaleSec = (saleQualThresh !== 60 && Number.isFinite(Number(saleQualThresh)) && Number(saleQualThresh) > 0) ? Number(saleQualThresh) : 600;
+                const isTenMinuteOrMore = Boolean(durationSec !== null && durationSec >= minSaleSec);
+                const isShortDuration = Boolean(saleQualEnabled && durationSec !== null && durationSec < minSaleSec);
 
                 const hasTagsObs = Boolean(tagEntry && tagEntry.tagsObserved && !tagEntry.isStale);
                 const classified = (tagEntry && tagEntry.tagsObserved && ctRef && typeof ctRef.classifyContactTags === "function")
@@ -8275,7 +8278,15 @@
                     });
 
                     this.saveSalesLedger(ledger);
-                    return this.getSalesIntelligenceSummary(normNow, activePolicy, tagsCache);
+                    const summaryOut = this.getSalesIntelligenceSummary(normNow, activePolicy, tagsCache);
+                    if (typeof this.isRuleEnabled === "function" && typeof this.recordRuleEvaluation === "function") {
+                        if (!this.isRuleEnabled("rule_sale_qualification")) {
+                            this.recordRuleEvaluation("rule_sale_qualification", "DISABLED", normNow);
+                        } else {
+                            this.recordRuleEvaluation("rule_sale_qualification", (summaryOut && summaryOut.holdCount > 0) ? "TRIGGERED" : "OK", normNow);
+                        }
+                    }
+                    return summaryOut;
                 }
 
                 getSalesIntelligenceSummary(now = Date.now(), policyOverride = null, cacheOverride = null) {
