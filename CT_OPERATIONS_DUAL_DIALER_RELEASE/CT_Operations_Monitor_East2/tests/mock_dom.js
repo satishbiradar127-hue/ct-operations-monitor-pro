@@ -45,6 +45,25 @@ class MockNode {
         return child;
     }
 
+    removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) {
+            this.children.splice(idx, 1);
+            child.parentElement = null;
+        }
+        return child;
+    }
+
+    contains(child) {
+        if (!child) return false;
+        let curr = child;
+        while (curr) {
+            if (curr === this) return true;
+            curr = curr.parentElement;
+        }
+        return false;
+    }
+
     closest(selector) {
         let curr = this;
         while (curr) {

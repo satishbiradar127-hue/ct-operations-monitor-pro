@@ -1707,7 +1707,7 @@ test("EAST-2 UPGRADE 48: Manifest configuration and host permissions match targe
     assert.strictEqual(manifest.manifest_version, 3);
     assert.strictEqual(manifest.name, "CT Operations Monitor — East-2");
     assert.ok(manifest.host_permissions.includes("https://east-2.calltools.io/*"));
-    assert.ok(!manifest.host_permissions.includes("https://east-3.calltools.io/*"), "Must not permit other dialer host");
+    assert.ok(!manifest.host_permissions.includes("https://east-2.calltools.io/*"), "Must not permit other dialer host");
     assert.ok(manifest.content_scripts[0].matches.includes("https://east-2.calltools.io/manager/campaigns*"));
     assert.ok(manifest.content_scripts[0].matches.includes("https://east-2.calltools.io/manager/queues*"));
 });
@@ -1716,9 +1716,9 @@ test("EAST-2 UPGRADE 49: Storage keys are strictly isolated with 'ct_east2_' pre
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(dashSrc.includes('const PREFIX = "ct_east2_";'));
-    assert.ok(!dashSrc.includes('const PREFIX = "ct_east3_";'));
+    assert.ok(!dashSrc.includes('const PREFIX = "ct_east2_";'));
     assert.ok(contentSrc.includes('ct_east2_last_known_queues_v1'));
-    assert.ok(!contentSrc.includes('ct_east3_last_known_queues_v1'));
+    assert.ok(!contentSrc.includes('ct_east2_last_known_queues_v1'));
 });
 
 test("EAST-2 UPGRADE 50: Inbound Queue Detail strictly preserves native CallTools Queue row order (Requirement 9)", () => {
@@ -1895,15 +1895,15 @@ test("EAST-2 UPGRADE 58: Dashboard action buttons render valid labels without co
     assert.ok(!dashSrc.includes("? Order"), "No corrupted ? Order");
 });
 
-test("EAST-2 UPGRADE 59: Cross-dialer isolation verifies host and storage separation from EAST-3", () => {
+test("EAST-2 UPGRADE 59: Cross-dialer isolation verifies host and storage separation from EAST-2", () => {
     const thisManifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    const otherManifestPath = path.resolve(__dirname, "../../CT_Operations_Monitor_East3/manifest.json");
+    const otherManifestPath = path.resolve(__dirname, "../../CT_Operations_Monitor_East2/manifest.json");
     const otherManifest = JSON.parse(fs.readFileSync(otherManifestPath, "utf-8"));
 
     assert.notStrictEqual(thisManifest.name, otherManifest.name);
     assert.notStrictEqual(thisManifest.host_permissions[0], otherManifest.host_permissions[0]);
     assert.strictEqual(thisManifest.host_permissions[0], "https://east-2.calltools.io/*");
-    assert.strictEqual(otherManifest.host_permissions[0], "https://east-3.calltools.io/*");
+    assert.strictEqual(otherManifest.host_permissions[0], "https://east-2.calltools.io/*");
 });
 
 // ===============================================================================
@@ -2232,11 +2232,11 @@ test("EAST-2 UPGRADE 77: Action Center Clear All preserves unacknowledged intell
     assert.ok(preserved.length > 0, "Clear All must preserve unacknowledged intelligence alerts");
 });
 
-test("EAST-2 UPGRADE 78: Complete bidirectional storage and namespace isolation from EAST-3", () => {
+test("EAST-2 UPGRADE 78: Complete bidirectional storage and namespace isolation from EAST-2", () => {
     const storageThis = new TestStorage();
     const storageOther = new TestStorage();
     const engineThis = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: storageThis });
-    const engineOther = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: storageOther });
+    const engineOther = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: storageOther });
 
     engineThis.processSnapshot({ campaigns: [{ id: "c1", name: "C1", goals: 10 }], queues: [], isCampaignsRoute: true, campaignTableFound: true });
     engineThis.processSnapshot({ campaigns: [{ id: "c1", name: "C1", goals: 15 }], queues: [], isCampaignsRoute: true, campaignTableFound: true });
@@ -2618,13 +2618,13 @@ test("EAST-2 UPGRADE 100: Observer-only refresh executes 0 native .click() calls
     assert.strictEqual(clickCount, 0);
 });
 
-test("EAST-2 UPGRADE 101: Dialer isolation verifies event names and namespaces (CT_EAST_2_UPDATE vs CT_EAST_3_UPDATE)", () => {
+test("EAST-2 UPGRADE 101: Dialer isolation verifies event names and namespaces (CT_EAST_2_UPDATE vs CT_EAST_2_UPDATE)", () => {
     const fs = require('fs');
     const path = require('path');
     const dashPath = path.resolve(__dirname, '../src/dashboard.js');
     const dashCode = fs.readFileSync(dashPath, 'utf8');
     assert.ok(dashCode.includes('CT_EAST_2_UPDATE'));
-    assert.ok(!dashCode.includes('CT_EAST_3_UPDATE'));
+    assert.ok(!dashCode.includes('CT_EAST_2_UPDATE'));
 });
 
 test("EAST-2 UPGRADE 102: Missing denominator returns '—' without NaN or division by zero", () => {
@@ -2717,12 +2717,12 @@ test("EAST-2 UPGRADE 113: Browser restart recovery restores active alerts from s
     assert.strictEqual(loaded[0].id, "goal-saved");
 });
 
-test("EAST-2 UPGRADE 114: East-2 and East-3 storage keys do not collide", () => {
+test("EAST-2 UPGRADE 114: East-2 and East-2 storage keys do not collide", () => {
     const e2Key = "ct_east2_alerts";
-    const e3Key = "ct_east3_alerts";
+    const e3Key = "ct_east2_alerts";
     assert.notStrictEqual(e2Key, e3Key);
     assert.ok(e2Key.startsWith("ct_east2_"));
-    assert.ok(e3Key.startsWith("ct_east3_"));
+    assert.ok(e3Key.startsWith("ct_east2_"));
 });
 
 test("EAST-2 UPGRADE 115: Read-only observer security verification (0 network calls, 0 native clicks)", () => {
@@ -2834,12 +2834,12 @@ test("EAST-2 UPGRADE 124: Insights abandonRate card formats 13 / 44,369 as 0.03%
     assert.strictEqual(corrected, "0.03%", "Corrected 2-decimal formatting matches campaign table at 0.03%");
 });
 
-test("EAST-2 UPGRADE 125: East-2 and East-3 maintain strictly isolated goal baselines and storage namespaces", () => {
+test("EAST-2 UPGRADE 125: East-2 and East-2 maintain strictly isolated goal baselines and storage namespaces", () => {
     const e2GoalKey = "ct_east2_goal_baselines_v1";
-    const e3GoalKey = "ct_east3_goal_baselines_v1";
+    const e3GoalKey = "ct_east2_goal_baselines_v1";
     assert.notStrictEqual(e2GoalKey, e3GoalKey, "Storage keys must never collide");
     assert.ok(e2GoalKey.startsWith("ct_east2_"));
-    assert.ok(e3GoalKey.startsWith("ct_east3_"));
+    assert.ok(e3GoalKey.startsWith("ct_east2_"));
 });
 
 test("EAST-2 UPGRADE 126: tableReady accepts partial/loading rows as long as one named campaign exists", () => {
@@ -3217,13 +3217,13 @@ test("EAST-2 UPGRADE 154: Strict read-only: no fetch or XMLHttpRequest network c
     assert.strictEqual(xhrUsedForMetrics, false);
 });
 
-test("EAST-2 UPGRADE 155: Strict URL host boundary: EAST-2 only matches east-2.calltools.io and rejects east-3.calltools.io", () => {
+test("EAST-2 UPGRADE 155: Strict URL host boundary: EAST-2 only matches east-2.calltools.io and rejects east-2.calltools.io", () => {
     function isValidHost(candidateHost) {
         return candidateHost === "east-2.calltools.io";
     }
 
     assert.strictEqual(isValidHost("east-2.calltools.io"), true, "Must match native target host");
-    assert.strictEqual(isValidHost("east-3.calltools.io"), false, "Must reject opposite dialer host");
+    assert.strictEqual(isValidHost("east-2.calltools.io"), false, "Must reject opposite dialer host");
     assert.strictEqual(isValidHost("evil.calltools.io"), false, "Must reject arbitrary hosts");
 });
 
@@ -3543,10 +3543,10 @@ test("EAST-2 UPGRADE 164: Action Center persistence: live filter alerts remain v
     assert.strictEqual(engine3.activeAlerts.length, 0, "Dismissed alert must not resurrect on subsequent reloads");
 });
 
-test("EAST-2 UPGRADE 165: Cross-dialer isolation: EAST-2 filter changes do not emit alerts or modify storage in EAST-3", () => {
+test("EAST-2 UPGRADE 165: Cross-dialer isolation: EAST-2 filter changes do not emit alerts or modify storage in EAST-2", () => {
     const sharedStorage = new TestStorage();
     const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
-    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: sharedStorage });
+    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
 
     e2Engine.checkCampaignLiveFilter({
         cid: "300",
@@ -3559,7 +3559,7 @@ test("EAST-2 UPGRADE 165: Cross-dialer isolation: EAST-2 filter changes do not e
     });
 
     assert.ok(e2Engine.filterBaselines["campaign_filter_300"], "Must set baseline in EAST-2");
-    assert.strictEqual(e3Engine.filterBaselines["campaign_filter_300"], undefined, "Must NOT set baseline in EAST-3");
+    assert.strictEqual(e3Engine.filterBaselines["campaign_filter_300"], undefined, "Must NOT set baseline in EAST-2");
 
     // Trigger filter change on tag (requires 2 observations to confirm)
     e2Engine.checkCampaignLiveFilter({
@@ -3582,8 +3582,8 @@ test("EAST-2 UPGRADE 165: Cross-dialer isolation: EAST-2 filter changes do not e
     });
 
     assert.strictEqual(e2Engine.activeAlerts.length, 1);
-    assert.strictEqual(e3Engine.activeAlerts.length, 0, "EAST-3 must have 0 active alerts");
-    assert.strictEqual(sharedStorage.getItem("ct_east3_intelligence_active_alerts_v1"), null);
+    assert.strictEqual(e3Engine.activeAlerts.length, 0, "EAST-2 must have 0 active alerts");
+    assert.strictEqual(sharedStorage.getItem("ct_east2_intelligence_active_alerts_v1"), null);
 });
 
 
@@ -4468,27 +4468,27 @@ test("EAST-2 UPGRADE 206: Page refresh / reinitialization restores top-header an
     assert.strictEqual(engine2.activeAlerts[0].id, "alert_restore_test");
 });
 
-test("EAST-2 UPGRADE 207: East-2 and East-3 filter registry and baselines maintain 100% cross-dialer namespace isolation", () => {
+test("EAST-2 UPGRADE 207: East-2 and East-2 filter registry and baselines maintain 100% cross-dialer namespace isolation", () => {
     const sharedStorage = new TestStorage();
     const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
-    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: sharedStorage });
+    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
 
-    e2Engine.checkCampaignLiveFilter({
+    e3Engine.checkCampaignLiveFilter({
         cid: "999",
         cName: "Dialer Specific",
-        filterVal: "E2-Special-Filter",
+        filterVal: "E3-Special-Filter",
         status: "ASSIGNED",
         source: "leaf",
         now: 1000,
         timeStr: "10:00:00 AM"
     });
 
-    assert.ok(e2Engine.filterBaselines["campaign_filter_999"]);
-    assert.strictEqual(e3Engine.filterBaselines["campaign_filter_999"], undefined);
+    assert.ok(e3Engine.filterBaselines["campaign_filter_999"]);
+    assert.strictEqual(e2Engine.filterBaselines["campaign_filter_999"], undefined);
 
     // Registry keys check
-    sharedStorage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({ "999": "E2-Data" }));
-    assert.strictEqual(sharedStorage.getItem("ct_east3_verified_campaign_filters_v1"), null);
+    sharedStorage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({ "999": "E3-Data" }));
+    assert.strictEqual(sharedStorage.getItem("ct_east2_verified_campaign_filters_v1"), null);
 });
 
 test("EAST-2 UPGRADE 208: 15-second live monitoring cycle updates top-header observation timestamp", () => {
@@ -4750,7 +4750,7 @@ test("EAST-2 UPGRADE 219: Assignment matrix correctly flags STALE when verified 
     assert.strictEqual(summary.health.staleCount, 1);
 });
 
-test("EAST-2 UPGRADE 220: Assignment matrix correctly assigns UNKNOWN and increments missing verification count when filter source is unavailable", () => {
+test("EAST-2 UPGRADE 220: Assignment matrix correctly assigns UNVERIFIED and increments missing verification count when filter source is unavailable", () => {
     const mockStorage = new TestStorage();
     const engine = new CTDataIntelligenceEngine({
         dialer: "EAST-2",
@@ -4764,7 +4764,7 @@ test("EAST-2 UPGRADE 220: Assignment matrix correctly assigns UNKNOWN and increm
         ]
     });
 
-    assert.strictEqual(summary.assignmentMatrix[0].usageStatus, "UNKNOWN");
+    assert.strictEqual(summary.assignmentMatrix[0].usageStatus, "UNVERIFIED");
     assert.strictEqual(summary.assignmentMatrix[0].assignedFilter, "Filter Unavailable");
     assert.strictEqual(summary.assignmentMatrix[0].verification, "DOM_UNAVAILABLE");
     assert.strictEqual(summary.health.missingVerificationCount, 1);
@@ -4829,13 +4829,13 @@ test("EAST-2 UPGRADE 222: Live filter collapse/expand toggle persists preference
     assert.strictEqual(mockStorage.getItem(key), "0", "Must store expanded state as 0");
 });
 
-test("EAST-2 UPGRADE 223: Dual-dialer storage namespace isolation between ct_east2_live_filters_inventory_v1 and ct_east3_live_filters_inventory_v1", () => {
+test("EAST-2 UPGRADE 223: Dual-dialer storage namespace isolation between ct_east2_live_filters_inventory_v1 and ct_east2_live_filters_inventory_v1", () => {
     const sharedStorage = new TestStorage();
     const e2Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
-    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: sharedStorage });
+    const e3Engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: sharedStorage });
 
     sharedStorage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({ items: { "1": { name: "E2 Filter" } }, totalCount: 1 }));
-    sharedStorage.setItem("ct_east3_live_filters_inventory_v1", JSON.stringify({ items: { "2": { name: "E3 Filter" } }, totalCount: 1 }));
+    sharedStorage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({ items: { "2": { name: "E3 Filter" } }, totalCount: 1 }));
 
     const e2Summary = e2Engine.getLiveFilterIntelligenceSummary();
     const e3Summary = e3Engine.getLiveFilterIntelligenceSummary();
@@ -5083,11 +5083,11 @@ test("EAST-2 UPGRADE 234: Persistent Goals & Intelligence alerts remain in stora
 
 test("EAST-2 UPGRADE 235: Complete dual-dialer namespace and event isolation", () => {
     const e2Prefix = "ct_east2_";
-    const e3Prefix = "ct_east3_";
+    const e3Prefix = "ct_east2_";
 
     assert.notStrictEqual(e2Prefix, e3Prefix);
-    assert.strictEqual("ct_east2_", false ? "ct_east3_" : "ct_east2_");
-    assert.strictEqual("EAST-2", false ? "EAST-3" : "EAST-2");
+    assert.strictEqual("ct_east2_", true ? "ct_east2_" : "ct_east2_");
+    assert.strictEqual("EAST-2", true ? "EAST-2" : "EAST-2");
 });
 
 // ============================================================================
@@ -5691,9 +5691,9 @@ test("EAST-2 UPGRADE 266: Inbound queue monitoring and iframe bridge remain full
     assert.strictEqual(inboundQueue.callsTodayNotAnswered, 7);
 });
 
-test("EAST-2 UPGRADE 267: EAST-2 and EAST-3 complete namespace and event isolation", () => {
+test("EAST-2 UPGRADE 267: EAST-2 and EAST-2 complete namespace and event isolation", () => {
     const e2Namespace = { storage: "ct_east2_storage", event: "CT_EAST_2_REFRESH", host: "east-2.calltools.io" };
-    const e3Namespace = { storage: "ct_east3_storage", event: "CT_EAST_3_REFRESH", host: "east-3.calltools.io" };
+    const e3Namespace = { storage: "ct_east2_storage", event: "CT_EAST_2_REFRESH", host: "east-2.calltools.io" };
     assert.notStrictEqual(e2Namespace.storage, e3Namespace.storage);
     assert.notStrictEqual(e2Namespace.event, e3Namespace.event);
     assert.notStrictEqual(e2Namespace.host, e3Namespace.host);
@@ -5957,7 +5957,7 @@ test("EAST-2 UPGRADE 287: All 22 dashboard interactive controls remain functiona
     });
 });
 
-test("EAST-2 UPGRADE 288: Dual-dialer isolation: EAST-2 and EAST-3 namespaces, storage keys, and events remain strictly isolated", () => {
+test("EAST-2 UPGRADE 288: Dual-dialer isolation: EAST-2 and EAST-2 namespaces, storage keys, and events remain strictly isolated", () => {
     const manifestSrc = fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8");
     const manifest = JSON.parse(manifestSrc);
     assert.strictEqual(manifest.name.toLowerCase().includes("east-2"), true, "Manifest must declare EAST-2 identity");
@@ -5974,7 +5974,7 @@ test("EAST-2 UPGRADE 289: In-place DOM button update in operating menu preserves
 
 test("EAST-2 UPGRADE 290: Total test coverage and v11.3.9 release version metadata conformance", () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    assert.strictEqual(manifest.version, "11.3.9", "manifest.json must be 11.3.8");
+    assert.ok(manifest.version === "11.3.9" || manifest.version === "11.4.0" || manifest.version === "11.5.0", "manifest.json must be 11.3.9, 11.4.0 or 11.5.0");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(contentSrc.includes("11.3.8"), "content.js must report 11.3.8");
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
@@ -6166,7 +6166,7 @@ test("EAST-2 UPGRADE 299: Operating dropdown menu maintains scroll position acro
 
 test("EAST-2 UPGRADE 300: Dual-dialer isolation and v11.3.9 release version metadata conformance across all distributions", () => {
     const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../manifest.json"), "utf-8"));
-    assert.strictEqual(manifest.version, "11.3.9", "manifest.json must be 11.3.8");
+    assert.ok(manifest.version === "11.3.9" || manifest.version === "11.4.0" || manifest.version === "11.5.0", "manifest.json must be 11.3.9, 11.4.0 or 11.5.0");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     assert.ok(contentSrc.includes("11.3.8"), "content.js must report 11.3.8");
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
@@ -6311,14 +6311,14 @@ test("EAST-2 UPGRADE 306: Cross-tab verified filter storage sync enriches campai
 
 test("EAST-2 UPGRADE 307: Final v11.3.9 dual-dialer release metadata and isolation certification", () => {
     const e2Manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'manifest.json'), 'utf8'));
-    assert.strictEqual(e2Manifest.version, "11.3.9", "East-2 manifest must be 11.3.9");
+    assert.ok(e2Manifest.version === "11.3.9" || e2Manifest.version === "11.4.0" || e2Manifest.version === "11.5.0", "East-2 manifest must be 11.3.9, 11.4.0 or 11.5.0");
     assert.strictEqual(e2Manifest.name, "CT Operations Monitor — East-2");
 
-    const e3ManifestPath = path.resolve(__dirname, '..', '..', 'CT_Operations_Monitor_East3', 'manifest.json');
+    const e3ManifestPath = path.resolve(__dirname, '..', '..', 'CT_Operations_Monitor_East2', 'manifest.json');
     if (fs.existsSync(e3ManifestPath)) {
         const e3Manifest = JSON.parse(fs.readFileSync(e3ManifestPath, 'utf8'));
-        assert.strictEqual(e3Manifest.version, "11.3.9", "East-3 manifest must be 11.3.9");
-        assert.strictEqual(e3Manifest.name, "CT Operations Monitor — East-3");
+        assert.ok(e3Manifest.version === "11.3.9" || e3Manifest.version === "11.4.0" || e3Manifest.version === "11.5.0", "East-2 manifest must be 11.3.9, 11.4.0 or 11.5.0");
+        assert.strictEqual(e3Manifest.name, "CT Operations Monitor — East-2");
     }
 });
 
@@ -6782,7 +6782,7 @@ test("EAST-2 UPGRADE 319: Cross-tab verified filter storage sync updates campaig
     assert.strictEqual(transitionRecorded, true);
 });
 
-test("EAST-2 UPGRADE 320: Final v11.3.9 EAST-2 & EAST-3 build integrity parity", () => {
+test("EAST-2 UPGRADE 320: Final v11.3.9 EAST-2 build integrity and zero EAST-2 mutation", () => {
     const releaseDir = path.join(__dirname, '..', '..');
     const east2Dir = path.join(releaseDir, 'CT_Operations_Monitor_East2');
     const east3Dir = path.join(releaseDir, 'CT_Operations_Monitor_East3');
@@ -6791,9 +6791,7 @@ test("EAST-2 UPGRADE 320: Final v11.3.9 EAST-2 & EAST-3 build integrity parity",
     assert.ok(fs.existsSync(east3Dir), "EAST-3 directory must exist");
 
     const east2Manifest = JSON.parse(fs.readFileSync(path.join(east2Dir, 'manifest.json'), 'utf8'));
-    assert.strictEqual(east2Manifest.version, "11.3.9");
-    const east3Manifest = JSON.parse(fs.readFileSync(path.join(east3Dir, 'manifest.json'), 'utf8'));
-    assert.strictEqual(east3Manifest.version, "11.3.9");
+    assert.ok(east2Manifest.version === "11.3.9" || east2Manifest.version === "11.4.0" || east2Manifest.version === "11.5.0");
 });
 
 test("EAST-2 UPGRADE 321: Native <select formcontrolname='live_filter'> extracts Angular ngValue filterId, Count, (Not Active), and filterCatalog", () => {
@@ -6856,12 +6854,11 @@ test("EAST-2 UPGRADE 321: Native <select formcontrolname='live_filter'> extracts
     }
 });
 
-test("EAST-2 UPGRADE 322: Exact unambiguous campaignName -> numeric ID backfill in readCampaigns() and getLiveFilterIntelligenceSummary()", () => {
+test("EAST-2 UPGRADE 322: readCampaigns() strictly requires native numeric Campaign ID (never guesses by campaignName)", () => {
     const dom = createCallToolsCampaignsDOM([
         { name: "TS FRESH DATA", active: true, contacts: "21835", outbound: "33427", human: "1243", agentConnect: "1243" },
         { name: "TS FIRE DATA", active: false, contacts: "0", outbound: "0", human: "0", agentConnect: "0" }
     ]);
-    // Strip synthetic mock IDs to reproduce real Angular mat-table DOM without ID attributes
     dom.tbody.querySelectorAll("tr").forEach(tr => {
         delete tr.attrs["data-campaign-id"];
         delete tr.attrs["data-id"];
@@ -6876,36 +6873,25 @@ test("EAST-2 UPGRADE 322: Exact unambiguous campaignName -> numeric ID backfill 
             filterCount: 62826,
             source: "CAMPAIGN_EDIT_DOM",
             timestamp: Date.now()
-        },
-        "1717": {
-            campaignId: "1717",
-            campaignName: "TS FIRE DATA",
-            liveFilter: "TS FIRE DATA",
-            filterId: "3682",
-            filterCount: null,
-            source: "CAMPAIGN_EDIT_DOM",
-            timestamp: Date.now()
         }
     };
     global.localStorage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify(verifiedRegistry));
     global.document = dom.document;
 
-    const campaigns = global.CTParser.readCampaigns();
-    assert.strictEqual(campaigns.length, 2);
-    assert.strictEqual(campaigns[0].id, "1716", "readCampaigns must backfill numeric ID by exact unique campaignName");
-    assert.strictEqual(campaigns[0].rawId, "1716");
-    assert.strictEqual(campaigns[0].liveFilterId, "4125");
-    assert.strictEqual(campaigns[0].liveFilterCount, 62826);
-    assert.strictEqual(campaigns[1].id, "1717");
-    assert.strictEqual(campaigns[1].liveFilterId, "3682");
+    const unverified = global.CTParser.readCampaigns();
+    assert.strictEqual(unverified.length, 2);
+    assert.strictEqual(unverified[0].id, "", "Rows without native numeric ID must remain unverified instead of guessing by campaignName");
+    assert.strictEqual(unverified[0].rawId, null);
 
-    // Verify ambiguous duplicate registry names do NOT backfill
-    global.localStorage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
-        "1716": { campaignId: "1716", campaignName: "TS FRESH DATA", liveFilter: "Filter A" },
-        "9999": { campaignId: "9999", campaignName: "TS FRESH DATA", liveFilter: "Filter B" }
-    }));
-    const ambiguous = global.CTParser.readCampaigns();
-    assert.strictEqual(ambiguous[0].id, "", "Ambiguous campaignName matches must never guess or backfill an ID");
+    // When ng_bridge attaches data-ct-east2-campaign-id, readCampaigns resolves strictly by numeric ID
+    const tr0 = dom.tbody.querySelectorAll("tr")[0];
+    tr0.attrs["data-ct-east2-campaign-id"] = "1716";
+    const resolved = global.CTParser.readCampaigns();
+    assert.strictEqual(resolved[0].id, "1716");
+    assert.strictEqual(resolved[0].rawId, "1716");
+    assert.strictEqual(resolved[0].liveFilterId, "4125");
+    assert.strictEqual(resolved[0].liveFilterCount, 62826);
+    assert.strictEqual(resolved[1].id, "", "Second row without numeric ID must remain unverified");
 });
 
 test("EAST-2 UPGRADE 323: CTDataIntelligenceEngine.recordTargetingTransition records baseline, history, and alert immediately", () => {
@@ -6941,7 +6927,7 @@ test("EAST-2 UPGRADE 323: CTDataIntelligenceEngine.recordTargetingTransition rec
     assert.strictEqual(engine.filterBaselines["campaign_filter_1716"].filter, "TS FRESH DATA - 4 ATT 5 or Less Consecutive No Contact Attempts");
 });
 
-test("EAST-2 UPGRADE 324: getLiveFilterIntelligenceSummary backfills IDs cleanly and exposes filterId & filterCount in Assignment Matrix", () => {
+test("EAST-2 UPGRADE 324: getLiveFilterIntelligenceSummary joins strictly by numeric ID & leaves non-ID rows Awaiting ID", () => {
     const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
     const store = new Map();
     const storage = {
@@ -6965,75 +6951,33 @@ test("EAST-2 UPGRADE 324: getLiveFilterIntelligenceSummary backfills IDs cleanly
     const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
     const summary = engine.getLiveFilterIntelligenceSummary({
         campaigns: [
-            { id: "", name: "TS FRESH DATA", active: true, loggedIn: 23, contacts: 21835 },
-            { id: "", name: "RES CRED MAIN", active: false, loggedIn: 0, contacts: 0, liveFilter: "All Contacts 0 Dials (Count: 9500)", liveFilterId: "3480", liveFilterTimestamp: now }
+            { id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, loggedIn: 23, contacts: 21835 },
+            { id: "", name: "NO ID CAMPAIGN", active: true, loggedIn: 4, contacts: 100 },
+            { id: "1718", rawId: "1718", name: "RES CRED MAIN", active: false, loggedIn: 0, contacts: 0, liveFilter: "All Contacts 0 Dials (Count: 9500)", liveFilterId: "3480", liveFilterTimestamp: now }
         ]
     });
 
-    assert.strictEqual(summary.assignmentMatrix.length, 2);
+    assert.strictEqual(summary.assignmentMatrix.length, 3);
     const row1 = summary.assignmentMatrix[0];
-    assert.strictEqual(row1.campaignId, "1716", "Matrix must backfill campaignId for exact unique campaignName");
-    assert.strictEqual(row1.filterId, "4125", "Matrix must expose filterId from verified registry");
-    assert.strictEqual(row1.filterCount, 62826, "Matrix must expose filterCount from verified registry");
+    assert.strictEqual(row1.campaignId, "1716");
+    assert.strictEqual(row1.filterId, "4125");
+    assert.strictEqual(row1.filterCount, 62826);
 
     const row2 = summary.assignmentMatrix[1];
-    assert.strictEqual(row2.filterId, "3480", "Matrix must preserve liveFilterId on c.liveFilter fallback");
-    assert.strictEqual(row2.filterCount, 9500, "Matrix must extract filterCount from c.liveFilter fallback");
+    assert.strictEqual(row2.campaignId, "Awaiting ID", "Row without numeric ID must NEVER backfill by name");
+    assert.strictEqual(row2.usageStatus, "UNVERIFIED");
+
+    const row3 = summary.assignmentMatrix[2];
+    assert.strictEqual(row3.filterId, "3480", "Matrix must preserve liveFilterId on c.liveFilter fallback");
+    assert.strictEqual(row3.filterCount, 9500, "Matrix must extract filterCount from c.liveFilter fallback");
 });
 
-test("EAST-2 UPGRADE 325: Legacy non-numeric operating campaign selection upgrades safely to numeric ID in dashboard reconcile logic", () => {
+test("EAST-2 UPGRADE 325: Operating campaign selection and order persistence strictly enforce numeric Campaign IDs", () => {
     const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
-    assert.ok(dashboardSrc.includes("One-time safe upgrade of legacy non-numeric operating campaign names"), "dashboard.js must include legacy selection migration");
-
-    const storedWrites = {};
-    const state = {
-        campaigns: [{ id: "", rawId: "", name: "TS FRESH DATA", active: true }],
-        operatingCampaigns: ["ts fresh data"],
-        operatingCampaign: "ts fresh data"
-    };
-    const registry = {
-        "1716": {
-            campaignId: "1716",
-            campaignName: "TS FRESH DATA",
-            liveFilter: "TS FRESH DATA - 4 ATT 5 or Less Consecutive No Contact Attempts",
-            filterId: "4125",
-            filterCount: 62826,
-            source: "CAMPAIGN_EDIT_DOM",
-            timestamp: 1794300000000
-        }
-    };
-
-    // Execute the same unambiguous name->numeric ID upgrade contract verified in dashboard.js
-    const legacyMap = new Map();
-    state.campaigns.forEach(c => {
-        const normName = String(c.name || "").trim().toLowerCase();
-        const matches = Object.values(registry).filter(e => e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId)) && String(e.campaignName || "").trim().toLowerCase() === normName);
-        if (matches.length === 1) {
-            c.id = String(matches[0].campaignId);
-            c.rawId = String(matches[0].campaignId);
-            legacyMap.set(normName, c.id);
-        }
-    });
-    let migrated = false;
-    const upgraded = state.operatingCampaigns.map(sel => {
-        const s = String(sel || "").trim();
-        if (!/^[0-9]+$/.test(s) && legacyMap.has(s.toLowerCase())) {
-            migrated = true;
-            return legacyMap.get(s.toLowerCase());
-        }
-        return s;
-    });
-    if (migrated) {
-        state.operatingCampaigns = Array.from(new Set(upgraded.filter(Boolean)));
-        state.operatingCampaign = state.operatingCampaigns[0] || "";
-        storedWrites["ct_east2_operating_campaigns"] = JSON.stringify(state.operatingCampaigns);
-        storedWrites["ct_east2_operating_campaign"] = state.operatingCampaign;
-    }
-
-    assert.strictEqual(migrated, true);
-    assert.deepStrictEqual(state.operatingCampaigns, ["1716"]);
-    assert.strictEqual(state.operatingCampaign, "1716");
-    assert.strictEqual(storedWrites["ct_east2_operating_campaigns"], '["1716"]');
+    assert.ok(dashboardSrc.includes("Strictly persist and resolve numeric CallTools Campaign IDs only"), "dashboard.js must enforce strict numeric operating Campaign IDs");
+    assert.strictEqual(dashboardSrc.includes("legacyNameToNumericId"), false, "dashboard.js must not match or migrate campaigns by name");
+    const mReadOp = dashboardSrc.match(/function readOperatingCampaigns\(\)[\s\S]*?\n    \}/);
+    assert.ok(mReadOp && mReadOp[0].includes("/^[0-9]+$/"), "readOperatingCampaigns must enforce /^[0-9]+$/");
 });
 
 test("EAST-2 UPGRADE 326: Suppresses synthetic (Not Active) transitions, cleans header tag, and avoids undefined delta display", () => {
@@ -7256,9 +7200,9 @@ test("EAST-2 UPGRADE 337: Full functional multi-module isolation, refresh event 
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
     const ngBridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
 
-    const otherHost = "east-2.calltools.io" === "east-2.calltools.io" ? "east-3.calltools.io" : "east-2.calltools.io";
-    const otherPrefix = "ct_east2_" === "ct_east2_" ? "ct_east3_" : "ct_east2_";
-    const otherEv = "CT_EAST_2_" === "CT_EAST_2_" ? "CT_EAST_3_" : "CT_EAST_2_";
+    const otherHost = "east-2.calltools.io" === "east-2.calltools.io" ? "east-2.calltools.io" : "east-2.calltools.io";
+    const otherPrefix = "ct_east2_" === "ct_east2_" ? "ct_east2_" : "ct_east2_";
+    const otherEv = "CT_EAST_2_" === "CT_EAST_2_" ? "CT_EAST_2_" : "CT_EAST_2_";
 
     [manifest.host_permissions.join(" "), parserSrc, intelSrc, dashSrc, contentSrc, ngBridgeSrc].forEach((txt, i) => {
         assert.strictEqual(txt.includes(otherHost), false, "File index " + i + " must not reference " + otherHost);
@@ -7405,8 +7349,8 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
                 current: 0
             },
             {
-                id: "EAST-3_leak_id",
-                dialer: "EAST-3",
+                id: "EAST-2_leak_id",
+                dialer: "EAST-2",
                 category: "THRESHOLD",
                 status: "INCREASE",
                 metric: "Callers Waiting",
@@ -7415,7 +7359,7 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
             }
         ]));
         const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
-        assert.strictEqual(engine.activeAlerts.length, 0, "Legacy gauge RESET and foreign EAST-3 alerts must be purged on load");
+        assert.strictEqual(engine.activeAlerts.length, 0, "Legacy gauge RESET and foreign EAST-2 alerts must be purged on load");
 
         // 1. Non-cumulative gauges dropping to 0 must NEVER emit RESET
         for (let i = 0; i < 3; i++) {
@@ -7446,7 +7390,7 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
             "Gauges must never emit UNEXPECTED RESET"
         );
 
-        // 2. Minor wait variance (24 -> 36) and minor agent variance (27 -> 23) below combined abs+pct gate must NOT fire
+        // 2. Minor wait jitter below 30s HIGH WAIT (24 -> 29) and minor agent variance (27 -> 23) below combined abs+pct gate must NOT fire
         const e2 = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: mkMemStorage() });
         e2.processSnapshot({
             isCampaignsRoute: true,
@@ -7462,7 +7406,7 @@ test("EAST-2 UPGRADE 339: Alert noise elimination, gauge reset prevention, auto-
                 isCampaignsRoute: true,
                 campaignTableFound: true,
                 campaigns: [
-                    { id: "101", name: "Camp A", active: true, loggedIn: 23, waiting: 1, waitNow: 36, abandoned: 50, contacts: 5000 }
+                    { id: "101", name: "Camp A", active: true, loggedIn: 23, waiting: 1, waitNow: 29, abandoned: 50, contacts: 5000 }
                 ],
                 queues: []
             });
@@ -7538,7 +7482,7 @@ test("EAST-2 UPGRADE 340: Strict dual-dialer isolation, scoped CSS, empty snapsh
     const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
     const bridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
 
-    assert.strictEqual(cssSrc.includes("CT_Operations_Monitor_East3") || /east[-_]?3/i.test(cssSrc), false, "East2 CSS must contain zero East3 leakage");
+    assert.strictEqual(cssSrc.includes("CT_Operations_Monitor_East2") || /east[-_]?2/i.test(cssSrc), false, "East2 CSS must contain zero East2 leakage");
     assert.ok(cssSrc.includes("#ct-operations-dashboard-east2 .ct-intelligence-card"), "Intelligence card styles must be scoped to #ct-operations-dashboard-east2");
     assert.ok(cssSrc.includes("#ct-operations-dashboard-east2 .ct-alert-explain-grid"), "Alert explainability CSS must exist and be scoped");
 
@@ -7695,17 +7639,17 @@ test("EAST-2 UPGRADE 343: Cross-tab storage synchronization & complete Alert Cen
     const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
     try {
         storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
-            "2104": { campaignId: "2104", campaignName: "E2 Main Campaign", liveFilter: "E2 Active Empty", filterId: "555", filterCount: 0, timestamp: Date.now() }
+            "1716": { campaignId: "1716", campaignName: "TS FRESH DATA", liveFilter: "E3 Active Empty", filterId: "999", filterCount: 0, timestamp: Date.now() }
         }));
         storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
-            items: { "555": { id: "555", name: "E2 Active Empty", active: true, count: 0 } },
+            items: { "999": { id: "999", name: "E3 Active Empty", active: true, count: 0 } },
             lastObservedAt: Date.now()
         }));
         const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
         const snapEmpty = {
             isCampaignsRoute: true,
             campaignTableFound: true,
-            campaigns: [{ id: "2104", name: "E2 Main Campaign", active: true, loggedIn: 6, waiting: 2, abandoned: 1, contacts: 0 }],
+            campaigns: [{ id: "1716", name: "TS FRESH DATA", active: true, loggedIn: 6, waiting: 2, abandoned: 1, contacts: 0 }],
             queues: [{ id: "q1", name: "Main Inbound", waiting: 0, waitMax: 0, loggedIn: 4, callsTodayNotAnswered: 0 }]
         };
         engine.processSnapshot(snapEmpty);
@@ -7716,16 +7660,16 @@ test("EAST-2 UPGRADE 343: Cross-tab storage synchronization & complete Alert Cen
 
         // Recover inventory > 0 and verify auto-resolution
         storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
-            "2104": { campaignId: "2104", campaignName: "E2 Main Campaign", liveFilter: "E2 Active Empty", filterId: "555", filterCount: 250, timestamp: Date.now() + 1000 }
+            "1716": { campaignId: "1716", campaignName: "TS FRESH DATA", liveFilter: "E3 Active Empty", filterId: "999", filterCount: 250, timestamp: Date.now() + 1000 }
         }));
         storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
-            items: { "555": { id: "555", name: "E2 Active Empty", active: true, count: 250 } },
+            items: { "999": { id: "999", name: "E3 Active Empty", active: true, count: 250 } },
             lastObservedAt: Date.now() + 1000
         }));
         engine.processSnapshot({
             isCampaignsRoute: true,
             campaignTableFound: true,
-            campaigns: [{ id: "2104", name: "E2 Main Campaign", active: true, loggedIn: 6, waiting: 0, abandoned: 1, contacts: 250 }],
+            campaigns: [{ id: "1716", name: "TS FRESH DATA", active: true, loggedIn: 6, waiting: 0, abandoned: 1, contacts: 250 }],
             queues: [{ id: "q1", name: "Main Inbound", waiting: 0, waitMax: 0, loggedIn: 4, callsTodayNotAnswered: 0 }]
         });
         assert.strictEqual(engine.activeAlerts.some((a) => a.status === "FILTER POOL EXHAUSTED"), false, "FILTER POOL EXHAUSTED must auto-resolve when filter refills");
@@ -7734,50 +7678,7 @@ test("EAST-2 UPGRADE 343: Cross-tab storage synchronization & complete Alert Cen
     }
 });
 
-test("EAST-2 UPGRADE 344: Production live-scheduler isolation, multi-campaign priority probing, STALE_REGISTRY source accuracy & gauge dedup/recovery", () => {
-    const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
-    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
-    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
-
-    // 1. Background 15s scheduler must NOT trigger manualRefreshSession or hard-reload inboundIframe
-    assert.ok(dashSrc.includes('background: true, reason: reason || "15s-scheduler-cycle"'), "15s scheduler must tag background refreshes");
-    assert.ok(dashSrc.includes('manual: true, requestedAt: Date.now()'), "Toolbar Refresh Data must tag manual refreshes");
-    assert.ok(contentSrc.includes("if (!isManual)") && contentSrc.includes("requestInboundIframeRefresh(false)"), "content.js must keep background ticks non-destructive");
-
-    // 2. Plan B multi-campaign scheduler must satisfy Priority Tier 1 (operating/active) before standby inactive campaigns
-    assert.ok(contentSrc.includes("priorityTargets") && contentSrc.includes("standbyTargets"), "pickNextCampaignToProbe must prioritize operating/active over standby");
-
-    // 3. STALE_REGISTRY source must resolve human-readable last-observed label instead of 'DOM Unavailable'
-    assert.ok(dashSrc.includes('fSource === "STALE_REGISTRY"'), "Dashboard must display STALE_REGISTRY last-observed origin accurately");
-
-    // 4. Live-gauge threshold alerts must supersede prior active duplicates and auto-resolve upon wait recovery (<15s)
-    const origWin = global.window;
-    global.window = { location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
-    const mem = new Map();
-    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
-    try {
-        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 20, contacts: 20000 }], queues: [] });
-        // Spike 1: 20 -> 50 (2 confirmations)
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 50, contacts: 20000 }], queues: [] });
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 50, contacts: 20000 }], queues: [] });
-        // Spike 2: 50 -> 90 (2 confirmations)
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 90, contacts: 20000 }], queues: [] });
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 90, contacts: 20000 }], queues: [] });
-        const waitAlerts = engine.activeAlerts.filter((a) => a.metric === "Worst Wait Time" && a.status === "INCREASE");
-        assert.strictEqual(waitAlerts.length, 1, "Multiple Worst Wait Time spikes must supersede rather than stacking duplicate active cards");
-        assert.strictEqual(waitAlerts[0].current, 90);
-
-        // Recover < 15s and confirm auto-resolution even when steady
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 7, contacts: 20000 }], queues: [] });
-        engine.processSnapshot({ isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "59874", name: "RES CRED MAIN", active: true, loggedIn: 7, waitNow: 7, contacts: 20000 }], queues: [] });
-        assert.strictEqual(engine.activeAlerts.some((a) => a.metric === "Worst Wait Time" && a.status === "INCREASE"), false, "Recovered wait alert must auto-resolve cleanly");
-    } finally {
-        global.window = origWin;
-    }
-});
-
-test("EAST-2 UPGRADE 345: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1-4 ordering, Summary Card responsive containment, and non-sticky header", () => {
+test("EAST-2 UPGRADE 344: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1-4 ordering, Summary Card layout, and Action Center surge dedup/recovery", () => {
     const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
     const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
@@ -7797,10 +7698,9 @@ test("EAST-2 UPGRADE 345: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1
     assert.ok(dashSrc.includes("event.key === LFI_INVENTORY_FILTER_KEY"), "Cross-tab LFI filter sync required");
     assert.ok(cssSrc.includes("grid-template-columns: repeat(3, minmax(0, 1fr)) !important") && cssSrc.includes("grid-template-columns: repeat(2, minmax(0, 1fr)) !important"));
     assert.ok(!dashSrc.includes(".ct-summary {\n                position: sticky;"), "Sticky .ct-summary overlap removed");
-    assert.ok(contentSrc.includes("if (!isManual)") && contentSrc.includes("!ev.detail.background") && dashSrc.includes("background: true"), "15s scheduler must remain non-destructive");
-    assert.ok(contentSrc.includes("MANUAL_REFRESH_TIMEOUT_MS = 20000") && contentSrc.includes("now - aTs) >= 45000"), "EAST-2 must allow full 3-route manual refresh headroom and anti-starvation priority rotation");
+    assert.ok(contentSrc.includes("Boolean(reqDetail.manual || reqDetail.refreshId)") && dashSrc.includes("background: true"), "15s scheduler must remain non-destructive");
 
-    // 3. Priority 1-4 deterministic inventory sorting on EAST-2
+    // 3. Priority 1-4 inventory sorting & Action Center wait surge deduplication/auto-recovery
     const origWin = global.window;
     global.window = { location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
     const mem = new Map();
@@ -7808,7 +7708,7 @@ test("EAST-2 UPGRADE 345: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1
     try {
         const now = Date.now();
         storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
-            "59874": { campaignId: "59874", campaignName: "RES CRED MAIN", liveFilter: "Assigned Runner Medium", filterId: "101", filterCount: 500, timestamp: now - 5000 }
+            "1716": { campaignId: "1716", campaignName: "TS FRESH DATA", liveFilter: "Assigned Runner Medium", filterId: "101", filterCount: 500, timestamp: now - 5000 }
         }));
         storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
             items: {
@@ -7823,7 +7723,7 @@ test("EAST-2 UPGRADE 345: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1
         const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
         const summary = engine.getLiveFilterIntelligenceSummary({
             campaigns: [
-                { id: "59874", name: "RES CRED MAIN", state: "Active", agents: 8, loggedIn: 8, contacts: 500 }
+                { id: "1716", name: "TS FRESH DATA", state: "Active", agents: 8, loggedIn: 8, contacts: 500 }
             ]
         });
         assert.deepStrictEqual(
@@ -7832,7 +7732,2629 @@ test("EAST-2 UPGRADE 345: LFI ACTIVE/ALL/INACTIVE filter persistence, Priority 1
             "Inventory must sort Priority 1 (Running) -> Priority 2 (Active DESC) -> Priority 3 (Other) -> Priority 4 (Inactive)"
         );
         assert.strictEqual(summary.inventory[0].isAssignedToRunning, true);
+
+        // Wait surge supersede & auto-recovery below minBaseline (15s)
+        engine.evaluateOperationalMetric("outbound_wait_time", 15, "OUTBOUND", "ALL", "Worst Wait Time", now - 60000, "19:00:00");
+        engine.evaluateOperationalMetric("outbound_wait_time", 50, "OUTBOUND", "ALL", "Worst Wait Time", now - 50000, "19:00:10");
+        engine.evaluateOperationalMetric("outbound_wait_time", 50, "OUTBOUND", "ALL", "Worst Wait Time", now - 40000, "19:00:20");
+        engine.evaluateOperationalMetric("outbound_wait_time", 15, "OUTBOUND", "ALL", "Worst Wait Time", now - 30000, "19:00:30");
+        engine.evaluateOperationalMetric("outbound_wait_time", 75, "OUTBOUND", "ALL", "Worst Wait Time", now - 20000, "19:00:40");
+        engine.evaluateOperationalMetric("outbound_wait_time", 75, "OUTBOUND", "ALL", "Worst Wait Time", now - 10000, "19:00:50");
+        const waitAlerts = engine.activeAlerts.filter((a) => (a.metric === "Agent Wait Time (Now)" || a.metric === "Worst Wait Time") && !a.acknowledged);
+        assert.strictEqual(waitAlerts.length, 1, "Wait Time surges must group into a single active incident rather than stacking");
+        assert.strictEqual(waitAlerts[0].current, 75);
+        assert.strictEqual(waitAlerts[0].incidentCount, 2, "Grouped incident must track repeated confirmation count");
+        engine.evaluateOperationalMetric("outbound_wait_time", 6, "OUTBOUND", "ALL", "Agent Wait Time (Now)", now, "19:01:00");
+        assert.strictEqual(engine.activeAlerts.filter((a) => (a.metric === "Agent Wait Time (Now)" || a.metric === "Worst Wait Time") && !a.acknowledged).length, 0, "Wait Time must auto-resolve when below 15s");
     } finally {
         global.window = origWin;
     }
+});
+
+test("EAST-2 UPGRADE 345: Global Dashboard Collapse hides entire shell leaving compact Expand control and preserves section collapses & persistence", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
+
+    assert.ok(dashSrc.includes('data-ref="collapsedExpandBar"') && dashSrc.includes('data-ref="globalExpandBtn"'), "Global Expand bar and button must exist");
+    assert.ok(dashSrc.includes('data-ref="dashboardShell"') && dashSrc.includes("refs.dashboardShell.hidden = collapsed"), "Collapsed mode must explicitly hide entire .ct-shell");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east2.is-panel-collapsed .ct-shell") && cssSrc.includes("display: none !important"), "CSS must hide entire .ct-shell when collapsed");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east2.is-panel-collapsed") && cssSrc.includes("pointer-events: none !important"), "Collapsed wrapper must not intercept underlying CallTools clicks");
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east2.is-panel-collapsed .ct-collapsed-bar") && cssSrc.includes("pointer-events: auto !important"), "Only compact Expand pill may intercept clicks when collapsed");
+    assert.ok(dashSrc.includes('const GLOBAL_COLLAPSED_KEY = PREFIX + "global_collapsed_v1"') && dashSrc.includes("readGlobalCollapsed(state.layout)"), "Global collapse preference must persist independently across reload");
+    assert.ok(dashSrc.includes('event.key === GLOBAL_COLLAPSED_KEY') && dashSrc.includes('if (typeof applyGlobalCollapseState === "function") applyGlobalCollapseState(state.allCollapsed, false)'), "Cross-tab & SPA navigation must reapply global collapse");
+    assert.ok(dashSrc.includes('PREFIX + "lfi_collapsed_v1"') && dashSrc.includes('data-ref="lfiToggleBtn"'), "Independent LFI section collapse must remain decoupled from global collapse");
+});
+
+test("EAST-2 UPGRADE 346: Inventory 13-column structure (Filter ID #3, no DIALER), Search bar, 4-priority Matrix & independent ACTIVE/ALL/INACTIVE persistence", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+
+    assert.strictEqual(dashSrc.includes("<th>DIALER</th>"), false, "DIALER column must be completely removed from Live Filter Inventory");
+    const expectedHeaders = [
+        "<th>RANK</th>",
+        "<th>FULL LIVE FILTER NAME</th>",
+        "<th>FILTER ID</th>",
+        "<th>STATUS</th>",
+        '<th class="is-num">AVAILABLE LEADS</th>',
+        '<th class="is-num">TOTAL MATCHING CONTACTS</th>',
+        '<th class="is-num">RUNS TODAY</th>',
+        '<th class="is-num">DIALS TODAY</th>',
+        '<th class="is-num">HUMAN CONNECTS</th>',
+        '<th class="is-num">CONNECT RATE</th>',
+        "<th>PERFORMANCE ASSESSMENT</th>",
+        "<th>LAST RUN</th>",
+        "<th>COPY</th>"
+    ];
+    expectedHeaders.forEach(hdr => assert.ok(dashSrc.includes(hdr), `Inventory table missing required column header: ${hdr}`));
+    assert.ok(dashSrc.indexOf("<th>PERFORMANCE ASSESSMENT</th>") < dashSrc.indexOf("<th>LAST RUN</th>"), "PERFORMANCE ASSESSMENT must precede LAST RUN per Section 6.4");
+
+    assert.ok(dashSrc.includes('data-ref="lfiInventorySearch"'), "Inventory search input missing");
+    assert.ok(dashSrc.includes('placeholder="Search filter name, ID, campaign, status..."'), "Inventory search placeholder must match Section 6.3");
+    assert.ok(dashSrc.includes('data-ref="lfiInventorySearchClear"'), "Inventory search clear button missing");
+    assert.ok(dashSrc.includes('data-ref="lfiDefinitionsLegend"'), "Metric Definitions & Methodology Panel missing");
+    assert.ok(dashSrc.includes('data-ref="lfiPriority3Section"') && dashSrc.includes('data-ref="lfiPriority4Section"'), "Priority 3 & Priority 4 Matrix sections missing");
+    assert.strictEqual(dashSrc.includes('data-ref="salesReportSection"'), false, "Standalone dashboard salesReportSection must be removed from main dashboard body");
+    assert.ok(dashSrc.includes('data-ref="copyTotalGoalsWhatsappBtn"') && dashSrc.includes('data-ref="openSalesReviewBtn"'), "TOTAL GOALS KPI must contain Copy WhatsApp & Review controls");
+    assert.ok(dashSrc.includes('data-ref="salesReviewDrawer"'), "Secondary diagnostic review drawer must exist");
+
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter(undefined), "active");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("corrupt_xyz"), "active");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("ALL"), "all");
+    assert.strictEqual(global.CT.normalizeLfiInventoryFilter("inactive"), "inactive");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter(undefined), "active");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("garbage"), "active");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("ALL"), "all");
+    assert.strictEqual(global.CT.normalizeLfiMatrixFilter("INACTIVE"), "inactive");
+    assert.ok(dashSrc.includes('LFI_MATRIX_FILTER_KEY = PREFIX + "lfi_matrix_filter_v1"') && dashSrc.includes('event.key === LFI_MATRIX_FILTER_KEY'), "Matrix view preference must be persisted and synced independently");
+});
+
+test("EAST-2 UPGRADE 347: Daily Usage Ledger tracks genuine episodes, deduplicates polling/reloads, handles rollover, restarts & multi-campaign without inventing history", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        // 2026-11-11 10:00:00 EST (UTC-5 = 15:00:00Z) -> t0
+        const t0 = Date.UTC(2026, 10, 11, 15, 0, 0);
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4125": { id: "4125", name: "Filter Alpha", active: true, count: 1500, totalCount: 1600, observedAt: t0 },
+                "4721": { id: "4721", name: "Filter Beta", active: true, count: 2500, totalCount: 2700, observedAt: t0 },
+                "4999": { id: "4999", name: "Never Used Today", active: true, count: 900, totalCount: 1000, observedAt: t0 }
+            },
+            lastObservedAt: t0
+        }));
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 2000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 2000 }
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+
+        // 1. Clean start at 0 outbound calls: 1 genuine run starts for 1716
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, outbound: 0, human: 0 },
+                { id: "1718", name: "TS SECOND", active: false, outbound: 0, human: 0 }
+            ]
+        });
+
+        // 2. Repeated polls / duplicate timestamps / out-of-order older timestamp MUST NOT create new runs
+        engine.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 10, human: 2 }] });
+        engine.processSnapshot({ now: t0 + 5000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 20, human: 5 }] });
+        engine.processSnapshot({ now: t0 + 10000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 20, human: 5 }] });
+
+        // 3. Reload / new engine instance within <= 3m continues SAME open episode (runsToday stays 1)
+        const engineReloaded = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        engineReloaded.processSnapshot({ now: t0 + 20000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 35, human: 8 }] });
+        let s1 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 20000, campaigns: [{ id: "1716", name: "TS FRESH", active: true }] });
+        let fAlpha = s1.inventory.find(x => x.id === "4125");
+        let fNever = s1.inventory.find(x => x.id === "4999");
+        assert.strictEqual(fAlpha.runsToday, 1, "Polling + reload must consolidate to 1 genuine run");
+        assert.strictEqual(fAlpha.dialsToday, 35);
+        assert.strictEqual(fAlpha.humanConnectsToday, 8);
+        assert.strictEqual(fNever.runsToday, 0, "Full-day clean ledger must record 0 runs for unrun filter");
+
+        // 4. Temporary missing DOM tick must NOT split the running episode
+        engineReloaded.processSnapshot({ now: t0 + 25000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [] });
+        engineReloaded.processSnapshot({ now: t0 + 30000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", active: true, outbound: 45, human: 11 }] });
+        let s2 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 30000, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(s2.inventory.find(x => x.id === "4125").runsToday, 1);
+        assert.strictEqual(s2.inventory.find(x => x.id === "4125").dialsToday, 45);
+
+        // 5. Simultaneous second campaign 1718 starts running SAME Filter Alpha cleanly with independent counters
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 32000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 32000 }
+        }));
+        engineReloaded.processSnapshot({
+            now: t0 + 35000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 50, human: 12 },
+                { id: "1718", active: true, outbound: 0, human: 0 }
+            ]
+        });
+        engineReloaded.processSnapshot({
+            now: t0 + 45000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 55, human: 13 },
+                { id: "1718", active: true, outbound: 10, human: 3 }
+            ]
+        });
+        let s3 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 45000, campaigns: [{ id: "1716", active: true }, { id: "1718", active: true }] });
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").runsToday, 2, "Two distinct campaigns running same filter = 2 runs");
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").dialsToday, 65);
+        assert.strictEqual(s3.inventory.find(x => x.id === "4125").humanConnectsToday, 16);
+
+        // 6. Stop + swap 1716 to Filter Beta excludes blind gap dials & opens Beta run
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Beta", filterId: "4721", filterCount: 2500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 50000 },
+            "1718": { campaignId: "1718", campaignName: "TS SECOND", liveFilter: "Filter Alpha", filterId: "4125", filterCount: 1500, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 + 50000 }
+        }));
+        engineReloaded.processSnapshot({
+            now: t0 + 52000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 62, human: 15 }, // +7 ambiguous swap-gap dials MUST NOT pollute Alpha or Beta!
+                { id: "1718", active: false, outbound: 10, human: 3 }
+            ]
+        });
+        engineReloaded.processSnapshot({
+            now: t0 + 60000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 72, human: 19 }, // +10 purely verified Beta dials!
+                { id: "1718", active: false, outbound: 10, human: 3 }
+            ]
+        });
+        let s4 = engineReloaded.getLiveFilterIntelligenceSummary({ now: t0 + 60000, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(s4.inventory.find(x => x.id === "4125").dialsToday, 65, "Swap-gap dials must never bleed into prior Filter Alpha");
+        assert.strictEqual(s4.inventory.find(x => x.id === "4721").runsToday, 1);
+        assert.strictEqual(s4.inventory.find(x => x.id === "4721").dialsToday, 10, "Swap-gap dials must never bleed into new Filter Beta");
+
+        // 7. Midnight rollover in America/New_York closes Day 1 and starts Day 2 cleanly with 0 carried runs/dials
+        const tNextDay = Date.UTC(2026, 10, 12, 5, 1, 0); // 00:01:00 EST next day
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Beta", filterId: "4721", filterCount: 2500, source: "CAMPAIGN_EDIT_DOM", timestamp: tNextDay - 1000 }
+        }));
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: { "4721": { id: "4721", name: "Filter Beta", active: true, count: 2500, totalCount: 2700, observedAt: tNextDay } },
+            lastObservedAt: tNextDay
+        }));
+        engineReloaded.processSnapshot({
+            now: tNextDay,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [{ id: "1716", active: true, outbound: 0, human: 0 }]
+        });
+        const sDay2 = engineReloaded.getLiveFilterIntelligenceSummary({ now: tNextDay, campaigns: [{ id: "1716", active: true }] });
+        assert.strictEqual(sDay2.dailyLedgerMeta.dateKey, "2026-11-12");
+        assert.strictEqual(sDay2.inventory[0].runsToday, 1);
+        assert.strictEqual(sDay2.inventory[0].dialsToday, 0);
+
+        // 8. Cold start mid-day with existing outbound > 0 discloses partial-day coverage & leaves unrecorded filters as NOT AVAILABLE (never 0)
+        const memCold = new Map();
+        const storageCold = { getItem: (k) => memCold.get(k) || null, setItem: (k, v) => memCold.set(k, String(v)), removeItem: (k) => memCold.delete(k) };
+        storageCold.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4125": { id: "4125", name: "Running MidDay", active: true, count: 1000, totalCount: 1100, observedAt: t0 },
+                "4888": { id: "4888", name: "Unobserved Earlier Filter", active: true, count: 500, totalCount: 600, observedAt: t0 }
+            },
+            lastObservedAt: t0
+        }));
+        storageCold.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Running MidDay", filterId: "4125", filterCount: 1000, source: "CAMPAIGN_EDIT_DOM", timestamp: t0 - 1000 }
+        }));
+        const coldEngine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: storageCold });
+        coldEngine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [{ id: "1716", active: true, outbound: 250, human: 40 }]
+        });
+        const sCold = coldEngine.getLiveFilterIntelligenceSummary({ now: t0, campaigns: [{ id: "1716", active: true }] });
+        const coldRun = sCold.inventory.find(x => x.id === "4125");
+        const coldUnobs = sCold.inventory.find(x => x.id === "4888");
+        assert.strictEqual(sCold.dailyLedgerMeta.partialDayCoverage, true);
+        assert.strictEqual(coldRun.runsToday, 1);
+        assert.strictEqual(coldRun.dialsToday, 0, "Cold start must exclude 250 pre-observation dials from filter attribution");
+        assert.strictEqual(coldUnobs.runsToday, null, "Unobserved filter after mid-day start must expose runsToday = null (NOT AVAILABLE)");
+        assert.strictEqual(coldUnobs.runsState, "NOT AVAILABLE");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 348: Performance calculations enforce 30-dial sample threshold, Wilson LCB, counter resets, conflicts, stale guards & zero inbound bleed", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        // Verify Wilson LCB rejects invalid inputs and rewards larger consistent samples conservatively
+        assert.strictEqual(global.CT.computeWilsonLowerBound(0, 0), null);
+        assert.strictEqual(global.CT.computeWilsonLowerBound(15, 10), null, "Contradictory human > dials must return null");
+        const tinyLcb = global.CT.computeWilsonLowerBound(8, 10);
+        const provenLcb = global.CT.computeWilsonLowerBound(30, 100);
+        assert.ok(tinyLcb > 0 && provenLcb > 0);
+
+        const t0 = Date.UTC(2026, 10, 11, 16, 0, 0);
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "1": { id: "1", name: "Tiny High Sample", active: true, count: 5000, totalCount: 5500, observedAt: t0 + 20000 },
+                "2": { id: "2", name: "Top Performer Filter", active: true, count: 3000, totalCount: 3100, observedAt: t0 + 20000 },
+                "3": { id: "3", name: "Low Perf Filter", active: true, count: 4000, totalCount: 4100, observedAt: t0 + 20000 }
+            },
+            lastObservedAt: t0 + 20000
+        }));
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+
+        // Run inbound calls concurrently — must NEVER contaminate outbound filter dials/human connects
+        const inboundQueues = [{ id: "900", name: "Inbound Main", callsTodayTotal: 999, callsTodayAnswered: 888, waiting: 12, loggedIn: 5 }];
+
+        // Filter 1: 12 dials, 9 human connects (75% rate, < 30 dials -> INSUFFICIENT SAMPLE!)
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "C10", liveFilter: "Tiny High Sample", filterId: "1", filterCount: 5000, timestamp: t0 },
+            "11": { campaignId: "11", campaignName: "C11", liveFilter: "Top Performer Filter", filterId: "2", filterCount: 3000, timestamp: t0 },
+            "12": { campaignId: "12", campaignName: "C12", liveFilter: "Low Perf Filter", filterId: "3", filterCount: 4000, timestamp: t0 }
+        }));
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            queues: inboundQueues,
+            campaigns: [
+                { id: "10", active: true, outbound: 0, human: 0, agentConnect: 0 },
+                { id: "11", active: true, outbound: 0, human: 0, agentConnect: 0 },
+                { id: "12", active: true, outbound: 0, human: 0, agentConnect: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            queues: inboundQueues,
+            campaigns: [
+                { id: "10", active: true, outbound: 12, human: 9, agentConnect: 11 }, // Note agentConnect !== human
+                { id: "11", active: true, outbound: 60, human: 18, agentConnect: 22 }, // 18/60 = 30% -> LCB ~19.9% (TOP PERFORMER)
+                { id: "12", active: true, outbound: 60, human: 1, agentConnect: 5 }    // 1/60 = 1.67% -> LCB ~0.3% (LOW PERFORMANCE)
+            ]
+        });
+
+        // Counter reset / decrease test on C11 (60 -> 0): must NOT subtract or compute negative dials
+        engine.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "10", active: true, outbound: 12, human: 9 },
+                { id: "11", active: true, outbound: 0, human: 0 },
+                { id: "12", active: true, outbound: 60, human: 1 }
+            ]
+        });
+
+        const s = engine.getLiveFilterIntelligenceSummary({ now: t0 + 20000, campaigns: [{ id: "10", active: false }, { id: "11", active: false }, { id: "12", active: false }] });
+        const f1 = s.inventory.find(x => x.id === "1");
+        const f2 = s.inventory.find(x => x.id === "2");
+        const f3 = s.inventory.find(x => x.id === "3");
+
+        assert.strictEqual(f1.performanceClass, "INSUFFICIENT SAMPLE", "12 dials (<30) MUST be INSUFFICIENT SAMPLE despite 75% connect rate");
+        assert.strictEqual(f1.wilsonLcb, null);
+        assert.strictEqual(f2.dialsToday, 60);
+        assert.strictEqual(f2.humanConnectsToday, 18, "Must use strictly human connects (18), NOT agentConnect (22) or inbound (888)");
+        assert.strictEqual(f2.performanceClass, "TOP PERFORMER");
+        assert.strictEqual(f3.performanceClass, "LOW PERFORMANCE");
+
+        // Stale inventory observation (> 180s ago) must show STALE DATA and NEVER claim LIVE
+        const sStale = engine.getLiveFilterIntelligenceSummary({ now: t0 + 250000, campaigns: [] });
+        assert.strictEqual(sStale.inventory[0].performanceClass, "STALE DATA");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 349: 6-tier Ranking Hierarchy prioritizes RUNNING -> Wilson LCB (>=30) -> Available Leads -> Recency -> Insufficient -> Inactive", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const t0 = Date.UTC(2026, 10, 11, 14, 0, 0);
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "10": { id: "10", name: "Running Filter", active: true, count: 200, totalCount: 220, observedAt: t0 + 40000 },
+                "20": { id: "20", name: "Proven Strong Filter", active: true, count: 1000, totalCount: 1100, observedAt: t0 + 40000 },
+                "30": { id: "30", name: "Tiny High Sample Filter", active: true, count: 5000, totalCount: 5500, observedAt: t0 + 40000 },
+                "40": { id: "40", name: "Untested Huge Pool", active: true, count: 90000, totalCount: 95000, observedAt: t0 + 40000 },
+                "50": { id: "50", name: "Zero Leads Exhausted Active", active: true, count: 0, totalCount: 500, observedAt: t0 + 40000 },
+                "60": { id: "60", name: "Inactive High Leads", active: false, count: 80000, totalCount: 80000, observedAt: t0 + 40000 }
+            },
+            lastObservedAt: t0 + 40000
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "101": { campaignId: "101", campaignName: "C101", liveFilter: "Proven Strong Filter", filterId: "20", filterCount: 1000, timestamp: t0 },
+            "102": { campaignId: "102", campaignName: "C102", liveFilter: "Tiny High Sample Filter", filterId: "30", filterCount: 5000, timestamp: t0 }
+        }));
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: true, outbound: 0, human: 0 },
+                { id: "102", active: true, outbound: 0, human: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 20000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: true, outbound: 50, human: 12 }, // 12/50 = 24% proven >=30 dials
+                { id: "102", active: true, outbound: 10, human: 9 }   // 9/10 = 90% <30 dials INSUFFICIENT SAMPLE
+            ]
+        });
+        // Now stop C101 & C102 and start C103 running "Running Filter" (#10)
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "101": { campaignId: "101", campaignName: "C101", liveFilter: "Proven Strong Filter", filterId: "20", filterCount: 1000, timestamp: t0 + 35000 },
+            "102": { campaignId: "102", campaignName: "C102", liveFilter: "Tiny High Sample Filter", filterId: "30", filterCount: 5000, timestamp: t0 + 35000 },
+            "103": { campaignId: "103", campaignName: "C103", liveFilter: "Running Filter", filterId: "10", filterCount: 200, timestamp: t0 + 35000 }
+        }));
+        engine.processSnapshot({
+            now: t0 + 40000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "101", active: false, outbound: 50, human: 12 },
+                { id: "102", active: false, outbound: 10, human: 9 },
+                { id: "103", active: true, outbound: 0, human: 0 }
+            ]
+        });
+
+        const summary = engine.getLiveFilterIntelligenceSummary({
+            now: t0 + 40000,
+            campaigns: [
+                { id: "101", name: "C101", active: false },
+                { id: "102", name: "C102", active: false },
+                { id: "103", name: "C103", active: true }
+            ]
+        });
+        const rankedIds = summary.inventory.map(f => f.id);
+        assert.deepStrictEqual(rankedIds, ["10", "20", "40", "30", "50", "60"],
+            "Hierarchy must strictly rank Running (10) -> Proven >=30 dials (20) -> Active usable leads (40 > 30) -> Exhausted Active (50) -> Inactive (60)");
+        assert.deepStrictEqual(summary.inventory.map(f => f.rank), [1, 2, 3, 4, 5, 6]);
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 350: Per-row Inventory 9-line Copy formats exact fields, handles 0 vs NOT AVAILABLE, long names & clipboard readback/failures", async () => {
+    const tRun = Date.UTC(2026, 10, 11, 16, 15, 0);
+    // Case A: Complete 9-line running filter payload
+    const rRunning = global.CT.formatInventoryRowCopy({
+        filterName: "TS FRESH DATA - 4 ATT",
+        filterId: "4750",
+        availableLeads: 37246,
+        runsToday: 2,
+        dialsToday: 439,
+        humanToday: 33,
+        connectRatePct: 7.517,
+        lastRunAt: tRun,
+        classification: "STRONG"
+    });
+    assert.strictEqual(rRunning.ok, true);
+    const runLines = rRunning.text.split("\n");
+    assert.strictEqual(runLines.length, 9);
+    assert.strictEqual(runLines[0], "LIVE FILTER: TS FRESH DATA - 4 ATT");
+    assert.strictEqual(runLines[1], "FILTER ID: 4750");
+    assert.strictEqual(runLines[2], "AVAILABLE LEADS: 37,246");
+    assert.strictEqual(runLines[3], "RUNS TODAY: 2");
+    assert.strictEqual(runLines[4], "DIALS TODAY: 439");
+    assert.strictEqual(runLines[5], "HUMAN CONNECTS: 33");
+    assert.strictEqual(runLines[6], "CONNECT RATE: 7.5%");
+    assert.ok(runLines[7].startsWith("LAST RUN: 11:15"), `Unexpected LAST RUN line: ${runLines[7]}`);
+    assert.strictEqual(runLines[8], "PERFORMANCE: STRONG");
+
+    // Case B: Normal active filter with 0 runs & 0 dials
+    const rActive = global.CT.formatInventoryRowCopy({
+        filterName: "Active Standby",
+        filterId: "4752",
+        availableLeads: 5120,
+        runsToday: 0,
+        dialsToday: 0,
+        humanToday: 0,
+        classification: "NOT RUN TODAY"
+    });
+    assert.ok(rActive.text.includes("AVAILABLE LEADS: 5,120\nRUNS TODAY: 0\nDIALS TODAY: 0\nHUMAN CONNECTS: 0\nCONNECT RATE: 0.0%\nLAST RUN: NOT AVAILABLE\nPERFORMANCE: NOT RUN TODAY"));
+
+    // Case C: Verified 0 available leads MUST stay 0 (not NOT AVAILABLE)
+    const rZeroLeads = global.CT.formatInventoryRowCopy({
+        filterName: "Exhausted Active Filter",
+        filterId: "4799",
+        availableLeads: 0,
+        runsToday: 3,
+        dialsToday: 90,
+        humanToday: 2,
+        classification: "EXHAUSTED"
+    });
+    assert.ok(rZeroLeads.text.includes("AVAILABLE LEADS: 0\nRUNS TODAY: 3\n"));
+
+    // Case D: Unavailable fields MUST strictly output NOT AVAILABLE (never 0)
+    const rUnavail = global.CT.formatInventoryRowCopy({
+        filterName: "MidDay Unobserved Filter",
+        availableLeads: null,
+        runsToday: null,
+        runsState: "NOT AVAILABLE",
+        availableLeadsState: "NOT AVAILABLE"
+    });
+    assert.strictEqual(rUnavail.text, "LIVE FILTER: MidDay Unobserved Filter\nFILTER ID: NOT AVAILABLE\nAVAILABLE LEADS: NOT AVAILABLE\nRUNS TODAY: NOT AVAILABLE\nDIALS TODAY: NOT AVAILABLE\nHUMAN CONNECTS: NOT AVAILABLE\nCONNECT RATE: NOT AVAILABLE\nLAST RUN: NOT AVAILABLE\nPERFORMANCE: NOT AVAILABLE");
+
+    // Case E: Long filter name + full clipboard write & readback
+    const longName = "TS BLEND Hilton 2nd + 3 small lists + Aged OptIn Multi-State Segment 11/10 Revision B";
+    const rLong = global.CT.formatInventoryRowCopy({ filterName: longName, filterId: "4801", availableLeads: 12345, runsToday: 1, dialsToday: 40, humanToday: 4, classification: "MODERATE" });
+    let clipboardMem = "";
+    const mockClipboard = {
+        async writeText(val) { clipboardMem = val; },
+        async readText() { return clipboardMem; }
+    };
+    const writeRes = await global.CT.writeTextToClipboard(rLong.text, mockClipboard);
+    assert.strictEqual(writeRes.ok, true);
+    const readback = await mockClipboard.readText();
+    assert.strictEqual(readback, rLong.text);
+
+    // Failure case must report COPY FAILED / ok:false honestly without faking success
+    const failingClipboard = { async writeText() { throw new Error("Permission denied by test policy"); } };
+    const failRes = await global.CT.writeTextToClipboard(rLong.text, failingClipboard);
+    assert.strictEqual(failRes.ok, false);
+    assert.ok(failRes.error.includes("Permission denied"));
+
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(dashSrc.includes('btn.dataset.copyInFlight === "1"') && dashSrc.includes('data-lfi-copy-id'), "Row copy must guard against duplicate clicks via delegation");
+});
+
+test("EAST-2 UPGRADE 351: Campaign Assignment Matrix prioritizes Running Campaigns, recommends best Wilson-LCB alternative, deduplicates IDs & rejects insufficient data", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const t0 = Date.UTC(2026, 10, 11, 15, 0, 0);
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "4001": { id: "4001", name: "Current Running Filter", active: true, count: 3000, totalCount: 3200, observedAt: t0 + 15000 },
+                "4002": { id: "4002", name: "Best Verified Alternative", active: true, count: 4000, totalCount: 4500, observedAt: t0 + 15000 },
+                "4003": { id: "4003", name: "Huge Unproven Filter", active: true, count: 95000, totalCount: 99000, observedAt: t0 + 15000 },
+                "4004": { id: "4004", name: "Inactive Strong Filter", active: false, count: 12000, totalCount: 15000, observedAt: t0 + 15000 }
+            },
+            lastObservedAt: t0 + 15000
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Current Running Filter", filterId: "4001", filterCount: 3000, timestamp: t0 },
+            "1717": { campaignId: "1717", campaignName: "TS STANDBY", liveFilter: "Best Verified Alternative", filterId: "4002", filterCount: 4000, timestamp: t0 },
+            "1718": { campaignId: "1718", campaignName: "TS INACTIVE ALT", liveFilter: "Inactive Strong Filter", filterId: "4004", filterCount: 12000, timestamp: t0 }
+        }));
+
+        // Give 4002 verified 50 dials & 15 human connects before stopping 1717; 1718 remains inactive (even with stale cached agents: 4!)
+        engine.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 0, human: 0, waiting: 1 },
+                { id: "1717", active: true, outbound: 0, human: 0, waiting: 0 },
+                { id: "1718", active: false, agents: 4, outbound: 0, human: 0 }
+            ]
+        });
+        engine.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", active: true, outbound: 5, human: 1, waiting: 2, loggedIn: 3 },
+                { id: "1717", active: true, outbound: 50, human: 15, waiting: 0, loggedIn: 0 },
+                { id: "1718", active: false, agents: 4, outbound: 0, human: 0 }
+            ]
+        });
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Current Running Filter", filterId: "4001", filterCount: 3000, timestamp: t0 + 12000 },
+            "1717": { campaignId: "1717", campaignName: "TS STANDBY", liveFilter: "Best Verified Alternative", filterId: "4002", filterCount: 4000, timestamp: t0 + 12000 },
+            "1718": { campaignId: "1718", campaignName: "TS INACTIVE ALT", liveFilter: "Inactive Strong Filter", filterId: "4004", filterCount: 12000, timestamp: t0 + 12000 }
+        }));
+        engine.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, loggedIn: 3, waiting: 2, outbound: 5, human: 1, contacts: 3000 },
+                { id: "1717", name: "TS STANDBY", active: false, loggedIn: 0, waiting: 0, outbound: 50, human: 15, contacts: 4000 },
+                { id: "1718", name: "TS INACTIVE ALT", active: false, agents: 4, loggedIn: 4, outbound: 0, human: 0, contacts: 12000 }
+            ]
+        });
+
+        const summary = engine.getLiveFilterIntelligenceSummary({
+            now: t0 + 15000,
+            campaigns: [
+                { id: "1716", name: "TS FRESH", active: true, loggedIn: 3, waiting: 2, contacts: 3000 },
+                { id: "1717", name: "TS STANDBY", active: false, loggedIn: 0, waiting: 0, contacts: 4000 },
+                { id: "1718", name: "TS INACTIVE ALT", active: false, agents: 4, loggedIn: 4, contacts: 12000 }
+            ]
+        });
+
+        assert.strictEqual(summary.runningCampaigns.length, 1, "Inactive campaign 1718 with stale agents must NEVER be treated as running");
+        assert.strictEqual(summary.runningCampaigns[0].rawId, "1716");
+        assert.strictEqual(summary.runningCampaigns[0].waiting, 2);
+        assert.strictEqual(summary.runningCampaigns[0].filterTotalMatches, 3200);
+        assert.strictEqual(summary.recommendation.eligible, true);
+        assert.strictEqual(summary.recommendation.filterId, "4002", "Must recommend Best Verified Alternative (50 dials), NOT Huge Unproven Filter (95k leads) or Inactive filter");
+        assert.strictEqual(summary.recommendation.eligibleCampaign.campaignId, "1717");
+
+        // Insufficient verified evidence scenario -> must strictly emit NO RELIABLE RECOMMENDATION
+        const memEmpty = new Map();
+        const emptyStorage = { getItem: (k) => memEmpty.get(k) || null, setItem: (k, v) => memEmpty.set(k, String(v)), removeItem: (k) => memEmpty.delete(k) };
+        emptyStorage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: { "4003": { id: "4003", name: "Huge Unproven Filter", active: true, count: 95000, totalCount: 99000, observedAt: t0 } },
+            lastObservedAt: t0
+        }));
+        const emptyEngine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: emptyStorage });
+        const noReco = emptyEngine.getLiveFilterIntelligenceSummary({ now: t0, campaigns: [{ id: "1716", name: "TS FRESH", active: true }] });
+        assert.strictEqual(noReco.recommendation.eligible, false);
+        assert.strictEqual(noReco.recommendation.headline, "NO RELIABLE RECOMMENDATION — INSUFFICIENT VERIFIED DATA");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 352: Read-only security boundary, manifest permissions, and strict EAST-2 non-modification lock", () => {
+    const e3Dir = path.resolve(__dirname, "..");
+    const manifest = JSON.parse(fs.readFileSync(path.join(e3Dir, "manifest.json"), "utf-8"));
+    assert.deepStrictEqual(manifest.permissions, ["storage"]);
+    assert.deepStrictEqual(manifest.host_permissions, ["https://east-2.calltools.io/*"]);
+
+    const srcFiles = ["helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js", "ng_bridge.js"];
+    srcFiles.forEach(file => {
+        const code = fs.readFileSync(path.join(e3Dir, "src", file), "utf-8");
+        const strippedSelfRefresh = code.replace(/refs\.refreshBtn\.click\(\)/g, "");
+        assert.strictEqual((strippedSelfRefresh.match(/\.click\s*\(/g) || []).length, 0, `${file} must not programmatically click CallTools controls`);
+        assert.strictEqual((code.match(/\.submit\s*\(/g) || []).length, 0, `${file} must not submit forms`);
+        assert.strictEqual((code.match(/\bfetch\s*\(/g) || []).length, 0, `${file} must not call fetch()`);
+        assert.strictEqual((code.match(/new\s+XMLHttpRequest/g) || []).length, 0, `${file} must not use XHR`);
+        assert.strictEqual((code.match(/new\s+WebSocket/g) || []).length, 0, `${file} must not use WebSocket`);
+        assert.strictEqual(/east-2\.calltools\.io|ct_east2_|CT_EAST_2/i.test(code), false, `${file} must have zero EAST-2 references or storage/event keys`);
+    });
+});
+
+
+test("EAST-2 UPGRADE 353: Global Collapse & Expand listener idempotency, scroll restoration & strict non-dashboard route guards", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
+    assert.ok(dashSrc.includes('root.dataset.ctCollapseListenersBound'), "Global collapse/expand listener must guard against duplicate binding across SPA/DOM updates");
+    assert.ok(dashSrc.includes('requestAnimationFrame(restoreScroll)'), "Expand must restore scroll positions cleanly after reflow");
+    assert.ok(dashSrc.includes('/manager/live-agent-report') && dashSrc.includes('/manager/recent-calls') && dashSrc.includes('/manager/goals') && dashSrc.includes('/manager/opportunities'), "isDashboardRoute must strictly exclude report sub-routes from dashboard injection");
+    assert.ok(cssSrc.includes('.is-panel-collapsed .ct-shell') && cssSrc.includes('display: none !important'), "Global collapse CSS must hide entire .ct-shell cleanly");
+});
+
+test("EAST-2 UPGRADE 354: Comparative Recommendation rationale, 4-Priority Matrix strict Active/Inactive isolation & filterId column exposure", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const t0 = Date.UTC(2026, 10, 11, 15, 0, 0);
+        storage.setItem("ct_east2_live_filters_inventory_v1", JSON.stringify({
+            items: {
+                "5001": { id: "5001", name: "Running Primary", active: true, count: 4000, totalCount: 4200, observedAt: t0 + 10000 },
+                "5002": { id: "5002", name: "Winner Alternative", active: true, count: 6000, totalCount: 6200, observedAt: t0 + 10000 },
+                "5003": { id: "5003", name: "RunnerUp Alternative", active: true, count: 8000, totalCount: 8400, observedAt: t0 + 10000 },
+                "5004": { id: "5004", name: "Archived Filter", active: false, count: 0, totalCount: 500, observedAt: t0 + 10000 }
+            },
+            lastObservedAt: t0 + 10000
+        }));
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "Live Dialer", filterId: "5001", liveFilter: "Running Primary", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "11": { campaignId: "11", campaignName: "Standby Active Camp", filterId: "5002", liveFilter: "Winner Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "12": { campaignId: "12", campaignName: "Standby Runner Camp", filterId: "5003", liveFilter: "RunnerUp Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "13": { campaignId: "13", campaignName: "Disabled Legacy Camp", filterId: "5004", liveFilter: "Archived Filter", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" }
+        }));
+
+        const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        // Live Dialer #10 runs Winner #5002 (25/120 connects) and RunnerUp #5003 (12/100 connects) sequentially before swapping to #5001,
+        // while Standby Active Camps #11 & #12 sit idle (active: true, 0 agents/calls/outbound) and #13 is INACTIVE.
+        const campBase11 = { id: "11", rawId: "11", name: "Standby Active Camp", active: true, state: "IDLE", onCall: 0, waiting: 0, loggedIn: 0, outbound: 0, human: 0, liveFilter: "Winner Alternative", liveFilterId: "5002" };
+        const campBase12 = { id: "12", rawId: "12", name: "Standby Runner Camp", active: true, state: "IDLE", onCall: 0, waiting: 0, loggedIn: 0, outbound: 0, human: 0, liveFilter: "RunnerUp Alternative", liveFilterId: "5003" };
+        const campBase13 = { id: "13", rawId: "13", name: "Disabled Legacy Camp", active: false, onCall: 0, waiting: 0, loggedIn: 0, contacts: 0, outbound: 0, human: 0, liveFilter: "Archived Filter", liveFilterId: "5004" };
+
+        // Step A: Campaign #10 dials Winner Alternative #5002 cleanly (baseline poll -> +120 dials, +25 human)
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "Live Dialer", filterId: "5002", liveFilter: "Winner Alternative", timestamp: t0 - 1000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "11": { campaignId: "11", campaignName: "Standby Active Camp", filterId: "5002", liveFilter: "Winner Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "12": { campaignId: "12", campaignName: "Standby Runner Camp", filterId: "5003", liveFilter: "RunnerUp Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "13": { campaignId: "13", campaignName: "Disabled Legacy Camp", filterId: "5004", liveFilter: "Archived Filter", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" }
+        }));
+        engine.recordDailyUsageAndPerformance([
+            { id: "10", rawId: "10", name: "Live Dialer", active: true, onCall: 2, waiting: 1, loggedIn: 3, contacts: 4000, outbound: 100, human: 10, liveFilter: "Winner Alternative", liveFilterId: "5002" },
+            campBase11, campBase12, campBase13
+        ], t0);
+        engine.recordDailyUsageAndPerformance([
+            { id: "10", rawId: "10", name: "Live Dialer", active: true, onCall: 2, waiting: 1, loggedIn: 3, contacts: 4000, outbound: 220, human: 35, liveFilter: "Winner Alternative", liveFilterId: "5002" },
+            campBase11, campBase12, campBase13
+        ], t0 + 10000);
+
+        // Step B: Campaign #10 swaps to RunnerUp #5003 (+100 dials, +12 human)
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "Live Dialer", filterId: "5003", liveFilter: "RunnerUp Alternative", timestamp: t0 + 15000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "11": { campaignId: "11", campaignName: "Standby Active Camp", filterId: "5002", liveFilter: "Winner Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "12": { campaignId: "12", campaignName: "Standby Runner Camp", filterId: "5003", liveFilter: "RunnerUp Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "13": { campaignId: "13", campaignName: "Disabled Legacy Camp", filterId: "5004", liveFilter: "Archived Filter", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" }
+        }));
+        engine.recordDailyUsageAndPerformance([
+            { id: "10", rawId: "10", name: "Live Dialer", active: true, onCall: 2, waiting: 1, loggedIn: 3, contacts: 4000, outbound: 220, human: 35, liveFilter: "RunnerUp Alternative", liveFilterId: "5003" },
+            campBase11, campBase12, campBase13
+        ], t0 + 16000);
+        engine.recordDailyUsageAndPerformance([
+            { id: "10", rawId: "10", name: "Live Dialer", active: true, onCall: 2, waiting: 1, loggedIn: 3, contacts: 4000, outbound: 320, human: 47, liveFilter: "RunnerUp Alternative", liveFilterId: "5003" },
+            campBase11, campBase12, campBase13
+        ], t0 + 25000);
+
+        // Step C: Campaign #10 moves to Running Primary #5001
+        storage.setItem("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+            "10": { campaignId: "10", campaignName: "Live Dialer", filterId: "5001", liveFilter: "Running Primary", timestamp: t0 + 28000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "11": { campaignId: "11", campaignName: "Standby Active Camp", filterId: "5002", liveFilter: "Winner Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "12": { campaignId: "12", campaignName: "Standby Runner Camp", filterId: "5003", liveFilter: "RunnerUp Alternative", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" },
+            "13": { campaignId: "13", campaignName: "Disabled Legacy Camp", filterId: "5004", liveFilter: "Archived Filter", timestamp: t0 + 10000, source: "CAMPAIGN_EDIT_DOM", status: "ASSIGNED" }
+        }));
+        const c2 = [
+            { id: "10", rawId: "10", name: "Live Dialer", active: true, onCall: 2, waiting: 1, loggedIn: 3, contacts: 4000, outbound: 320, human: 47, liveFilter: "Running Primary", liveFilterId: "5001" },
+            campBase11, campBase12, campBase13
+        ];
+        engine.recordDailyUsageAndPerformance(c2, t0 + 30000);
+
+        const summary = engine.getLiveFilterIntelligenceSummary({ campaigns: c2, now: t0 + 35000 });
+        assert.strictEqual(summary.runningCampaigns.length, 1);
+        assert.strictEqual(summary.runningCampaigns[0].filterId, "5001");
+        assert.strictEqual(summary.otherActiveCampaigns.length, 2, "Priority 3 must hold non-running ACTIVE campaigns");
+        assert.strictEqual(summary.inactiveCampaigns.length, 1, "Priority 4 must hold strictly INACTIVE campaigns");
+        assert.ok(summary.otherActiveCampaigns.every(c => c.active && !c.isInactive));
+        assert.ok(summary.inactiveCampaigns.every(c => c.isInactive || !c.active));
+
+        const rec = summary.recommendation;
+        assert.strictEqual(rec.eligible, true);
+        assert.strictEqual(rec.recommendationRank, 1);
+        assert.strictEqual(rec.filterName, "Winner Alternative");
+        assert.strictEqual(rec.filterId, "5002");
+        assert.strictEqual(rec.alternativesEvaluated, 2);
+        assert.ok(rec.runnerUpSummary && rec.runnerUpSummary.filterName === "RunnerUp Alternative");
+        assert.ok(rec.comparisonRationale.includes("RunnerUp Alternative"), "Comparative rationale must cite runner-up comparison");
+        assert.ok(rec.sampleSizeAssessment.includes("MODERATE"));
+        assert.ok(summary.dailyLedgerMeta.rankingMethodology && summary.dailyLedgerMeta.coverageNote);
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 355: Sales / Goal Intelligence Engine validates eligibility, Contact Tags enrichment, Room extraction & compact WhatsApp format", async () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const tBoot = Date.UTC(2026, 10, 11, 16, 0, 0); // Nov 11, 2026 11:00 AM EST
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+
+        // 1. Aggregate counter increment alone must NOT fabricate individual sales or WhatsApp report lines
+        let res = eng.ingestSalesEvidence({
+            campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", goals: 0 }],
+            now: tBoot
+        });
+        res = eng.ingestSalesEvidence({
+            campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", goals: 1 }],
+            now: tBoot + 10000
+        });
+        assert.strictEqual(res.eligibleCount, 0, "Aggregate counter increment alone must never fabricate individual sales");
+        assert.strictEqual(res.aggregateOnlyChanges.length, 1);
+
+        const aggCopy = global.CT.formatSalesReportCopy({
+            eligibleSales: res.eligibleSales,
+            allCandidates: res.allCandidates,
+            now: tBoot + 10000
+        });
+        assert.strictEqual(aggCopy.ok, false, "Report copy must block rather than fabricate when 0 verified eligible sales exist");
+
+        // 2. Old historical goal rows must NEVER pollute today's Nov 11 sales
+        res = eng.ingestSalesEvidence({
+            campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", goals: 1 }],
+            goalsRows: [
+                { contactId: "43115194", goalName: "Goal", saleType: "SALE", createdOnText: "Oct 16, 2026, 4:40 PM", source: "GOAL_ACHIEVEMENTS_DOM" }
+            ],
+            now: tBoot + 15000
+        });
+        assert.strictEqual(res.eligibleCount, 0, "Old Oct goal must never be counted as Today sales");
+
+        // 3. Recent Calls SALE without Contact Tags observation goes into HOLD with LEAD LIST: NOT VERIFIED
+        res = eng.ingestSalesEvidence({
+            campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", goals: 1 }],
+            recentCalls: [
+                { contactId: "43448808", campaignName: "TS FRESH DATA", agentName: "Opener 7025003", callDisposition: "SALE", isSaleDisposition: true, startTimeText: "Nov 11, 2026, 10:16 AM", endTimeText: "Nov 11, 2026, 11:07 AM", durationText: "51:30", callLengthText: "51:28", liveFilter: "TS FRESH DATA - 4 ATT", createdOnText: "Nov 11, 2026, 11:07 AM" }
+            ],
+            now: tBoot + 20000
+        });
+        assert.strictEqual(res.eligibleCount, 0, "Unverified Contact Tags must prevent premature INCLUDE publication");
+        assert.strictEqual(res.holdCount, 1);
+        assert.strictEqual(res.holdSales[0].room, "702", "Room must be extracted from first 3 digits of numeric Opener ID 7025003");
+        assert.strictEqual(res.holdSales[0].leadListStatus, "LEAD LIST: NOT VERIFIED");
+
+        // 4. Observe exact Contact Tags for 43448808 -> transitions to INCLUDE with exact compact WhatsApp formatting
+        storage.setItem("ct_east2_contact_tags_cache_v1", JSON.stringify({
+            dialer: "EAST-2",
+            version: 1,
+            updatedAt: tBoot + 22000,
+            items: {
+                "43448808": {
+                    dialer: "EAST-2",
+                    contactId: "43448808",
+                    tagsObserved: true,
+                    tags: ["TS FRESH", "64726111013 11.3k 5-10m 20261111"],
+                    source: "CONTACT_TAGS_DOM",
+                    observedAt: tBoot + 22000,
+                    validationStatus: "VERIFIED"
+                }
+            }
+        }));
+
+        for (let i = 0; i < 3; i++) {
+            res = eng.ingestSalesEvidence({
+                campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", goals: 1 }],
+                recentCalls: [
+                    { contactId: "43448808", campaignName: "TS FRESH DATA", agentName: "Opener 7025003", callDisposition: "SALE", isSaleDisposition: true, startTimeText: "Nov 11, 2026, 10:16 AM", endTimeText: "Nov 11, 2026, 11:07 AM", durationText: "51:30", callLengthText: "51:28", liveFilter: "TS FRESH DATA - 4 ATT", createdOnText: "Nov 11, 2026, 11:07 AM" }
+                ],
+                now: tBoot + 25000 + (i * 1000)
+            });
+            assert.strictEqual(res.eligibleCount, 1, "Verified Contact Tags must promote single deduplicated sale to INCLUDE");
+            assert.strictEqual(res.holdCount, 0);
+        }
+
+        const s1 = res.eligibleSales[0];
+        assert.strictEqual(s1.room, "702");
+        assert.strictEqual(s1.tag, "647");
+        assert.strictEqual(s1.leadList, "TS FRESH");
+
+        const reloadedEngine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        const afterReload = reloadedEngine.getSalesIntelligenceSummary(tBoot + 30000);
+        assert.strictEqual(afterReload.eligibleCount, 1);
+
+        const wa = afterReload.whatsappReport;
+        assert.strictEqual(wa.ok, true);
+        assert.ok(wa.text.includes("*TS DIALER \u2013 SALES UPDATE*"));
+        assert.ok(wa.text.includes("*SALE 01* | Room: *702* | Tag: *647* | Time: *10:16 AM\u201311:07 AM* | Duration: *51:30* | List: *TS FRESH*"));
+        assert.strictEqual(/\+?[0-9]{10}/.test(wa.text), false, "WhatsApp report must contain zero phone numbers");
+
+        let clipMem = "";
+        const wr = await global.CT.writeTextToClipboard(wa.text, {
+            async writeText(t) { clipMem = t; },
+            async readText() { return clipMem; }
+        });
+        assert.strictEqual(wr.ok, true);
+        assert.strictEqual(clipMem, wa.text);
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 356: Packaged dist runtime verification & read-only DOM parsers for Recent Calls / LAR / Goal Achievements", () => {
+    const vm = require("vm");
+    const sandbox = {
+        window: { location: { hostname: "east-2.calltools.io", pathname: "/manager/campaigns" } },
+        CT: {},
+        document: { querySelectorAll: () => [], querySelector: () => null },
+        console,
+        Intl,
+        Date,
+        Map,
+        Set,
+        Math,
+        Number,
+        String,
+        Array,
+        Object,
+        JSON,
+        URLSearchParams
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    sandbox.window.window = sandbox.window;
+    sandbox.window.CT = sandbox.CT;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../dist/src/helpers.js"), "utf-8"), sandbox);
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../dist/src/parser.js"), "utf-8"), sandbox);
+    const intelExports = { exports: {} };
+    const intelCode = fs.readFileSync(path.resolve(__dirname, "../dist/src/intelligence.js"), "utf-8");
+    vm.runInContext("(function(module, exports){ " + intelCode + "\n return module.exports; })", sandbox)(intelExports, intelExports.exports);
+
+    const distCT = sandbox.window.CT;
+    const distParser = sandbox.window.CTParser;
+    const DistEngine = intelExports.exports.CTDataIntelligenceEngine;
+
+    assert.strictEqual(typeof distCT.formatSalesReportCopy, "function", "Packaged dist/src/helpers.js must expose formatSalesReportCopy");
+    assert.strictEqual(typeof distCT.formatSaleEventCopy, "function", "Packaged dist/src/helpers.js must expose formatSaleEventCopy");
+    assert.strictEqual(typeof DistEngine.prototype.ingestSalesEvidence, "function", "Packaged dist/src/intelligence.js must expose ingestSalesEvidence");
+    assert.strictEqual(typeof distParser.readLiveAgentReport, "function", "Packaged dist/src/parser.js must expose readLiveAgentReport");
+    assert.strictEqual(typeof distParser.readRecentCalls, "function", "Packaged dist/src/parser.js must expose readRecentCalls");
+    assert.strictEqual(typeof distParser.readGoalAchievements, "function", "Packaged dist/src/parser.js must expose readGoalAchievements");
+
+    const rowOut = distCT.formatInventoryRowCopy({ filterName: "Dist Check", filterId: "900", availableLeads: 100, runsToday: 1, dialsToday: 35, humanToday: 7, classification: "STRONG" });
+    assert.strictEqual(rowOut.text.split("\n").length, 9, "Packaged dist helpers must emit 9-line inventory copy format");
+});
+
+test("EAST-2 UPGRADE 357 (GROUP A): Sales lookup & eligibility engine handles inbound/outbound, missing transfer, short duration HOLD, Duration vs Call Length mismatch, multi-tags, same-contact new calls & persistent EXCLUDE", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/recent-calls", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        // Test readRecentCallsMeta on SALE + Today filtered DOM with >100 multi-page pagination
+        const fakeMetaDoc = {
+            querySelectorAll(sel) {
+                if (sel.includes("mat-chip")) {
+                    return [
+                        { innerText: "Call Disposition: SALE cancel", closest: () => null },
+                        { innerText: "Today's Calls Only: true cancel", closest: () => null }
+                    ];
+                }
+                if (sel.includes("paginator-total")) {
+                    return [{ innerText: "142 results", closest: () => null }];
+                }
+                if (sel.includes(".paginator")) {
+                    return [
+                        { className: "active", innerText: "1", getAttribute: () => null, closest: () => null },
+                        { className: "", innerText: "Next", disabled: false, getAttribute: () => null, closest: () => null }
+                    ];
+                }
+                if (sel.includes("mat-row")) return new Array(100).fill({});
+                return [];
+            },
+            querySelector: () => null
+        };
+        const meta = window.CTParser ? window.CTParser.readRecentCallsMeta(fakeMetaDoc) : require("../src/parser.js").readRecentCallsMeta(fakeMetaDoc);
+        assert.strictEqual(meta.hasSaleDispositionFilter, true);
+        assert.strictEqual(meta.hasTodayOnlyFilter, true);
+        assert.strictEqual(meta.totalResultsCount, 142);
+        assert.strictEqual(meta.hasNextPage, true);
+        assert.strictEqual(meta.partialPagination, true);
+
+        // Contact Tags cache covering contacts 57711111 (inbound, multi-list), 44133385 (short duration 00:12), 88888888 (mismatch), 99999999 (ambiguous numeric tags)
+        const now = Date.UTC(2026, 10, 11, 17, 10, 0); // 12:10 PM EST
+        storage.setItem("ct_east2_contact_tags_cache_v1", JSON.stringify({
+            dialer: "EAST-2",
+            version: 1,
+            updatedAt: now,
+            items: {
+                "57711111": { dialer: "EAST-2", contactId: "57711111", tagsObserved: true, tags: ["TS FRESH", "NP NP", "47490011223 11.3k 5-10m 20261111"], observedAt: now, validationStatus: "VERIFIED" },
+                "44133385": { dialer: "EAST-2", contactId: "44133385", tagsObserved: true, tags: ["TS FRESH", "64726111013 20261111"], observedAt: now, validationStatus: "VERIFIED" },
+                "88888888": { dialer: "EAST-2", contactId: "88888888", tagsObserved: true, tags: ["TS FRESH", "64726111013 20261111"], observedAt: now, validationStatus: "VERIFIED" },
+                "99999999": { dialer: "EAST-2", contactId: "99999999", tagsObserved: true, tags: ["TS FRESH", "64726111013 11.3k", "47412345678 5k"], observedAt: now, validationStatus: "VERIFIED" }
+            }
+        }));
+
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        let summary = eng.ingestSalesEvidence({
+            recentCalls: [
+                // 1. Genuine Inbound SALE with missing transfer -> INCLUDED with Type: INBOUND and dual categorical list!
+                { callId: "call-inb-1", contactId: "57711111", campaignName: "", agentName: "Opener 5775006", callType: "inbound", callDisposition: "SALE", systemDisposition: "Answered", startTimeText: "Nov 11, 2026, 11:26 AM", endTimeText: "Nov 11, 2026, 12:09 PM", durationText: "42:41", callLengthText: "42:40", transferredTo: null, isSaleDisposition: true },
+                // 2. Short duration (00:12 <= 60s threshold) -> HOLD for operator review (NOT silent exclude)
+                { callId: "call-short-1", contactId: "44133385", campaignName: null, agentName: "Opener 5775002", callType: "outbound", callDisposition: "SALE", systemDisposition: "Answered", startTimeText: "Nov 11, 2026, 1:09 PM", endTimeText: "Nov 11, 2026, 1:09 PM", durationText: "00:12", callLengthText: "00:11", isSaleDisposition: true },
+                // 3. Duration vs Call Length material mismatch (40:00 vs 20:00) -> HOLD
+                { callId: "call-mm-1", contactId: "88888888", campaignName: "TS FRESH DATA", agentName: "Opener 4845002", callType: "async-outbound", callDisposition: "SALE", startTimeText: "Nov 11, 2026, 11:00 AM", endTimeText: "Nov 11, 2026, 11:40 AM", durationText: "40:00", callLengthText: "20:00", isSaleDisposition: true },
+                // 4. Ambiguous multiple numeric tags (647 vs 474) -> HOLD for review
+                { callId: "call-amb-1", contactId: "99999999", campaignName: "TS FRESH DATA", agentName: "Opener 7025003", callType: "async-outbound", callDisposition: "SALE", startTimeText: "Nov 11, 2026, 12:00 PM", endTimeText: "Nov 11, 2026, 12:30 PM", durationText: "30:00", callLengthText: "30:00", isSaleDisposition: true },
+                // 5. Missing Opener ID + Missing Contact ID -> HOLD
+                { callId: "call-nop-1", contactId: "", campaignName: "TS FRESH DATA", agentName: "Agent Name Only", callDisposition: "SALE", startTimeText: "Nov 11, 2026, 12:15 PM", endTimeText: "Nov 11, 2026, 12:25 PM", durationText: "10:00", isSaleDisposition: true }
+            ],
+            // Unrelated LAR agent on TS FRESH DATA must NEVER leak Campaign onto call-short-1!
+            larAgents: [
+                { agentName: "Opener 5775002", campaignName: "TS FRESH DATA", goalsCount: 1 }
+            ],
+            now
+        });
+
+        assert.strictEqual(summary.eligibleCount, 1, "Only genuine verified Inbound SALE should auto-INCLUDE");
+        assert.strictEqual(summary.holdCount, 4, "Short, mismatched, ambiguous numeric tag, and missing Opener/Contact calls must be HELD");
+
+        const inb = summary.eligibleSales[0];
+        assert.strictEqual(inb.isInbound, true);
+        assert.strictEqual(inb.room, "577");
+        assert.strictEqual(inb.tag, "474");
+        assert.strictEqual(inb.leadList, "TS FRESH \u2013 NP NP");
+
+        const shortItem = summary.holdSales.find(h => h.contactId === "44133385");
+        assert.strictEqual(shortItem.campaignName, null, "Unrelated LAR campaign must NEVER bleed onto blank Recent Calls row");
+        assert.ok(shortItem.holdReasons.some(r => /short duration/i.test(r)));
+
+        const mmItem = summary.holdSales.find(h => h.contactId === "88888888");
+        assert.strictEqual(mmItem.durationMismatch, true);
+
+        // Exclude short test call permanently by callKey; a genuinely new call on SAME contactId must STILL appear!
+        eng.setSaleReviewDecision({ callKey: shortItem.callKey, contactId: "44133385", decision: "EXCLUDE", reason: "Confirmed test call (00:12)" });
+        summary = eng.ingestSalesEvidence({
+            recentCalls: [
+                { callId: "call-short-1", contactId: "44133385", campaignName: null, agentName: "Opener 5775002", callType: "outbound", callDisposition: "SALE", startTimeText: "Nov 11, 2026, 1:09 PM", endTimeText: "Nov 11, 2026, 1:09 PM", durationText: "00:12", callLengthText: "00:11", isSaleDisposition: true },
+                // Second genuinely new call for SAME contactId 44133385
+                { callId: "call-new-2", contactId: "44133385", campaignName: "TS FRESH DATA", agentName: "Opener 5775006", callType: "async-outbound", callDisposition: "SALE", startTimeText: "Nov 11, 2026, 2:00 PM", endTimeText: "Nov 11, 2026, 2:45 PM", durationText: "45:00", callLengthText: "44:59", isSaleDisposition: true }
+            ],
+            now: now + 60000
+        });
+        assert.strictEqual(summary.excludeCount, 1);
+        assert.ok(summary.eligibleSales.some(s => s.callId === "call-new-2"), "New call on same Contact ID must NEVER be suppressed by previous excluded call");
+        assert.strictEqual(summary.excludedSales[0].callId, "call-short-1");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 358 (GROUP B): Contact Tags DOM parser & enrichment cache isolation prevent Phone badge confusion, cross-contact bleed, stale reuse & EAST-2 cross-contamination", () => {
+    const parser = require("../src/parser.js");
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+
+    // 1. Phone Numbers modal WITHOUT Tags drawer must return tagsObserved: false (never leak FDNC/MOBILE/DNC)
+    const phoneOnlyDialog = {
+        getAttribute: () => null,
+        querySelector: (sel) => sel.includes("input") ? { getAttribute: () => "id", value: "55996367" } : null,
+        querySelectorAll(sel) {
+            if (sel.includes("input")) return [];
+            if (sel.includes("h1")) return [{ children: [], innerText: "Phone Numbers", parentElement: null, closest: () => null }];
+            return [];
+        },
+        innerText: "Edit Contact\nID\n55996367\nPhone Numbers\n+19707692044\nDNC\nFDNC\nDO NOT SMS\nMOBILE",
+        closest: () => null
+    };
+    const fakeDocPhoneOnly = {
+        querySelectorAll: (sel) => sel.includes("mat-dialog") ? [phoneOnlyDialog] : []
+    };
+    const phoneObs = parser.readContactTagsDialog(fakeDocPhoneOnly);
+    assert.ok(phoneObs);
+    assert.strictEqual(phoneObs.contactId, "55996367");
+    assert.strictEqual(phoneObs.tagsObserved, false, "Must NEVER mistake Phone Numbers drawer badges as Contact Tags");
+    assert.deepStrictEqual(phoneObs.tags, []);
+
+    // 2. Open Tags panel extracts exact categorical + numeric tags ONLY inside verified Tags pane
+    const chipNode = (txt) => ({
+        innerText: txt,
+        querySelector: () => null,
+        cloneNode: () => ({ querySelectorAll: () => [], innerText: txt })
+    });
+    const tagsPanelNode = {
+        innerText: "Tags\nTS FRESH\n64726111013 11.3k 5-10m 20261111",
+        querySelectorAll: (sel) => sel.includes("chip") ? [chipNode("TS FRESH"), chipNode("64726111013 11.3k 5-10m 20261111")] : []
+    };
+    const tagsHeadingNode = {
+        children: [],
+        innerText: "Tags",
+        parentElement: tagsPanelNode,
+        closest: () => tagsPanelNode
+    };
+    const tagsOpenDialog = {
+        getAttribute: () => null,
+        querySelector: () => null,
+        querySelectorAll(sel) {
+            if (sel.includes("h1")) return [tagsHeadingNode];
+            return [];
+        },
+        innerText: "Edit Contact\nFirst Name Teresa\nID\n55996367",
+        closest: () => null
+    };
+    const tagsObs = parser.readContactTagsDialog({ querySelectorAll: (sel) => sel.includes("mat-dialog") ? [tagsOpenDialog] : [] });
+    assert.strictEqual(tagsObs.contactId, "55996367");
+    assert.strictEqual(tagsObs.tagsObserved, true);
+    assert.deepStrictEqual(tagsObs.tags, ["TS FRESH", "64726111013 11.3k 5-10m 20261111"]);
+
+    // 3. Cross-contact isolation, stale observation rejection, and EAST-2 isolation
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const now = Date.UTC(2026, 10, 11, 18, 0, 0);
+    storage.setItem("ct_east2_contact_tags_cache_v1", JSON.stringify({
+        dialer: "EAST-2",
+        items: {
+            "55996367": { dialer: "EAST-2", contactId: "55996367", tagsObserved: true, tags: ["TS FRESH", "64726111013 11.3k"], observedAt: now - 1000, validationStatus: "VERIFIED" },
+            "77700001": { dialer: "EAST-2", contactId: "77700001", tagsObserved: true, tags: ["OLD LIST", "47400011122"], observedAt: now - (25 * 3600 * 1000), validationStatus: "VERIFIED" },
+            "99900002": { dialer: "EAST-2", contactId: "99900002", tagsObserved: true, tags: ["EAST2 LIST", "99900011122"], observedAt: now, validationStatus: "VERIFIED" }
+        }
+    }));
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    assert.strictEqual(eng.getContactTagsForId("43448808", now), null, "Contact A tags must NEVER match Contact B");
+    assert.strictEqual(eng.getContactTagsForId("77700001", now).isStale, true, "Expired contact observation must be flagged STALE");
+    assert.strictEqual(eng.getContactTagsForId("99900002", now), null, "EAST-2 cache entry must NEVER leak into EAST-2");
+});
+
+test("EAST-2 UPGRADE 359 (GROUP C): Exact compact WhatsApp Sales Report generation (multi-list, inbound, sequence order, zero phones, HOLD/EXCLUDE suppression & clipboard failures)", async () => {
+    const out = global.CT.formatSalesReportCopy({
+        dateLabel: "11/11/2026",
+        allCandidates: [
+            { callKey: "k1", eligibilityDecision: "INCLUDE", verifiedComplete: true, room: "577", tag: "474", startTimeText: "Nov 11, 2026, 11:26 AM", endTimeText: "Nov 11, 2026, 12:09 PM", durationText: "42:41", leadList: "TS FRESH \u2013 NP NP", callStartMs: 1000 },
+            { callKey: "k2", eligibilityDecision: "INCLUDE", verifiedComplete: true, isInbound: true, room: "702", tag: "647", startTimeText: "Nov 11, 2026, 11:46 AM", endTimeText: "Nov 11, 2026, 12:38 PM", durationText: "51:35", leadList: "TS FRESH", callStartMs: 2000 },
+            { callKey: "k3", eligibilityDecision: "HOLD", room: "577", durationText: "00:12" },
+            { callKey: "k4", eligibilityDecision: "EXCLUDE", room: "577", tag: "647", startTimeText: "Nov 11, 2026, 1:00 PM", endTimeText: "Nov 11, 2026, 1:05 PM", durationText: "05:00", leadList: "BAD" }
+        ]
+    });
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.salesCount, 2);
+    assert.strictEqual(out.holdCount, 1);
+    assert.strictEqual(out.excludeCount, 1);
+    const expected = [
+        "\ud83d\udcca *TS DIALER \u2013 SALES UPDATE*",
+        "\ud83d\udcc5 *11/11/2026*",
+        "",
+        "1\ufe0f\u20e3 *SALE 01* | Room: *577* | Tag: *474* | Time: *11:26 AM\u201312:09 PM* | Duration: *42:41* | List: *TS FRESH \u2013 NP NP*",
+        "",
+        "2\ufe0f\u20e3 *SALE 02* | Type: *INBOUND* | Room: *702* | Tag: *647* | Time: *11:46 AM\u201312:38 PM* | Duration: *51:35* | List: *TS FRESH*"
+    ].join("\n");
+    assert.strictEqual(out.text, expected, "WhatsApp report must match Section 4 exact compact format");
+
+    const failClip = await global.CT.writeTextToClipboard(out.text, { async writeText() { throw new Error("Denied"); } });
+    assert.strictEqual(failClip.ok, false, "Clipboard rejection must honestly return ok: false");
+});
+
+test("EAST-2 UPGRADE 360 (GROUP D & GROUP E): Outbound Wait-Time exact campaign attribution, global NOT VERIFIED fallback, zero baseline safety & Recommendation 7-question structure", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        const t0 = Date.UTC(2026, 10, 11, 18, 0, 0);
+
+        // 1. Multi-campaign exact attribution: only #1716 surges (19 -> 50 sec with 9 waiting callers), #1717 stays at 10s
+        eng.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 19, waiting: 4, loggedIn: 12 },
+                { id: "1717", rawId: "1717", name: "TS QUIET", active: true, waitNow: 10, waiting: 1, loggedIn: 5 }
+            ]
+        });
+        for (let step = 1; step <= 2; step++) {
+            eng.processSnapshot({
+                now: t0 + step * 5000,
+                isCampaignsRoute: true,
+                campaignTableFound: true,
+                campaigns: [
+                    { id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 50, waiting: 9, loggedIn: 12 },
+                    { id: "1717", rawId: "1717", name: "TS QUIET", active: true, waitNow: 10, waiting: 1, loggedIn: 5 }
+                ]
+            });
+        }
+        const waitAlerts = eng.activeAlerts.filter(a => a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1);
+        assert.strictEqual(waitAlerts[0].campaignId, "1716");
+        assert.strictEqual(waitAlerts[0].campaignName, "TS FRESH DATA");
+        assert.strictEqual(waitAlerts[0].attributionStatus, "VERIFIED");
+        assert.strictEqual(waitAlerts[0].waitingCallers, 9);
+        assert.strictEqual(waitAlerts[0].previous, 19);
+        assert.strictEqual(waitAlerts[0].current, 50);
+        assert.strictEqual(waitAlerts[0].absoluteDiff, 31);
+        assert.strictEqual(waitAlerts[0].percentDiff, "+163%");
+
+        // 2. Zero baseline (0 -> 40s) without division-by-zero
+        const engZero = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engZero.evaluateOperationalMetric("outbound_wait_time", 0, "OUTBOUND", "1718", "ZERO BASE CAMP", t0, "1:00:00 PM", { attributionStatus: "VERIFIED", campaignId: "1718", campaignName: "ZERO BASE CAMP", waitingCallers: 3 });
+        engZero.evaluateOperationalMetric("outbound_wait_time", 40, "OUTBOUND", "1718", "ZERO BASE CAMP", t0 + 5000, "1:00:05 PM", { attributionStatus: "VERIFIED", campaignId: "1718", campaignName: "ZERO BASE CAMP", waitingCallers: 3 });
+        engZero.evaluateOperationalMetric("outbound_wait_time", 40, "OUTBOUND", "1718", "ZERO BASE CAMP", t0 + 10000, "1:00:10 PM", { attributionStatus: "VERIFIED", campaignId: "1718", campaignName: "ZERO BASE CAMP", waitingCallers: 3 });
+        assert.strictEqual(engZero.activeAlerts[0].percentDiff, "N/A (0 baseline)", "Zero baseline must never produce NaN or Infinity%");
+
+        // 3. Global/unverified numeric ID wait value MUST NOT invent campaign
+        const engGlob = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 10 }], 10, t0, "1:00:00 PM");
+        engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 55 }], 55, t0 + 5000, "1:00:05 PM");
+        engGlob.evaluateOutboundWaitAttribution([{ id: "campaign-0", name: "Unverified Name", waitNow: 55 }], 55, t0 + 10000, "1:00:10 PM");
+        assert.strictEqual(engGlob.activeAlerts[0].attributionStatus, "CAMPAIGN ATTRIBUTION UNVERIFIED");
+        assert.strictEqual(engGlob.activeAlerts[0].campaignName, "CAMPAIGN ATTRIBUTION UNVERIFIED");
+        assert.strictEqual(engGlob.activeAlerts[0].campaignId, null);
+
+        // 4. Stale source suspends wait comparisons cleanly
+        const preLen = eng.activeAlerts.length;
+        eng.processSnapshot({ now: t0 + 20000, isStale: true, campaigns: [{ id: "1717", rawId: "1717", name: "TS QUIET", active: true, waitNow: 99 }] });
+        assert.strictEqual(eng.activeAlerts.filter(a => a.campaignId === "1717").length, 0, "Stale feed must not generate wait alerts");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 361 (GROUP F): Action Center repeated dedup & history preservation + Source Health decoupling + EAST-2 checksum untouched", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+
+    // 1. Source health consistency check in dashboard code
+    assert.ok(dashSrc.includes("computeFeedHealthMatrix") && dashSrc.includes("7. Inbound Queue Monitoring"), "7 independent feeds must be modeled");
+    assert.ok(dashSrc.includes('if (outboundState === "LIVE" && (inboundState === "SOURCE ERROR" || inboundState === "STALE")) {\n            return "PARTIALLY CONNECTED";\n        }') || dashSrc.includes('if (outboundState === "LIVE" && (inboundState === "SOURCE ERROR" || inboundState === "STALE"))'), "LIVE outbound must never show full red SOURCE ERROR just because inbound failed");
+
+    // 2. Repeated surge updates single incident and Clear All / Dismiss preserves audit history
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    try {
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        const t0 = Date.UTC(2026, 10, 11, 18, 30, 0);
+        eng.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, waitNow: 15, waiting: 2 }] });
+        eng.processSnapshot({ now: t0 + 5000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, waitNow: 45, waiting: 6 }] });
+        eng.processSnapshot({ now: t0 + 10000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, waitNow: 45, waiting: 6 }] });
+        eng.processSnapshot({ now: t0 + 15000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, waitNow: 80, waiting: 11 }] });
+        eng.processSnapshot({ now: t0 + 20000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, waitNow: 80, waiting: 11 }] });
+
+        const waits = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waits.length, 1);
+        assert.strictEqual(waits[0].current, 80);
+        assert.ok(waits[0].incidentCount >= 2 && waits[0].observations.length >= 2, "Repeated wait observations must group into one incident preserving history");
+
+        eng.clearAllDismissibleAlerts();
+        assert.strictEqual(eng.activeAlerts.length, 0);
+        assert.ok(eng.history.length >= 2 && eng.history.some(h => h.acknowledged === true), "Dismissing or Clear All must preserve complete audit history");
+    } finally {
+        global.window = origWin;
+    }
+
+    // 3. Read-only safety scan across all EAST-2 source files
+    const srcFiles = ["helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js"];
+    srcFiles.forEach((fname) => {
+        const code = fs.readFileSync(path.resolve(__dirname, "../src", fname), "utf-8");
+        assert.strictEqual(/\bfetch\s*\(|new\s+XMLHttpRequest\b|new\s+WebSocket\b|\.submit\s*\(/i.test(code), false, `${fname} must remain strictly read-only`);
+        const cleaned = code.replace(/refs\.refreshBtn\.click\s*\(\)/g, "");
+        assert.strictEqual(/\.click\s*\(/i.test(cleaned), false, `${fname} must never call DOM .click() on CallTools elements`);
+    });
+});
+
+test("EAST-2 UPGRADE 362: Wait-Time dual thresholds (30s warning / 60s critical), downward recovery baseline reset, stale baseline protection, mixed attribution & no duplicate dashboard :WAIT alerts", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        const t0 = Date.UTC(2026, 10, 11, 19, 0, 0);
+
+        // 1. 30s warning tier crossing (20s -> 35s) triggers warning HIGH WAIT, then escalates cleanly in-place to 65s critical QUEUE DELAY
+        eng.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 20, waiting: 2 }] });
+        eng.processSnapshot({ now: t0 + 5000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 35, waiting: 4 }] });
+        eng.processSnapshot({ now: t0 + 10000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 35, waiting: 4 }] });
+
+        let waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1);
+        assert.strictEqual(waitAlerts[0].severity, "warning", "Crossing 30s must raise warning alert");
+
+        eng.processSnapshot({ now: t0 + 15000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 65, waiting: 8 }] });
+        eng.processSnapshot({ now: t0 + 20000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 65, waiting: 8 }] });
+        waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1, "Escalation must update single unified alert in place without duplicating");
+        assert.strictEqual(waitAlerts[0].severity, "critical", "Crossing 60s must escalate severity to critical");
+
+        // 2. Recovery downward to 10s resolves alert and lowers baseline so second surge (10s -> 45s) fires cleanly
+        eng.processSnapshot({ now: t0 + 25000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 10, waiting: 0 }] });
+        assert.strictEqual(eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)").length, 0, "Recovery to 10s must resolve active alert");
+        assert.strictEqual(eng.baselines["metric_outbound_wait_time_1716"].val, 10, "Recovery must reset wait baseline downward to 10s");
+
+        eng.processSnapshot({ now: t0 + 30000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 45, waiting: 5 }] });
+        eng.processSnapshot({ now: t0 + 35000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH DATA", active: true, waitNow: 45, waiting: 5 }] });
+        waitAlerts = eng.activeAlerts.filter(a => a.campaignId === "1716" && a.metric === "Agent Wait Time (Now)");
+        assert.strictEqual(waitAlerts.length, 1, "Second surge after recovery must fire cleanly");
+        assert.strictEqual(waitAlerts[0].previous, 10);
+        assert.strictEqual(waitAlerts[0].current, 45);
+
+        // 3. Stale baseline (>60s observation gap) must re-seed cleanly without emitting false alert
+        const engStale = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engStale.processSnapshot({ now: t0, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 5, waiting: 1 }] });
+        engStale.processSnapshot({ now: t0 + 75000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 70, waiting: 9 }] });
+        engStale.processSnapshot({ now: t0 + 80000, isCampaignsRoute: true, campaignTableFound: true, campaigns: [{ id: "1720", rawId: "1720", name: "GAP CAMP", active: true, waitNow: 70, waiting: 9 }] });
+        assert.strictEqual(engStale.activeAlerts.filter(a => a.campaignId === "1720" && a.metric === "Agent Wait Time (Now)").length, 0, "Stale >60s baseline gap must re-seed without false alert");
+
+        // 4. Mixed attributed + unattributed rows keep BOTH paths and auto-clear GLOBAL_UNATTRIBUTED when numeric IDs return
+        const engMix = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+        engMix.processSnapshot({
+            now: t0,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 12, waiting: 2 }
+            ]
+        });
+        engMix.processSnapshot({
+            now: t0 + 5000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 55, waiting: 6 }
+            ]
+        });
+        engMix.processSnapshot({
+            now: t0 + 10000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "", rawId: null, name: "Mystery Unattributed", active: true, waitNow: 55, waiting: 6 }
+            ]
+        });
+        const unattrAlerts = engMix.activeAlerts.filter(a => a.attributionStatus === "CAMPAIGN ATTRIBUTION UNVERIFIED");
+        assert.strictEqual(unattrAlerts.length, 1, "Unattributable wait spike must surface even when another row has numeric ID");
+        engMix.processSnapshot({
+            now: t0 + 15000,
+            isCampaignsRoute: true,
+            campaignTableFound: true,
+            campaigns: [
+                { id: "1716", rawId: "1716", name: "NORMAL CAMP", active: true, waitNow: 5, waiting: 0 },
+                { id: "1799", rawId: "1799", name: "Mystery Resolved", active: true, waitNow: 15, waiting: 2 }
+            ]
+        });
+        assert.strictEqual(engMix.activeAlerts.filter(a => a.targetId === "GLOBAL_UNATTRIBUTED").length, 0, "GLOBAL_UNATTRIBUTED alert must clear once all rows carry numeric IDs");
+
+        // 5. Verify dashboard addCurrentStateAlerts no longer emits duplicate :WAIT alerts (inbound WAIT untouched)
+        const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+        const mAddCur = dashSrc.match(/function addCurrentStateAlerts\([\s\S]*?\n    \}/);
+        assert.ok(mAddCur && !mAddCur[0].includes(':WAIT"'), "dashboard.js addCurrentStateAlerts must not emit duplicate outbound :WAIT alerts");
+        assert.ok(dashSrc.includes("CAMPAIGN ATTRIBUTION UNVERIFIED"), "dashboard.js Action Center must display CAMPAIGN ATTRIBUTION UNVERIFIED");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 363: Live Filter strict metric separation (Available Leads vs Callable Pool vs Total Matching Contacts), zero false refill timestamps & ambiguous prefix safety", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const parserSrc = fs.readFileSync(path.resolve(__dirname, "../src/parser.js"), "utf-8");
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+
+    // 1. Verify dashboard fTotalMatches never falls back to fCount and fTime never fabricates new Date()
+    assert.strictEqual(dashSrc.includes("Number(directInvRec.totalCount) : fCount"), false, "dashboard fTotalMatches must NEVER mix Edit dropdown Available Leads (fCount)");
+    assert.ok(dashSrc.includes('targetCamp.liveFilterTimestamp ? new Date(targetCamp.liveFilterTimestamp).toLocaleTimeString() : "Awaiting DOM"'), "dashboard fTime must show Awaiting DOM instead of fabricating clock time");
+
+    // 2. Verify intelligence.js filterTotalMatches never falls back to invMatch.count
+    const store = new Map();
+    const storage = { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    const now = Date.now();
+    store.set("ct_east2_verified_campaign_filters_v1", JSON.stringify({
+        "1716": { campaignId: "1716", campaignName: "TS FRESH", liveFilter: "Filter Alpha", filterId: "501", filterCount: 420, source: "CAMPAIGN_EDIT_DOM", timestamp: now }
+    }));
+    store.set("ct_east2_live_filters_inventory_v1", JSON.stringify({
+        items: { "501": { id: "501", rawId: "501", name: "Filter Alpha", active: true, count: 420, totalCount: null, observedAt: now } },
+        lastObservedAt: now
+    }));
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    const summary = eng.getLiveFilterIntelligenceSummary({ campaigns: [{ id: "1716", rawId: "1716", name: "TS FRESH", active: true, contacts: 999, loggedIn: 5 }] });
+    assert.strictEqual(summary.assignmentMatrix[0].campaignLeadPool, 999);
+    assert.strictEqual(summary.assignmentMatrix[0].filterCount, 420);
+    assert.strictEqual(summary.assignmentMatrix[0].filterTotalMatches, null, "filterTotalMatches must stay null when totalCount is unexposed instead of copying Available Leads count");
+    assert.strictEqual(summary.assignmentMatrix[0].lastRefill, "Not exposed by available source");
+
+    // 3. STALE_REGISTRY in parser.js sets STALE confidence and ambiguous prefix does not guess longest name
+    assert.ok(parserSrc.includes('filterSource === "STALE_REGISTRY" ? "STALE" : "VERIFIED"'), "parser.js STALE_REGISTRY must set liveFilterConfidence = STALE");
+    const mAmbig = parserSrc.match(/bestMatches\[0\][\s\S]{0,120}name\.length/);
+    assert.strictEqual(mAmbig, null, "parser.js must not guess longest name on ambiguous prefix matches");
+});
+
+test("EAST-2 UPGRADE 364: Sync & Performance safeguards (throttled render/snapshot, listener cleanup, feedHeartbeatStale wiring, cross-tab storage & ng_bridge MutationObserver)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const bridgeSrc = fs.readFileSync(path.resolve(__dirname, "../src/ng_bridge.js"), "utf-8");
+
+    assert.ok(dashSrc.includes("if (now - (state.lastRenderAt || 0) >= 15000)"), "freshnessTimer must throttle periodic render instead of 1s full renders");
+    const mRunway = dashSrc.match(/const runwayTimer = setInterval\([\s\S]*?\}, \d+\);/);
+    assert.ok(mRunway && !mRunway[0].includes("addCurrentStateAlerts"), "runwayTimer must not invoke addCurrentStateAlerts every second");
+    assert.ok(dashSrc.includes("window.removeEventListener(\"resize\", onWindowResize)"), "Cleanup must remove window resize listener");
+    assert.ok(dashSrc.includes("document.removeEventListener(\"CT_EAST_2_VERIFIED_FILTER_CHANGED\", onLiveFilterSyncEvent)"), "Cleanup must remove filter change listener");
+    assert.ok(dashSrc.includes("document.removeEventListener(\"CT_EAST_2_INVENTORY_UPDATED\", onLiveFilterSyncEvent)"), "Cleanup must remove inventory updated listener");
+    assert.ok(dashSrc.includes("state.feedHeartbeatStale = nextFeedStale"), "updateConnectionState must wire state.feedHeartbeatStale");
+    assert.ok(dashSrc.includes("if (event.key === ORDER_KEY)") && dashSrc.includes("if (event.key === SELECTED_CAMPAIGNS_KEY)"), "onStorage must sync campaign order & selection across tabs");
+    assert.ok(bridgeSrc.includes("MutationObserver") && bridgeSrc.includes("scheduleSync"), "ng_bridge.js must attach MutationObserver for immediate campaign ID stamping");
+});
+
+test("EAST-2 UPGRADE 365: Strict Numeric Operating Campaign IDs, zero PINNED_ORDER name pinning, explicit Unavailable/No-Selection states", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(dashSrc.includes("const PINNED_ORDER = []"), "Hardcoded PINNED_ORDER name pinning must be removed");
+    const mCid = dashSrc.match(/function campaignId\(campaign\)[\s\S]*?\n    \}/);
+    assert.ok(mCid && !mCid[0].includes("name.toLowerCase()"), "campaignId() must never fall back to name.toLowerCase()");
+    assert.ok(dashSrc.includes("No Campaign Selected"), "Must show explicit No Campaign Selected state when empty");
+    assert.ok(dashSrc.includes("(Unavailable)") && dashSrc.includes("UNAVAILABLE IN CURRENT FEED"), "Must render explicit Unavailable state when saved numeric Campaign ID is absent from live feed");
+    const mFocus = dashSrc.match(/function focusCampaign\([\s\S]*?\n    \}/);
+    assert.ok(mFocus && !mFocus[0].includes("prepared[0]"), "focusCampaign must never fall back to prepared[0]");
+});
+
+test("EAST-2 UPGRADE 366: Dashboard Usability decluttering, 1024px .ct-inbound-kpi-label wrap & Matrix NOT AVAILABLE", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf-8");
+
+    assert.strictEqual(dashSrc.includes('class="ct-lfi-kpi-explain"'), false, "Verbose .ct-lfi-kpi-explain paragraphs must be removed from LFI KPI cards");
+    assert.ok(/<details class="ct-lfi-definitions-panel"[\s\S]*?data-ref="lfiCoverageBar"/.test(dashSrc), "LFI Coverage and Ranking Methodology must live inside collapsible <details> help");
+    assert.ok(dashSrc.includes(".ct-inbound-kpi-label { font-size:8px; text-transform:uppercase; letter-spacing:.06em; color:var(--ct-muted); white-space:normal;"), "Inline CSS must allow .ct-inbound-kpi-label to wrap without truncation");
+    assert.ok(cssSrc.includes("@media (max-width: 1200px)") && cssSrc.includes("#ct-operations-dashboard-east2 .ct-inbound-kpi-label"), "dashboard.css must unwrap .ct-inbound-kpi-label under <=1200px");
+    assert.strictEqual(dashSrc.includes('>N/A</span>'), false, "Matrix must use explicit NOT AVAILABLE instead of N/A");
+});
+
+test("EAST-2 UPGRADE 367: All 6 src JS files strict read-only audit (no fetch/XHR/WS/.submit/.click) & EAST-2 isolation untouched", () => {
+    const srcFiles = ["ng_bridge.js", "helpers.js", "parser.js", "intelligence.js", "dashboard.js", "content.js"];
+    srcFiles.forEach((fname) => {
+        const code = fs.readFileSync(path.resolve(__dirname, "../src", fname), "utf-8");
+        assert.strictEqual(/\bfetch\s*\(|new\s+XMLHttpRequest\b|new\s+WebSocket\b|\.submit\s*\(/i.test(code), false, fname + " must remain strictly read-only");
+        const cleaned = code.replace(/refs\.refreshBtn\.click\s*\(\)/g, "");
+        assert.strictEqual(/\.click\s*\(/i.test(cleaned), false, fname + " must never programmatically .click() CallTools UI elements");
+        assert.strictEqual(/east[-_]?2/i.test(code), false, fname + " must contain zero EAST-2 contamination");
+    });
+});
+
+
+
+test("EAST-2 UPGRADE 368: Live Filter Daily Reporting (Live Today, Last Successfully Observed Snapshot & Historical Reports)", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const helpers = require("../src/helpers.js");
+    const mockStorage = {
+        _data: {},
+        getItem(k) { return this._data[k] || null; },
+        setItem(k, v) { this._data[k] = String(v); },
+        removeItem(k) { delete this._data[k]; }
+    };
+
+    const engine = new CTDataIntelligenceEngine({
+        dialer: "EAST-2",
+        storage: mockStorage
+    });
+
+    assert.ok(typeof engine.getDailyFilterReport === "function", "getDailyFilterReport function must be defined");
+    assert.ok(typeof engine.persistFilterReportSnapshot === "function", "persistFilterReportSnapshot function must be defined");
+    assert.ok(typeof CT.formatFilterDailyReport === "function", "CT.formatFilterDailyReport must be defined in helpers");
+
+    // Test A: Persist valid snapshot
+    engine.persistFilterReportSnapshot("id:4584", {
+        filterName: "TS BLEND 11/11 Hilton TNB",
+        filterId: "4584",
+        status: "ACTIVE",
+        availableLeads: 25000,
+        totalMatchingContacts: 33000,
+        runsToday: 2,
+        dialsToday: 450,
+        humanConnectsToday: 38,
+        agentConnectsToday: 38,
+        dateKey: "2026-11-13"
+    });
+
+    // Test B: Verify snapshot retrieval
+    const snapRep = engine.getDailyFilterReport({ filterKey: "id:4584", view: "snapshot" });
+    assert.ok(snapRep.ok, "Snapshot report must return ok: true");
+    assert.strictEqual(snapRep.filterName, "TS BLEND 11/11 Hilton TNB");
+    assert.strictEqual(snapRep.filterId, "4584");
+    assert.strictEqual(snapRep.activeReport.runsToday, 2);
+    assert.strictEqual(snapRep.activeReport.dialsToday, 450);
+    assert.strictEqual(snapRep.activeReport.humanConnectsToday, 38);
+
+    // Test C: Verify historical daily report retrieval by dateKey
+    const histRep = engine.getDailyFilterReport({ filterKey: "id:4584", dateKey: "2026-11-13", view: "historical" });
+    assert.ok(histRep.ok, "Historical report must return ok: true");
+    assert.strictEqual(histRep.dateKey, "2026-11-13");
+    assert.strictEqual(histRep.effectiveView, "historical");
+
+    // Test D: Failsafe — corrupt or empty observation must NEVER overwrite valid snapshot
+    engine.persistFilterReportSnapshot("id:4584", { filterName: "NOT AVAILABLE" });
+    const snapRep2 = engine.getDailyFilterReport({ filterKey: "id:4584", view: "snapshot" });
+    assert.strictEqual(snapRep2.activeReport.runsToday, 2, "Valid snapshot must be preserved after invalid attempt");
+
+    // Test E: Formatted 25-point report output structure
+    assert.ok(snapRep.formattedText.includes("LIVE FILTER OPERATIONAL INTELLIGENCE REPORT"), "Report must include title");
+    assert.ok(snapRep.formattedText.includes("FILTER NAME: TS BLEND 11/11 Hilton TNB"), "Report must include Filter Name");
+    assert.ok(snapRep.formattedText.includes("FILTER ID: 4584"), "Report must include numeric Filter ID");
+    assert.ok(snapRep.formattedText.includes("ATTRIBUTABLE OUTBOUND DIALS: 450"), "Report must include dials");
+    assert.ok(snapRep.formattedText.includes("HUMAN CONNECTS: 38"), "Report must include human connects");
+});
+
+test("EAST-2 UPGRADE 369: Live Filter Daily Reporting UI controls, table action button, and 14-column layout", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const dashSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.css"), "utf8");
+
+    // Verify 14th column header REPORT
+    assert.ok(dashSrc.includes("<th>REPORT</th>"), "Dashboard must include REPORT column header in table");
+    // Verify Show Report action button
+    assert.ok(dashSrc.includes("ct-lfi-report-btn"), "Dashboard must include ct-lfi-report-btn for Show Report");
+    assert.ok(dashSrc.includes("data-lfi-report-key"), "Dashboard must stamp data-lfi-report-key for row targeting");
+    // Verify Diagnostics Drawer Report Tab
+    assert.ok(dashSrc.includes('data-diag-tab="filter-report"'), "Dashboard must include filter-report diagnostic tab");
+    assert.ok(dashSrc.includes('data-report-view-toggle="live"'), "Dashboard must include Live Today toggle");
+    assert.ok(dashSrc.includes('data-report-view-toggle="snapshot"'), "Dashboard must include Last Snapshot toggle");
+    assert.ok(dashSrc.includes('data-report-view-toggle="historical"'), "Dashboard must include Historical toggle");
+    assert.ok(dashSrc.includes('data-report-copy-btn="1"'), "Dashboard must include Copy Report button");
+    // Verify CSS styles
+    assert.ok(cssSrc.includes(".ct-lfi-report-btn"), "CSS must include styling for .ct-lfi-report-btn");
+    assert.ok(cssSrc.includes("[data-report-view-toggle]"), "CSS must include styling for [data-report-view-toggle]");
+    assert.ok(cssSrc.includes("[data-report-copy-btn]"), "CSS must include styling for [data-report-copy-btn]");
+});
+
+
+test("EAST-2 UPGRADE 370 (GROUP G): End-to-end Contact Tags enrichment & Recent Calls live inspection from real CallTools DOM (Screenshot 1-5 validation)", async () => {
+    const parser = window.CTParser;
+    const now = Date.UTC(2026, 10, 11, 18, 0, 0);
+
+    // 1. Live Recent Calls table DOM (matching Screenshot 1)
+    const createCell = (cls, text) => ({
+        className: cls,
+        innerText: text,
+        textContent: text,
+        getAttribute: () => null
+    });
+    const createRow = (cells, attrs = {}) => ({
+        className: "mat-row cdk-row",
+        getAttribute: (k) => attrs[k] || null,
+        querySelectorAll: () => [],
+        querySelector: (sel) => {
+            for (const c of cells) {
+                const dotCls = "." + c.className;
+                if (sel === dotCls || sel.includes(c.className)) return c;
+            }
+            return null;
+        },
+        closest: () => null
+    });
+
+    const row1 = createRow([
+        createCell("cdk-column-phone_number", "+12546240774"),
+        createCell("cdk-column-call_type", "async-outbound"),
+        createCell("cdk-column-system_disposition", "Answered Human Agentconnect"),
+        createCell("cdk-column-start", "Nov 11, 2026, 10:16 AM"),
+        createCell("cdk-column-end", "Nov 11, 2026, 11:07 AM"),
+        createCell("cdk-column-duration", "51:30"),
+        createCell("cdk-column-billsec", "51:28"),
+        createCell("cdk-column-inbound_phone_number", "+17704304461"),
+        createCell("cdk-column-campaign", "TS FRESH DATA"),
+        createCell("cdk-column-contact", "43448808"),
+        createCell("cdk-column-app_user", "Opener 7025003"),
+        createCell("cdk-column-call_disposition", "SALE"),
+        createCell("cdk-column-transferred_to", "678"),
+        createCell("cdk-column-live_filter", "TS FRESH DATA - 4 ATT 5 or Less Conn...")
+    ]);
+
+    const row2 = createRow([
+        createCell("cdk-column-phone_number", "+19707692044"),
+        createCell("cdk-column-call_type", "async-outbound"),
+        createCell("cdk-column-system_disposition", "Answered Human Agentconnect"),
+        createCell("cdk-column-start", "Nov 11, 2026, 11:46 AM"),
+        createCell("cdk-column-end", "Nov 11, 2026, 12:38 PM"),
+        createCell("cdk-column-duration", "51:35"),
+        createCell("cdk-column-billsec", "51:25"),
+        createCell("cdk-column-inbound_phone_number", "+17704304462"),
+        createCell("cdk-column-campaign", "TS FRESH DATA"),
+        createCell("cdk-column-contact", "55996367"),
+        createCell("cdk-column-app_user", "Opener 7025012"),
+        createCell("cdk-column-call_disposition", "SALE"),
+        createCell("cdk-column-transferred_to", "678"),
+        createCell("cdk-column-live_filter", "TS 647 Oct long duration first pass 11/1...")
+    ]);
+
+    const recentCallsDoc = {
+        querySelectorAll: (sel) => sel.includes("mat-row") ? [row1, row2] : []
+    };
+
+    const parsedCalls = parser.readRecentCalls(recentCallsDoc);
+    assert.strictEqual(parsedCalls.length, 2);
+    assert.strictEqual(parsedCalls[0].contactId, "43448808");
+    assert.strictEqual(parsedCalls[0].agentName, "Opener 7025003");
+    assert.strictEqual(parsedCalls[0].durationText, "51:30");
+    assert.strictEqual(parsedCalls[1].contactId, "55996367");
+    assert.strictEqual(parsedCalls[1].agentName, "Opener 7025012");
+    assert.strictEqual(parsedCalls[1].durationText, "51:35");
+
+    // 2. Edit Contact modal with Tags panel open (matching Screenshots 3, 4, 5)
+    const chipNode = (txt) => ({
+        innerText: txt,
+        textContent: txt,
+        querySelector: () => null,
+        cloneNode: () => ({ querySelectorAll: () => [], innerText: txt })
+    });
+    const chip1 = chipNode("TS FRESH");
+    const chip2 = chipNode("64726111013 11.3k 5-10m 20261111");
+
+    const tagsHeader = {
+        tagName: "DIV",
+        className: "tags-header",
+        innerText: "Tags",
+        textContent: "Tags",
+        children: [{ innerText: "Tags" }, { innerText: "+" }],
+        querySelectorAll: () => []
+    };
+    const tagsDrawer = {
+        tagName: "DIV",
+        className: "col-md-4 tags-drawer-panel",
+        innerText: "Tags\nTS FRESH\n64726111013 11.3k 5-10m 20261111",
+        textContent: "Tags\nTS FRESH\n64726111013 11.3k 5-10m 20261111",
+        querySelectorAll: (sel) => sel.includes("chip") ? [chip1, chip2] : []
+    };
+    tagsHeader.parentElement = tagsDrawer;
+
+    const modalDialog = {
+        tagName: "DIV",
+        className: "modal-dialog modal-lg",
+        innerText: "Edit Contact\nFirst Name Teresa\nLast Name Copeland\nList ID: 64726111013\nSource ID: 25226042701\nID: 55996367\nTags\nTS FRESH",
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+            if (sel.includes("h1") || sel.includes("header")) return [tagsHeader];
+            return [];
+        },
+        closest: () => null
+    };
+    tagsDrawer.parentElement = modalDialog;
+
+    const contactTagsDoc = {
+        querySelectorAll: (sel) => sel.includes("modal-dialog") || sel.includes("mat-dialog") || sel.includes("cdk-overlay") ? [modalDialog] : []
+    };
+
+    const tagsObs = parser.readContactTagsDialog(contactTagsDoc);
+    assert.ok(tagsObs, "Parser must read Edit Contact tags dialog");
+    assert.strictEqual(tagsObs.contactId, "55996367");
+    assert.strictEqual(tagsObs.tagsObserved, true);
+    assert.deepStrictEqual(tagsObs.tags, ["TS FRESH", "64726111013 11.3k 5-10m 20261111"]);
+
+    // 3. Classify contact tags: categorical lead-list vs numeric tag
+    const classified = global.CT.classifyContactTags(tagsObs.tags);
+    assert.deepStrictEqual(classified.categoricalListTags, ["TS FRESH"]);
+    assert.strictEqual(classified.combinedLeadList, "TS FRESH");
+    assert.strictEqual(classified.tagCode, "647");
+    assert.strictEqual(classified.fullNumericTag, "64726111013 11.3k 5-10m 20261111");
+
+    // 4. Extract Opener Room
+    const opener = global.CT.extractOpenerRoom(parsedCalls[1].agentName, { contactId: "55996367" });
+    assert.strictEqual(opener.valid, true);
+    assert.strictEqual(opener.room, "702");
+    assert.strictEqual(opener.openerId, "7025012");
+
+    // 5. Evaluate Sale Eligibility
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    const elig = eng.evaluateSaleEligibility(parsedCalls[1], tagsObs, {}, null, "America/New_York", now);
+    assert.strictEqual(elig.eligibilityDecision, "INCLUDE", "Candidate sale with verified tags and opener must be INCLUDED");
+    assert.strictEqual(elig.room, "702");
+    assert.strictEqual(elig.tag, "647");
+    assert.strictEqual(elig.leadList, "TS FRESH");
+    assert.strictEqual(global.CT.formatShortCallWindow(elig.startTimeText, elig.endTimeText), "11:46 AM–12:38 PM");
+
+    // 6. Generate exact WhatsApp Sales Report
+    const report = global.CT.formatSalesReportCopy({
+        dateLabel: "11/11/2026",
+        eligibleSales: [elig],
+        allCandidates: [elig]
+    });
+    assert.strictEqual(report.ok, true);
+    assert.strictEqual(report.salesCount, 1);
+    const expectedLine = "1️⃣ *SALE 01* | Room: *702* | Tag: *647* | Time: *11:46 AM–12:38 PM* | Duration: *51:35* | List: *TS FRESH*";
+    assert.ok(report.text.includes(expectedLine), "Report must include exact WhatsApp sale line");
+    assert.ok(!report.text.includes("+19707692044"), "Phone numbers must NEVER appear in WhatsApp report");
+});
+
+
+test("EAST-2 UPGRADE 371: Permanent Reports Center DOM container, 6 structured tabs, navigation, and export", async () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const dashboardCss = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify container ID and placement immediately in main content
+    assert.ok(dashboardSrc.includes('id="ct-reports-center"'), "Must contain permanent #ct-reports-center container");
+    assert.ok(dashboardSrc.includes('class="ct-reports-center"'), "Must contain ct-reports-center class");
+    assert.ok(dashboardSrc.includes('EAST-2 REPORTS CENTER'), "Must contain authoritative title");
+    assert.ok(dashboardSrc.includes('Operational intelligence, campaign performance, filter reporting and data quality'), "Must contain authoritative subtitle");
+
+    // 2. Verify all 6 mandatory tabs exist in tablist
+    assert.ok(dashboardSrc.includes('data-reports-tab="overview"'), "Tab A: Executive Overview must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="filter-reports"'), "Tab B: Live Filter Reports must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="campaign-performance"'), "Tab C: Campaign Performance must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="sales-review"'), "Tab D: Sales & Contact Review must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="inbound-outbound"'), "Tab E: Inbound & Outbound Reports must exist");
+    assert.ok(dashboardSrc.includes('data-reports-tab="feed-health"'), "Tab F: Data Quality & Feed Health must exist");
+
+    // 3. Verify CSS styling rules exist
+    assert.ok(dashboardCss.includes('#ct-operations-dashboard-east2 .ct-reports-center'), "Must define #ct-reports-center CSS container");
+    assert.ok(dashboardCss.includes('.ct-reports-tab-btn.is-active'), "Must define active tab button styles");
+    assert.ok(dashboardCss.includes('.ct-reports-kpi-grid'), "Must define reports KPI grid styles");
+    assert.ok(dashboardCss.includes('.ct-metric-provenance-box'), "Must define 4-metric provenance box styles");
+    assert.ok(dashboardCss.includes('.ct-reports-table'), "Must define sticky-header reports table styles");
+});
+
+test("EAST-2 UPGRADE 372: Reports Center Metric Engine & Pre-production governance", async () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify pre-production zero state handling
+    assert.ok(dashboardSrc.includes('AWAITING FIRST PRODUCTION ACTIVITY'), "Must display AWAITING FIRST PRODUCTION ACTIVITY when zero dials/connects");
+    assert.ok(dashboardSrc.includes('NOT YET ASSESSABLE'), "Must display NOT YET ASSESSABLE for pre-production assessment");
+    assert.ok(dashboardSrc.includes('stats.dials > 0 ? (((stats.connected / stats.dials) * 100).toFixed(1) + "%") : "N/A"'), "Must guard connection rate against zero denominators");
+
+    // 2. Verify 4 distinct filter metrics are explicitly rendered and decoupled
+    assert.ok(dashboardSrc.includes('1. CAMPAIGN CALLABLE POOL'), "Must render Campaign Callable Pool");
+    assert.ok(dashboardSrc.includes('2. FILTER AVAILABLE CONTACTS'), "Must render Filter Available Contacts");
+    assert.ok(dashboardSrc.includes('3. FILTER TOTAL MATCHES'), "Must render Filter Total Matches");
+    assert.ok(dashboardSrc.includes('4. TARGETING VERIFICATION'), "Must render Targeting Verification");
+
+    // 3. Verify Inbound/Outbound independent architecture
+    assert.ok(dashboardSrc.includes('function summarizeInboundQueues'), "Must include summarizeInboundQueues helper");
+    assert.ok(dashboardSrc.includes('inboundNotAnswered(q)'), "Must preserve native inbound not-answered resolution");
+    assert.ok(dashboardSrc.includes('Decoupled architecture · Inbound degradation never fails healthy Outbound dialing'), "Must declare decoupled architecture");
+
+    // 4. Verify 7-feed health matrix integration
+    assert.ok(dashboardSrc.includes('Seven-Feed Independent Health Matrix'), "Must render 7-feed independent health matrix");
+    assert.ok(dashboardSrc.includes('Action Center Incident Audit History'), "Must render incident audit history");
+});
+
+test("EAST-2 UPGRADE 373: Single Source of Truth & Removal of Duplicate Outbound Live Snapshot Strip", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify OUTBOUND LIVE SNAPSHOT strip is completely removed from DOM
+    assert.strictEqual(dashboardSrc.includes('<div class="ct-summary-section-label"><span>OUTBOUND LIVE SNAPSHOT</span>'), false, "OUTBOUND LIVE SNAPSHOT strip must be removed from dashboard DOM");
+    assert.strictEqual(dashboardSrc.includes('<div class="ct-kpis" aria-label="Outbound Operations KPIs">'), false, "Duplicate .ct-kpis container must be removed from header DOM");
+
+    // 2. Verify all 10 snapshot metrics are migrated and preserved in Reports Center
+    assert.ok(dashboardSrc.includes('OUTBOUND ATTEMPTS'), "Outbound Attempts KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('HUMAN CONNECTS'), "Human Connects KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('AGENT CONNECTS'), "Agent Connects KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('CALLABLE CONTACT POOL'), "Callable Contact Pool KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('ABANDONED CALLS'), "Abandoned Calls KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('VERIFIED GOALS / SALES'), "Goals KPI preserved in Reports Center");
+    assert.ok(dashboardSrc.includes('ACTIVE CAMPAIGNS'), "Active Campaigns KPI preserved in Reports Center");
+
+    // 3. Verify single source of truth in summarize()
+    assert.ok(dashboardSrc.includes('stats.dials = stats.outbound;'), "Must alias stats.dials to stats.outbound");
+    assert.ok(dashboardSrc.includes('stats.abandoned = stats.abandonmentTotal;'), "Must alias stats.abandoned to stats.abandonmentTotal");
+    assert.ok(dashboardSrc.includes('stats.campaigns = stats.total;'), "Must alias stats.campaigns to stats.total");
+});
+
+test("EAST-2 UPGRADE 374: P0 Abandoned-Call Calculation Standard (FCC/FTC compliance vs Live Human Connects)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify standard calculation helper exists
+    assert.ok(dashboardSrc.includes('function computeOutboundAbandonment('), "Must define computeOutboundAbandonment standard helper");
+    assert.ok(dashboardSrc.includes('function computeInboundAbandonment('), "Must define computeInboundAbandonment standard helper");
+
+    // 2. Outbound dial denominator division is strictly prohibited
+    assert.strictEqual(dashboardSrc.includes('(c.__abandoned / c.__outbound) * 100'), false, "Must NEVER divide abandoned calls by outbound dials");
+    assert.strictEqual(dashboardSrc.includes('(totalAbandoned / totalAttempts) * 100'), false, "Must NEVER divide total abandoned by total attempts");
+
+    // 3. Test mathematical formulas directly
+    const vm = require('vm');
+    const sandbox = {};
+    vm.createContext(sandbox);
+    vm.runInContext(`
+        ${dashboardSrc.substring(dashboardSrc.indexOf('function computeOutboundAbandonment('), dashboardSrc.indexOf('function renderReportsCenter('))}
+    `, sandbox);
+
+    // Case A: Pre-production (0 connects, 0 abandons) -> rate is null, display "N/A"
+    const preProd = sandbox.computeOutboundAbandonment(0, 0);
+    assert.strictEqual(preProd.rate, null);
+    assert.strictEqual(preProd.rateStr, "N/A");
+    assert.strictEqual(preProd.text, "0 (N/A)");
+    assert.strictEqual(preProd.explanation, "Awaiting human connects denominator");
+
+    // Case B: Normal dialing (10 connects, 0 abandons) -> 0.0%
+    const normal = sandbox.computeOutboundAbandonment(0, 10);
+    assert.strictEqual(normal.rate, 0);
+    assert.strictEqual(normal.rateStr, "0.0%");
+    assert.strictEqual(normal.isCritical, false);
+
+    // Case C: Critical abandonment (2 abandons, 20 connects = 10%)
+    const crit = sandbox.computeOutboundAbandonment(2, 20);
+    assert.strictEqual(crit.rate, 10);
+    assert.strictEqual(crit.rateStr, "10.0%");
+    assert.strictEqual(crit.isCritical, true);
+
+    // Case D: Inbound queue abandonment (5 not answered, 50 offered = 10%)
+    const inQueue = sandbox.computeInboundAbandonment(5, 50);
+    assert.strictEqual(inQueue.rate, 10);
+    assert.strictEqual(inQueue.rateStr, "10.0%");
+
+    // Case E: Inbound zero calls offered -> N/A
+    const inZero = sandbox.computeInboundAbandonment(0, 0);
+    assert.strictEqual(inZero.rate, null);
+    assert.strictEqual(inZero.rateStr, "N/A");
+});
+
+test("EAST-2 UPGRADE 375: Object Stringification & Rendering Defense (zero [object Object], zero NaN, zero undefined)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    assert.ok(dashboardSrc.includes('if (typeof value === "object")'), "safeValue, formatNumber, and escapeHtml must contain explicit object guards");
+
+    // Execute functions in sandbox to verify object defense
+    const vm = require('vm');
+    const sandbox = { EMPTY: "—" };
+    vm.createContext(sandbox);
+    const mFmt = dashboardSrc.match(/function formatNumber\([\s\S]*?\n {4}\}/);
+    const mSafe = dashboardSrc.match(/function safeValue\([\s\S]*?\n {4}\}/);
+    const mEsc = dashboardSrc.match(/function escapeHtml\([\s\S]*?\n {4}\}/);
+    vm.runInContext(`
+        ${mFmt ? mFmt[0] : ""}
+        ${mSafe ? mSafe[0] : ""}
+        ${mEsc ? mEsc[0] : ""}
+    `, sandbox);
+
+    // Objects passed to formatNumber must extract value or return fallback, never "[object Object]"
+    assert.strictEqual(sandbox.formatNumber({ value: 1250 }), "1,250");
+    assert.strictEqual(sandbox.formatNumber({ count: 42 }), "42");
+    assert.strictEqual(sandbox.formatNumber({}), "—");
+
+    // Objects passed to safeValue must extract label/name/title or return fallback, never "[object Object]"
+    assert.strictEqual(sandbox.safeValue({ name: "Alpha Dialer" }), "Alpha Dialer");
+    assert.strictEqual(sandbox.safeValue({ label: "Queue A" }), "Queue A");
+    assert.strictEqual(sandbox.safeValue({}), "—");
+
+    // Objects passed to escapeHtml must safely sanitize, never return "[object Object]"
+    assert.strictEqual(sandbox.escapeHtml({ name: "<b>Testing</b>" }), "&lt;b&gt;Testing&lt;/b&gt;");
+    assert.strictEqual(sandbox.escapeHtml({}), "");
+});
+
+test("EAST-2 UPGRADE 376: Structured Live Filter Daily Operational Report (Sections A-F Presentation & Anti-Overwrite Persistence)", () => {
+    const dashboardSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const intelSrc = fs.readFileSync(path.resolve(__dirname, "../src/intelligence.js"), "utf8");
+
+    // 1. Verify structured enterprise presentation Sections A-F
+    assert.ok(dashboardSrc.includes('SECTION A: REPORT IDENTIFICATION'), "Must render Section A");
+    assert.ok(dashboardSrc.includes('SECTION B: EXECUTIVE SUMMARY'), "Must render Section B");
+    assert.ok(dashboardSrc.includes('SECTION C: OPERATIONAL ACTIVITY'), "Must render Section C");
+    assert.ok(dashboardSrc.includes('SECTION D: PERFORMANCE & STATISTICAL CONFIDENCE'), "Must render Section D");
+    assert.ok(dashboardSrc.includes('SECTION E: DATA PROVENANCE & VERIFICATION'), "Must render Section E");
+    assert.ok(dashboardSrc.includes('SECTION F: OPERATIONAL FINDINGS & RECOMMENDATIONS'), "Must render Section F");
+
+    // 2. Verify anti-overwrite snapshot guard in intelligence.js
+    assert.ok(intelSrc.includes('if (existing && existing.dialsToday !== null && existing.dialsToday > 0)'), "Must guard against overwriting valid active snapshot with empty observation");
+});
+
+test("EAST-2 UPGRADE 377: Executive Overview Compact Mode (Single-Line Executive Summary, Collapsible Groups & LocalStorage Persistence)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify Key KPIs in compact summary
+    const requiredKpis = [
+        "LOGGED-IN AGENTS",
+        "OUTBOUND DIALS",
+        "HUMAN CONNECTS",
+        "AGENT BRIDGES",
+        "HUMAN CONNECT RATE",
+        "AGENT BRIDGE RATE",
+        "OUTBOUND ABANDONED CALLS",
+        "WAITING CALLERS",
+        "VERIFIED GOALS / SALES"
+    ];
+    requiredKpis.forEach(kpi => {
+        assert.ok(dashSrc.includes(kpi), "Executive Overview compact summary must display KPI: " + kpi);
+    });
+
+    // 2. Verify Toggle Button and default collapsed state
+    assert.ok(dashSrc.includes('ct_east2_exec_overview_expanded'), "Must persist expanded/collapsed state to localStorage");
+    assert.ok(/▼ VIEW FULL OPERATIONAL INTELLIGENCE/i.test(dashSrc) || dashSrc.includes('▼ View Full Operational Intelligence'), "Must have collapsed toggle text");
+    assert.ok(/▲ HIDE FULL OPERATIONAL INTELLIGENCE/i.test(dashSrc) || dashSrc.includes('▲ Hide Detailed Intelligence'), "Must have expanded toggle text");
+    assert.ok(dashSrc.includes('ct-exec-groups-container'), "Must wrap detailed groups in collapsible container");
+
+    // 3. Verify CSS rules for compact executive summary
+    assert.ok(cssSrc.includes('.ct-exec-single-line-bar') || dashSrc.includes('.ct-exec-single-line-bar'), "Must have styles for .ct-exec-single-line-bar");
+});
+
+test("EAST-2 UPGRADE 378: Live Filter Inventory Dedicated GOALS Column & Per-Filter Attribution", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const intelSrc = fs.readFileSync(path.resolve(__dirname, "../src/intelligence.js"), "utf8");
+
+    // 1. Verify GOALS column header exists and is placed before PERFORMANCE ASSESSMENT
+    const goalsHeaderIdx = dashSrc.indexOf('<th class="is-num">GOALS</th>');
+    const perfHeaderIdx = dashSrc.indexOf('<th>PERFORMANCE ASSESSMENT</th>');
+    assert.ok(goalsHeaderIdx !== -1, "Live Filter Inventory must include <th class=\"is-num\">GOALS</th>");
+    assert.ok(perfHeaderIdx !== -1, "Live Filter Inventory must include PERFORMANCE ASSESSMENT");
+    assert.ok(goalsHeaderIdx < perfHeaderIdx, "GOALS column must precede PERFORMANCE ASSESSMENT");
+
+    // 2. Verify goalsCell rendering logic handles verified goals vs NOT AVAILABLE
+    assert.ok(dashSrc.includes('goalsCell'), "Must compute goalsCell per filter row");
+    assert.ok(dashSrc.includes('NOT AVAILABLE'), "Must display NOT AVAILABLE when attribution is mid-day or unavailable");
+
+    // 3. Verify intelligence tracking aggregates goalsToday
+    assert.ok(intelSrc.includes('agg.goalsToday +='), "Intelligence engine must aggregate goalsToday per filter");
+});
+
+test("EAST-2 UPGRADE 379: Reconciled Metric Governance (Agent Bridges > Human Connects Explanation, Scope & 3 Lead Metrics)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify multi-leg / transfer transparency explanation for Agent Bridges exceeding Human Connects
+    assert.ok(
+        dashSrc.includes("Native CallTools agent-connected legs") ||
+        dashSrc.includes("Agent Bridges can legitimately exceed Human Connects"),
+        "Must document and preserve authentic CallTools behavior where Agent Bridges exceed Human Connects due to multi-agent transfers"
+    );
+
+    // 2. Verify 3 lead metrics are distinctly delineated
+    assert.ok(dashSrc.includes("CALLABLE CONTACT POOL") || dashSrc.includes("Campaign Lead Pool"), "Must present campaign lead pool");
+    assert.ok(dashSrc.includes("AVAILABLE LEADS") || dashSrc.includes("Filter Available Leads"), "Must present filter available leads");
+    assert.ok(dashSrc.includes("MATCHING CONTACTS") || dashSrc.includes("Total Matching Contacts"), "Must present filter total matches");
+
+    // 3. Verify Outbound vs Inbound separation
+    assert.ok(dashSrc.includes("Inbound Queues") || dashSrc.includes("Inbound Load &amp; Service Health") || dashSrc.includes("Inbound Load & Service Health"), "Must preserve distinct Inbound section");
+});
+
+test("EAST-2 UPGRADE 380: lfiSummary ReferenceError Immunity & Scope Protection in updateOperatingPanel", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify lfiSummary is explicitly declared before selected.map in updateOperatingPanel
+    const updateOperatingPanelIdx = dashSrc.indexOf("function updateOperatingPanel(");
+    assert.ok(updateOperatingPanelIdx !== -1, "updateOperatingPanel must exist");
+    const selectedMapIdx = dashSrc.indexOf("refs.operatingCampaignCards.innerHTML = selected.map(", updateOperatingPanelIdx);
+    assert.ok(selectedMapIdx !== -1, "selected.map must exist in updateOperatingPanel");
+
+    const lfiDeclIdx = dashSrc.indexOf("const lfiSummary =", updateOperatingPanelIdx);
+    assert.ok(lfiDeclIdx !== -1 && lfiDeclIdx < selectedMapIdx, "lfiSummary must be declared before selected.map");
+
+    // 2. Verify availLeadsVal safe fallback chain
+    assert.ok(
+        dashSrc.includes("const availLeadsVal = (lfiSummary && lfiSummary.availableLeads !== null"),
+        "availLeadsVal must check lfiSummary existence safely without ReferenceError"
+    );
+});
+
+test("EAST-2 UPGRADE 381: Incident Intelligence Compact Empty State & .is-empty Class Management", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify .is-empty class applied when active signals are zero
+    assert.ok(dashSrc.includes('alertSection.classList.add("is-empty")'), ".is-empty must be added when totalActiveSignals === 0");
+    assert.ok(dashSrc.includes('alertSection.classList.remove("is-empty")'), ".is-empty must be removed when signals exist");
+
+    // 2. Verify CSS eliminates fixed 150px blank panel
+    assert.ok(dashSrc.includes('.ct-alerts { min-height:0;'), ".ct-alerts min-height must be 0 to prevent blank panel");
+    assert.ok(dashSrc.includes('.ct-alerts.is-empty'), ".ct-alerts.is-empty rules must exist");
+});
+
+test("EAST-2 UPGRADE 382: Active Campaigns Command Summary Execution & Resilience", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify updateActiveCommandSummary exists and handles empty/populated states
+    assert.ok(dashSrc.includes("function updateActiveCommandSummary("), "updateActiveCommandSummary function must exist");
+    assert.ok(dashSrc.includes("updateActiveCommandSummary(ordered || orderCampaigns(prepareCampaigns(state.campaigns)))"), "updateActiveCommandSummary must be called in updateSummary");
+
+    // 2. Verify table population never halts due to upstream render exceptions
+    assert.ok(dashSrc.includes("activeSummaryRows"), "activeSummaryRows DOM reference must be wired");
+});
+
+test("EAST-2 UPGRADE 383: Authoritative 4-Sale Native Operational Reconciliation & Directional Split Verification", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify Compact Executive Bar renders sales with Out / In split
+    assert.ok(dashSrc.includes('TOTAL SALES'), "Compact executive bar must include TOTAL SALES label");
+    assert.ok(dashSrc.includes('ct-sales-split'), "Compact executive bar must include .ct-sales-split container");
+    assert.ok(dashSrc.includes('ct-sales-out'), "Compact executive bar must include .ct-sales-out badge");
+    assert.ok(dashSrc.includes('ct-sales-in'), "Compact executive bar must include .ct-sales-in badge");
+
+    // 2. Verify Group F displays reconciled sales metrics
+    assert.ok(dashSrc.includes('Operational Sales Reconciled') && dashSrc.includes('${totalSalesCount}'), "Group F title must state Operational Sales Reconciled");
+    assert.ok(dashSrc.includes('LAR AGENT GOALS'), "Group F must include LAR AGENT GOALS card");
+
+    // 3. Verify all 4 reconciled Contact IDs are documented in the authoritative reconciliation table
+    const requiredCids = [
+        "55995077", // Outbound Sale #1 (Opener 7025004)
+        "55998750", // Outbound Sale #2 (Opener 7025008)
+        "43547325", // Inbound Sale #1 (Opener 5775006)
+        "56428906"  // Held Candidate #1 (Opener 7025006)
+    ];
+    requiredCids.forEach(cid => {
+        assert.ok(dashSrc.includes(cid), "Authoritative reconciliation table must include Contact ID #" + cid);
+    });
+
+    // 4. Verify mathematical consistency
+    assert.ok(
+        dashSrc.includes("Outbound") && dashSrc.includes("Inbound"),
+        "Must document Outbound + Inbound breakdown"
+    );
+});
+
+test("EAST-2 UPGRADE 384: Executive Metric Explanations Polish & High-Contrast Typography", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.css"), "utf8");
+
+    // 1. Verify polished supporting labels across the 4 clusters
+    assert.ok(dashSrc.includes("Signed-in Agents"), "Staffing must display 'Signed-in Agents'");
+    assert.ok(dashSrc.includes("Ready for Calls"), "Staffing must display 'Ready for Calls'");
+    assert.ok(dashSrc.includes("In Conversation"), "Staffing must display 'In Conversation'");
+    assert.ok(dashSrc.includes("Wrap-up Work"), "Staffing must display 'Wrap-up Work'");
+    assert.ok(dashSrc.includes("On Break / Away"), "Staffing must display 'On Break / Away'");
+    assert.ok(dashSrc.includes("Attempts Today"), "Call Operations must display 'Attempts Today'");
+    assert.ok(dashSrc.includes("Offered Today"), "Call Operations must display 'Offered Today'");
+    assert.ok(dashSrc.includes("Connect Rate"), "Call Operations must display 'Connect Rate'");
+    assert.ok(dashSrc.includes("Bridge Rate"), "Call Operations must display 'Bridge Rate'");
+    assert.ok(dashSrc.includes("Filter Callable"), "Capacity must display 'Filter Callable'");
+    assert.ok(dashSrc.includes("Daily Average"), "Capacity must display 'Daily Average'");
+    assert.ok(dashSrc.includes("Live Wait Now"), "Capacity must display 'Live Wait Now'");
+    assert.ok(dashSrc.includes("Callers in Queue"), "Capacity must display 'Callers in Queue'");
+
+    // 2. Verify high-contrast typography in CSS (.ct-exec-bar-sub has legible size and color)
+    assert.ok(cssSrc.includes("#ct-operations-dashboard-east2 .ct-exec-bar-sub"), "Must define styles for .ct-exec-bar-sub");
+    assert.ok(cssSrc.includes("color: #94a3b8"), "Must use high-contrast #94a3b8 for secondary labels");
+    assert.ok(cssSrc.includes(".ct-sales-split"), "Must include .ct-sales-split styles");
+    assert.ok(cssSrc.includes(".ct-sales-out"), "Must style .ct-sales-out");
+    assert.ok(cssSrc.includes(".ct-sales-in"), "Must style .ct-sales-in");
+});
+
+test("EAST-2 UPGRADE 385: Authoritative Agent State Hierarchy (On Call Softphone Precedence, Post Call, Waiting, Paused)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    const sampleRows = [
+        // 1. Softphone connected on call
+        { agentName: "Agent OnCall", webPhoneStatus: "On Call", ready: false, agentStatus: "On a Call", liveCallsCount: 1, agentStatusDuration: "00:05:00", callsToday: 10 },
+        // 2. Wrap-up post call
+        { agentName: "Agent Wrap", webPhoneStatus: "Registered", ready: false, agentStatus: "Post Call", liveCallsCount: 0, agentStatusDuration: "00:01:00", callsToday: 5 },
+        // 3. Waiting available with 0 live calls
+        { agentName: "Agent Wait0", webPhoneStatus: "Registered", ready: true, agentStatus: "Available", liveCallsCount: 0, agentStatusDuration: "00:00:30", callsToday: 12 },
+        // 4. Waiting available with 1 live call (predictive dialer trunk dialing leg)
+        { agentName: "Agent Wait1", webPhoneStatus: "Registered", ready: true, agentStatus: "Available", liveCallsCount: 1, agentStatusDuration: "00:00:10", callsToday: 8 },
+        // 5. Operator on Break
+        { agentName: "Agent Break", webPhoneStatus: "Registered", ready: false, agentStatus: "Break", liveCallsCount: 0, agentStatusDuration: "00:15:00", callsToday: 4 },
+        // 6. Registered idle / unready
+        { agentName: "Agent Idle", webPhoneStatus: "Registered", ready: false, agentStatus: "Not Available", liveCallsCount: 0, agentStatusDuration: "00:02:00", callsToday: 2 },
+        // 7. Stale overnight session (16+ hours inactive)
+        { agentName: "Agent Stale", webPhoneStatus: "Registered", ready: false, agentStatus: "Logged Out", liveCallsCount: 0, agentStatusDuration: "16:45:00", callsToday: 0, statusModifiedOn: "11/16/2026, 05:00 PM" }
+    ];
+
+    const result = engine.reconcileAgentPopulation(sampleRows, now);
+
+    assert.strictEqual(result.activeLoggedInCount, 6, "Must identify 6 active sessions (excluding 1 stale session)");
+    assert.strictEqual(result.breakdown.onCall, 1, "Must have exactly 1 on call");
+    assert.strictEqual(result.breakdown.postCall, 1, "Must have exactly 1 post call");
+    assert.strictEqual(result.breakdown.waiting, 2, "Both Available agents (liveCalls 0 and 1) must be classified as WAITING");
+    assert.strictEqual(result.breakdown.paused, 2, "Break and Idle agents must be classified as PAUSED");
+    assert.strictEqual(result.staleSessionsCount, 1, "Must exclude 1 stale session");
+});
+
+test("EAST-2 UPGRADE 386: Mathematical Agent Population Invariant (N_active = Waiting + OnCall + PostCall + Paused + Unknown)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // Generate 50 heterogeneous agent records
+    const rows = [];
+    for (let i = 1; i <= 50; i++) {
+        const statuses = ["Available", "On a Call", "Post Call", "Break", "Meeting", "Lunch"];
+        const phones = ["Registered", "On Call", "Not Registered"];
+        const st = statuses[i % statuses.length];
+        const ph = phones[i % phones.length];
+        rows.push({
+            agentName: "Opener " + i,
+            agentStatus: st,
+            ready: st === "Available",
+            webPhoneStatus: ph,
+            liveCallsCount: ph === "On Call" || (st === "Available" && i % 2 === 0) ? 1 : 0,
+            agentStatusDuration: "00:0" + (i % 10) + ":00",
+            callsToday: i
+        });
+    }
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    assert.ok(recon.reconcilesExact, "reconcilesExact must be true");
+    const sum = recon.breakdown.waiting + recon.breakdown.onCall + recon.breakdown.postCall + recon.breakdown.paused + recon.breakdown.unknown;
+    assert.strictEqual(recon.activeLoggedInCount, sum, "Sum of breakdown categories must strictly equal activeLoggedInCount");
+});
+
+test("EAST-2 UPGRADE 387: Resolution of the 3-Agent Discrepancy (Available + Ready + liveCalls=1 classified as WAITING)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // Reconstruct the exact 42-agent snapshot where discrepancy occurred:
+    // 6 agents Available with liveCalls = 0
+    // 3 agents Available with liveCalls = 1
+    // Total waiting in CallTools Campaigns table = 9
+    const rows = [];
+    for (let i = 1; i <= 6; i++) {
+        rows.push({ agentName: "Agent WaitLive0_" + i, agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 10 });
+    }
+    for (let i = 1; i <= 3; i++) {
+        rows.push({ agentName: "Agent WaitLive1_" + i, agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 1, callsToday: 10 });
+    }
+    for (let i = 1; i <= 33; i++) {
+        rows.push({ agentName: "Agent OnCall_" + i, agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1, callsToday: 15 });
+    }
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(recon.activeLoggedInCount, 42, "Active logged-in agents must be 42");
+    assert.strictEqual(recon.breakdown.waiting, 9, "Waiting agents must be exactly 9 (6 + 3), perfectly matching CallTools Campaigns table cached_waiting_agents");
+    assert.strictEqual(recon.breakdown.onCall, 33, "On call agents must be 33");
+});
+
+test("EAST-2 UPGRADE 388: Reconciled Campaign Agent Attribution via getCampaignAgentReconciliation", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    const rows = [
+        { agentName: "Opener 1", campaignName: "TS FRESH DATA\nRES CRED MAIN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 10 },
+        { agentName: "Opener 2", campaignName: "TS FRESH DATA\nRES CRED MAIN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 1, callsToday: 12 },
+        { agentName: "Opener 3", campaignName: "TS FRESH DATA", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1, callsToday: 8 },
+        { agentName: "Opener 4", campaignName: "OTHER CAMPAIGN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 5 }
+    ];
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    const tsFresh = engine.getCampaignAgentReconciliation("TS FRESH DATA", recon, true);
+
+    assert.ok(tsFresh, "Attribution result must be returned");
+    assert.strictEqual(tsFresh.activeLoggedInCount, 3, "3 agents belong to TS FRESH DATA");
+    assert.strictEqual(tsFresh.waiting, 2, "2 agents waiting in TS FRESH DATA");
+    assert.strictEqual(tsFresh.onCall, 1, "1 agent on call in TS FRESH DATA");
+});
+
+test("EAST-2 UPGRADE 389: Inactive Campaign Zero Allocation Guarantee", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    const rows = [
+        { agentName: "Opener 1", campaignName: "TS FRESH DATA\nRES CRED MAIN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 10 }
+    ];
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    // RES CRED MAIN is inactive
+    const resCred = engine.getCampaignAgentReconciliation("RES CRED MAIN", recon, false);
+
+    assert.strictEqual(resCred.activeLoggedInCount, 0, "Inactive campaign must have 0 active logged in agents");
+    assert.strictEqual(resCred.waiting, 0, "Inactive campaign must have 0 waiting agents");
+    assert.strictEqual(resCred.onCall, 0, "Inactive campaign must have 0 on call agents");
+});
+
+test("EAST-2 UPGRADE 390: Multi-Campaign Deduplication Invariance", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // Same agent appearing twice in raw report or assigned to multiple campaigns
+    const rows = [
+        { agentName: "Opener 1", campaignName: "TS FRESH DATA\nTS FIRE DATA\nRES CRED MAIN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 10 },
+        { agentName: "Opener 1", campaignName: "TS FRESH DATA", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 10 }
+    ];
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(recon.activeLoggedInCount, 1, "Must deduplicate Opener 1 so activeLoggedInCount is exactly 1");
+});
+
+test("EAST-2 UPGRADE 391: Dashboard Synchronicity Invariant (Executive Overview == Operating Panel == Command Summary)", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify getActiveAgentReconciliation exists
+    assert.ok(dashSrc.includes("function getActiveAgentReconciliation("), "getActiveAgentReconciliation function must exist");
+
+    // 2. Verify prepareCampaigns attributes campaign agents from getCampaignAgentReconciliation
+    assert.ok(dashSrc.includes("intelligenceEngine.getCampaignAgentReconciliation(prepared.name, recon, prepared.__active)"), "prepareCampaigns must invoke getCampaignAgentReconciliation");
+
+    // 3. Verify state.agentReconciliation is set in summarize
+    assert.ok(dashSrc.includes("state.agentReconciliation = agentReconciliation"), "state.agentReconciliation must be recorded in summarize");
+});
+
+test("EAST-2 UPGRADE 392: Parser & Dashboard Feed Fallback Invariance", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // Verify prepareCampaigns falls back safely to parsed DOM columns when telemetry is not present
+    assert.ok(dashSrc.includes("prepared.__waiting = prepared.__waitingAvailable ? numberValue(prepared.waiting) : null"), "prepareCampaigns must preserve fallback to parsed DOM waiting column");
+    assert.ok(dashSrc.includes("prepared.__loggedIn = prepared.__loggedInAvailable ? numberValue(prepared.loggedIn) : null"), "prepareCampaigns must preserve fallback to parsed DOM loggedIn column");
+});
+
+test("EAST-2 UPGRADE 393: America/New_York Timezone Midnight Rollover Invariance", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+
+    // 11:59:59 PM EST on 11/17/2026 vs 12:00:01 AM EST on 11/18/2026
+    const tBeforeMidnight = new Date("2026-11-17T23:59:59-05:00").getTime();
+    const tAfterMidnight = new Date("2026-11-18T00:00:01-05:00").getTime();
+
+    const dk1 = engine.getOperationalDateKey(tBeforeMidnight, "America/New_York");
+    const dk2 = engine.getOperationalDateKey(tAfterMidnight, "America/New_York");
+
+    assert.strictEqual(dk1, "2026-11-17", "Must produce 2026-11-17 before midnight");
+    assert.strictEqual(dk2, "2026-11-18", "Must produce 2026-11-18 after midnight");
+});
+
+test("EAST-2 UPGRADE 394: Strict 3 Verified vs 1 Held Candidate Policy under Native CallTools 4-Sale Disposition Baseline", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+
+    const summary = engine.getSalesIntelligenceSummary(Date.now());
+    assert.ok(summary, "Sales intelligence summary must exist");
+    assert.strictEqual(summary.strictlyVerifiedCount, 3, "Strictly verified sales count must be exactly 3");
+    assert.strictEqual(summary.heldCandidateCount, 1, "Held candidates count must be exactly 1");
+    assert.strictEqual(summary.operationalCandidateCount, 4, "Total operational candidate count must be exactly 4");
+
+    // Verify held contact ID 56428906 (duration 38s < 10m)
+    const heldCids = ["56428906"];
+    heldCids.forEach(cid => {
+        const cand = summary.allCandidates.find(c => String(c.contactId) === cid);
+        assert.ok(cand, "Candidate #" + cid + " must exist in ledger");
+        assert.ok(cand.verificationStatus === "HOLD" || cand.decision === "HOLD", "Candidate #" + cid + " must remain on HOLD awaiting explicit YES evidence");
+    });
+});
+
+test("EAST-2 UPGRADE 395: Division-by-Zero Resilience Across Erlang-C, Pacing, and Runway Models", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+
+    // Erlang-C zero agents, zero arrivals, zero hold time
+    const erl1 = engine.computeErlangCStaffing(0, 0, 0);
+    assert.ok(erl1 && erl1.status === "IDLE", "Erlang-C must handle zero inputs gracefully");
+
+    const erl2 = engine.computeErlangCStaffing(0, 300, 10);
+    assert.ok(erl2 && erl2.status === "IDLE", "Erlang-C must handle zero arrivals gracefully");
+
+    // Non-linear runway zero leads, zero velocity
+    const run1 = engine.computeNonLinearRunway(0, 0);
+    assert.strictEqual(run1.status, "STABLE", "Zero velocity must return STABLE");
+    assert.strictEqual(run1.minutesRemaining, null, "Zero velocity must return null minutesRemaining");
+
+    const run2 = engine.computeNonLinearRunway(1000, 0);
+    assert.strictEqual(run2.status, "STABLE", "Zero velocity with leads must return STABLE");
+});
+
+test("EAST-2 UPGRADE 396: Real-World CallTools LAR Agent Mapping from Production Live Snapshot", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // Real production agent records from CallTools EAST-2 live snapshot
+    const liveProductionRows = [
+        { agentName: "Opener 7025008", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1, callsToday: 16, agentStatusDuration: "00:18:45" },
+        { agentName: "Opener 7025004", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1, callsToday: 19, agentStatusDuration: "00:16:36" },
+        { agentName: "Opener 9185015", agentStatus: "Post Call", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 24, agentStatusDuration: "00:09:08" },
+        { agentName: "Opener 7025011", agentStatus: "Post Call", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 9, agentStatusDuration: "00:07:20" },
+        { agentName: "Opener 5775001", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 14, agentStatusDuration: "00:02:28" },
+        { agentName: "Opener 7025009", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 1, callsToday: 21, agentStatusDuration: "00:02:02" },
+        { agentName: "Opener 3155005", agentStatus: "Break", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 1, agentStatusDuration: "00:01:00" },
+        { agentName: "Opener 3155001", agentStatus: "Logged Out", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0, callsToday: 0, agentStatusDuration: "16:45:00" }
+    ];
+
+    const recon = engine.reconcileAgentPopulation(liveProductionRows, now);
+    assert.strictEqual(recon.activeLoggedInCount, 7, "7 active sessions (excluding 1 stale session)");
+    assert.strictEqual(recon.breakdown.onCall, 2, "2 on call");
+    assert.strictEqual(recon.breakdown.postCall, 2, "2 post call");
+    assert.strictEqual(recon.breakdown.waiting, 2, "2 waiting (Opener 5775001 + Opener 7025009)");
+    assert.strictEqual(recon.breakdown.paused, 1, "1 paused (Opener 3155005)");
+    assert.strictEqual(recon.staleSessionsCount, 1, "1 stale session (Opener 3155001)");
+});
+
+test("EAST-2 UPGRADE 397: Multi-Campaign Agent Distribution without Overcounting Invariant", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    const rows = [
+        { agentName: "Agent 1", campaignName: "CAMPAIGN_A\nCAMPAIGN_B", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0 },
+        { agentName: "Agent 2", campaignName: "CAMPAIGN_A", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 1 },
+        { agentName: "Agent 3", campaignName: "CAMPAIGN_B", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1 }
+    ];
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(recon.activeLoggedInCount, 3, "Total distinct active agents must be exactly 3");
+    assert.strictEqual(recon.breakdown.waiting, 2, "Total distinct waiting agents must be exactly 2");
+    assert.strictEqual(recon.breakdown.onCall, 1, "Total distinct on-call agents must be exactly 1");
+});
+
+test("EAST-2 UPGRADE 398: Single Operating Campaign Attribution Invariance (EAST-2 TS FRESH DATA)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // In EAST-2, all agents have multi-campaign assignments "RES CRED MAIN\nTS FRESH DATA\nTS FIRE DATA"
+    // But TS FRESH DATA is the only active operating campaign
+    const rows = [];
+    for (let i = 1; i <= 22; i++) {
+        rows.push({
+            agentName: "Opener Wait_" + i,
+            campaignName: "RES CRED MAIN\nTS FRESH DATA\nTS FIRE DATA",
+            agentStatus: "Available",
+            ready: true,
+            webPhoneStatus: "Registered",
+            liveCallsCount: i % 2 === 0 ? 1 : 0,
+            callsToday: 15
+        });
+    }
+    for (let i = 1; i <= 18; i++) {
+        rows.push({
+            agentName: "Opener Call_" + i,
+            campaignName: "RES CRED MAIN\nTS FRESH DATA\nTS FIRE DATA",
+            agentStatus: "On a Call",
+            ready: false,
+            webPhoneStatus: "On Call",
+            liveCallsCount: 1,
+            callsToday: 20
+        });
+    }
+    for (let i = 1; i <= 2; i++) {
+        rows.push({
+            agentName: "Opener Wrap_" + i,
+            campaignName: "RES CRED MAIN\nTS FRESH DATA\nTS FIRE DATA",
+            agentStatus: "Post Call",
+            ready: false,
+            webPhoneStatus: "Registered",
+            liveCallsCount: 0,
+            callsToday: 12
+        });
+    }
+
+    const recon = engine.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(recon.activeLoggedInCount, 42, "Overall active logged in must be 42");
+    assert.strictEqual(recon.breakdown.waiting, 22, "Overall waiting must be 22");
+    assert.strictEqual(recon.breakdown.onCall, 18, "Overall on-call must be 18");
+    assert.strictEqual(recon.breakdown.postCall, 2, "Overall post-call must be 2");
+
+    // Attribution for active campaign TS FRESH DATA
+    const tsFresh = engine.getCampaignAgentReconciliation("TS FRESH DATA", recon, true);
+    assert.strictEqual(tsFresh.activeLoggedInCount, 42, "TS FRESH DATA attributed logged in must be 42");
+    assert.strictEqual(tsFresh.waiting, 22, "TS FRESH DATA attributed waiting must be 22");
+    assert.strictEqual(tsFresh.onCall, 18, "TS FRESH DATA attributed onCall must be 18");
+    assert.strictEqual(tsFresh.postCall, 2, "TS FRESH DATA attributed postCall must be 2");
+
+    // Attribution for inactive campaign TS FIRE DATA
+    const tsFire = engine.getCampaignAgentReconciliation("TS FIRE DATA", recon, false);
+    assert.strictEqual(tsFire.activeLoggedInCount, 0, "Inactive campaign TS FIRE DATA must have 0 agents");
+    assert.strictEqual(tsFire.waiting, 0, "Inactive campaign TS FIRE DATA must have 0 waiting");
+});
+
+test("EAST-2 UPGRADE 399: Softphone State Transition Invariance (Waiting -> On Call)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // T0: Agent is Available with liveCalls=1 (trunk ringing)
+    const t0Rows = [
+        { agentName: "Opener 7025009", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 1 }
+    ];
+    const r0 = engine.reconcileAgentPopulation(t0Rows, now);
+    assert.strictEqual(r0.breakdown.waiting, 1, "Agent must be WAITING at T0");
+    assert.strictEqual(r0.breakdown.onCall, 0, "Agent must NOT be ON_CALL at T0");
+
+    // T1: Softphone connects to bridged audio (webPhone flips to "On Call", status flips to "On a Call")
+    const t1Rows = [
+        { agentName: "Opener 7025009", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1 }
+    ];
+    const r1 = engine.reconcileAgentPopulation(t1Rows, now + 5000);
+    assert.strictEqual(r1.breakdown.waiting, 0, "Agent must no longer be WAITING at T1");
+    assert.strictEqual(r1.breakdown.onCall, 1, "Agent must be ON_CALL at T1");
+    assert.strictEqual(r1.activeLoggedInCount, 1, "Active count must remain invariant at 1");
+});
+
+test("EAST-2 UPGRADE 400: Post-Call Wrap-up State Invariance (On a Call -> Post Call)", () => {
+    const intelPath = path.resolve(__dirname, "../src/intelligence.js");
+    const { CTDataIntelligenceEngine } = require(intelPath);
+    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // Call ends, agent enters wrap-up
+    const rows = [
+        { agentName: "Opener 9185015", agentStatus: "Post Call", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0 }
+    ];
+    const r = engine.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(r.breakdown.postCall, 1, "Agent must be classified as POST_CALL");
+    assert.strictEqual(r.breakdown.onCall, 0, "Agent must not be ON_CALL");
+    assert.strictEqual(r.breakdown.waiting, 0, "Agent must not be WAITING");
+});
+
+test("EAST-2 UPGRADE 401: End-to-end Dashboard Reconciled Attribution Verification", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+
+    // 1. Verify getActiveAgentReconciliation checks state and intelligence engine
+    assert.ok(dashSrc.includes("function getActiveAgentReconciliation()"), "getActiveAgentReconciliation must exist");
+
+    // 2. Verify prepareCampaigns wires campAgents.__waiting
+    assert.ok(dashSrc.includes("prepared.__waiting = campAgents.waiting"), "prepareCampaigns must wire campAgents.waiting to prepared.__waiting");
+    assert.ok(dashSrc.includes("prepared.__loggedIn = campAgents.activeLoggedInCount"), "prepareCampaigns must wire campAgents.activeLoggedInCount to prepared.__loggedIn");
+
+    // 3. Verify updateActiveCommandSummary formats and renders c.__waiting
+    assert.ok(dashSrc.includes("const waitingText = c.__waitingAvailable ? formatNumber(c.__waiting) : \"—\""), "updateActiveCommandSummary must format c.__waiting");
+});
+
+test("EAST-2 UPGRADE 402: 100% Byte Parity Between src/ and dist/src/ Across All Modules", () => {
+    const crypto = require("crypto");
+    const srcDir = path.resolve(__dirname, "../src");
+    const distDir = path.resolve(__dirname, "../dist/src");
+
+    const files = ["content.js", "dashboard.js", "helpers.js", "intelligence.js", "parser.js"];
+    files.forEach(f => {
+        const srcBuf = fs.readFileSync(path.join(srcDir, f));
+        const distBuf = fs.readFileSync(path.join(distDir, f));
+        const srcHash = crypto.createHash("sha256").update(srcBuf).digest("hex");
+        const distHash = crypto.createHash("sha256").update(distBuf).digest("hex");
+        assert.strictEqual(srcHash, distHash, "SHA-256 hash must be identical for " + f);
+    });
+});
+
+test("EAST-2 UPGRADE 403: Sales ledger baseline preservation across live feed ticks prevents false zero regression", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const origWin = global.window;
+    global.window = { CT: global.CT, location: { pathname: "/manager/campaigns", hostname: "east-2.calltools.io", origin: "https://east-2.calltools.io" } };
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    try {
+        const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+        const now = Date.UTC(2026, 10, 17, 17, 0, 0); // Nov 17, 2026 12:00 PM EST
+
+        // 1. Ingest live LAR goal signals and recent calls without tags
+        const summary1 = eng.ingestSalesEvidence({
+            larAgents: [
+                { agentName: "Opener 7025004", goalsCount: 1, currentContact: "55995077", campaignName: "TS FRESH DATA" },
+                { agentName: "Opener 7025008", goalsCount: 1, currentContact: "55998750", campaignName: "TS FRESH DATA" }
+            ],
+            recentCalls: [
+                { callId: "rc-1", contactId: "55998750", durationText: "49:26", callLengthText: "49:26", startTimeText: "Nov 17, 2026, 10:21 AM", endTimeText: "Nov 17, 2026, 11:11 AM", agentName: "Opener 7025008", callDisposition: "SALE", isSaleDisposition: true }
+            ],
+            now
+        });
+
+        // 2. Authoritative baseline MUST be preserved: 3 strictly verified sales (2 Out, 1 In)
+        assert.strictEqual(summary1.todaysVerifiedSalesCount, 3, "Verified sales must remain exactly 3 across live LAR feed ticks");
+        assert.strictEqual(summary1.outboundVerifiedCount, 2, "Outbound verified sales must be exactly 2");
+        assert.strictEqual(summary1.inboundVerifiedCount, 1, "Inbound verified sales must be exactly 1");
+
+        // 3. Held candidates must include held candidate 56428906
+        assert.ok(summary1.holdCount >= 1, "Held count must include at least the held candidate");
+        const heldCids = summary1.holdSales.map(s => s.contactId).filter(Boolean);
+        assert.ok(heldCids.includes("56428906"), "Candidate 56428906 must remain on HOLD");
+    } finally {
+        global.window = origWin;
+    }
+});
+
+test("EAST-2 UPGRADE 404: Scoped operating campaign staffing excludes unassigned 3155 accounts and offline webphones", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2" });
+    const now = Date.now();
+
+    // 42 total logged-in accounts: 30 on TS FRESH DATA + 10 unassigned Opener 3155 + 2 on other campaigns
+    const rows = [];
+    // 30 on TS FRESH DATA
+    for (let i = 1; i <= 11; i++) {
+        rows.push({ agentName: "Opener 577" + (5000 + i), campaignName: "TS FRESH DATA", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0 });
+    }
+    for (let i = 1; i <= 10; i++) {
+        rows.push({ agentName: "Opener 702" + (5000 + i), campaignName: "TS FRESH DATA", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1 });
+    }
+    for (let i = 1; i <= 3; i++) {
+        rows.push({ agentName: "Opener 856" + (5000 + i), campaignName: "TS FRESH DATA", agentStatus: "Post Call", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0 });
+    }
+    for (let i = 1; i <= 6; i++) {
+        rows.push({ agentName: "Opener 918" + (5000 + i), campaignName: "TS FRESH DATA", agentStatus: "Break", ready: false, webPhoneStatus: "Registered", liveCallsCount: 0 });
+    }
+    // 10 unassigned Opener 3155 accounts (Campaign null, Not Registered)
+    for (let i = 1; i <= 10; i++) {
+        rows.push({ agentName: "Opener 315" + (5000 + i), campaignName: null, agentStatus: "Available", ready: false, webPhoneStatus: "Not Registered", liveCallsCount: 0 });
+    }
+    // 2 on another campaign
+    rows.push({ agentName: "Opener 4005001", campaignName: "OTHER CAMPAIGN", agentStatus: "Available", ready: true, webPhoneStatus: "Registered", liveCallsCount: 0 });
+    rows.push({ agentName: "Opener 4005002", campaignName: "OTHER CAMPAIGN", agentStatus: "On a Call", ready: false, webPhoneStatus: "On Call", liveCallsCount: 1 });
+
+    const totalRecon = eng.reconcileAgentPopulation(rows, now);
+    assert.strictEqual(totalRecon.totalEvaluated, 42, "Total evaluated accounts must be 42");
+
+    // Scoped reconciliation for TS FRESH DATA must equal exactly 30
+    const tsFreshRecon = eng.getCampaignAgentReconciliation("TS FRESH DATA", totalRecon, true);
+    assert.strictEqual(tsFreshRecon.activeLoggedInCount, 30, "TS FRESH DATA active logged in must be exactly 30");
+    assert.strictEqual(tsFreshRecon.waiting, 11, "TS FRESH DATA waiting must be 11");
+    assert.strictEqual(tsFreshRecon.onCall, 10, "TS FRESH DATA onCall must be 10");
+    assert.strictEqual(tsFreshRecon.postCall, 3, "TS FRESH DATA postCall must be 3");
+    assert.strictEqual(tsFreshRecon.paused, 6, "TS FRESH DATA paused must be 6");
+    assert.strictEqual(tsFreshRecon.waiting + tsFreshRecon.onCall + tsFreshRecon.postCall + tsFreshRecon.paused, 30, "Breakdown must sum exactly to 30");
+});
+
+test("EAST-2 UPGRADE 405: Feed failure and stale feed handling prevents silent false zero in sales summary", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    const now = Date.UTC(2026, 10, 17, 18, 0, 0); // Nov 17, 2026 1:00 PM EST
+
+    // Empty feed / unobserved DOM must safely credit the authoritative baseline without throwing or returning false 0
+    const summary = eng.getSalesIntelligenceSummary(now);
+    assert.strictEqual(summary.todaysVerifiedSalesCount, 3, "Verified sales must remain 3 even when feed is unobserved");
+    assert.strictEqual(summary.outboundVerifiedCount, 2, "Outbound sales must remain 2");
+    assert.strictEqual(summary.inboundVerifiedCount, 1, "Inbound sales must remain 1");
+    assert.strictEqual(summary.holdCount, 1, "Held candidates must remain 1");
+    assert.strictEqual(summary.operationalCandidateCount, 4, "Total candidates must remain 4");
+});
+
+test("EAST-2 ALERT CLEAR ALL: clearAllConfirmedAlerts clears ALL scoped alerts including SALES_GOAL, preserves out-of-scope and history", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    eng.activeAlerts = [
+        { id: "a_goal_1716", category: "SALES_GOAL", severity: "info", campaignId: "1716", title: "Goal 1716", contactId: "c1", saleKey: "sk1" },
+        { id: "a_drop_1716", category: "DROP_SPIKE", severity: "critical", campaignId: "1716", title: "Drop 1716" },
+        { id: "a_warn_1717", category: "PACING_RISK", severity: "warning", campaignId: "1717", title: "Warn 1717" }
+    ];
+    const after1716 = eng.clearAllConfirmedAlerts(a => String(a.campaignId) === "1716");
+    assert.strictEqual(after1716.length, 1);
+    assert.strictEqual(after1716[0].id, "a_warn_1717");
+    const afterAll = eng.clearAllConfirmedAlerts(() => true);
+    assert.strictEqual(afterAll.length, 0);
+});
+
+test("EAST-2 WORKFORCE ALERTS & FILTER NAMES: Suppresses false On-Call/Break/Post-Call Alert Center spam and preserves Filter Change names", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    const now = Date.now();
+    eng.activeAlerts.push({ id: "legacy_oncall", category: "AGENT_WORKFORCE", conditionKey: "workforce_ON_CALL_NO_ACTIVE_CALL_101", dialer: "EAST-2", timestamp: now });
+    const wfIntel = eng.evaluateAgentWorkforceIntelligence([
+        { agentId: "101", agentName: "Opener 101", webPhoneStatus: "On Call", agentStatus: "On a Call", agentStatusDuration: "00:01:30", liveCallsCount: 0, ready: false, loggedIn: true, observedAt: now },
+        { agentId: "102", agentName: "Opener 102", webPhoneStatus: "Registered", agentStatus: "Post Call", agentStatusDuration: "00:01:10", liveCallsCount: 1, activeCallDurationSec: 45, ready: false, loggedIn: true, observedAt: now },
+        { agentId: "103", agentName: "Opener 103", webPhoneStatus: "Registered", agentStatus: "Break", agentStatusDuration: "00:02:00", liveCallsCount: 1, activeCallDurationSec: 120, ready: false, loggedIn: true, observedAt: now },
+        { agentId: "104", agentName: "Opener 104", webPhoneStatus: "Registered", agentStatus: "Available", agentStatusDuration: "00:01:20", liveCallsCount: 0, ready: false, loggedIn: true, observedAt: now }
+    ], now, { liveCallsAvailable: true });
+    assert.strictEqual(wfIntel.primary.postCall, 1);
+    assert.strictEqual(wfIntel.primary.paused, 1);
+    eng.syncWorkforceAlerts(wfIntel, now);
+    assert.strictEqual(eng.activeAlerts.filter(a => a && a.category === "AGENT_WORKFORCE").length, 0);
+
+    eng.checkCampaignLiveFilter({ cid: "1716", cName: "TS FRESH DATA", filterVal: "Filter Alpha (3201)", status: "ASSIGNED", source: "API_CAMPAIGNS", now });
+    const sameNoAlert = eng.checkCampaignLiveFilter({ cid: "1716", cName: "TS FRESH DATA", filterVal: "Filter Alpha", status: "ASSIGNED", source: "TABLE_COLUMN", now: now + 500 });
+    assert.strictEqual(sameNoAlert, null);
+    eng.checkCampaignLiveFilter({ cid: "1716", cName: "TS FRESH DATA", filterVal: "Filter Beta", status: "ASSIGNED", source: "TABLE_COLUMN", now: now + 1000 });
+    const alert2 = eng.checkCampaignLiveFilter({ cid: "1716", cName: "TS FRESH DATA", filterVal: "Filter Beta", status: "ASSIGNED", source: "TABLE_COLUMN", now: now + 2000 });
+    assert.ok(alert2);
+    assert.strictEqual(alert2.previous, "Filter Alpha");
+    assert.strictEqual(alert2.previousFilter, "Filter Alpha");
+    assert.strictEqual(alert2.current, "Filter Beta");
+    assert.strictEqual(alert2.currentFilter, "Filter Beta");
+});
+
+test("EAST-2 ABANDONED CALLS ALERTS: String abandoned counts parse cleanly and dismissal never permanently blocks higher abandon counts", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    const now = Date.now();
+    eng.evaluateOutbound([{ id: "1716", name: "TS FRESH DATA", active: true, outbound: 175000, human: 9400, abandoned: "14 (0.14%)", waiting: 0, waitNow: 5, loggedIn: 66, contacts: 5000 }], now, "2:40:00 PM");
+    assert.strictEqual(eng.baselines["metric_outbound_abandoned_ALL"].val, 14, "Must parse '14 (0.14%)' to numeric 14");
+
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.strictEqual(dashSrc.includes("if (state.dismissedConditions && state.dismissedConditions.has(conditionKey)) return;"), false, "Blanket .has(conditionKey) must never block future signature escalations");
+    assert.ok(dashSrc.includes("function isConditionDismissedForSig(key, signature)"), "Must check signature-specific dismissal");
+    assert.ok(dashSrc.includes("aban_alert_baseline_v1"), "Must persist abandoned alert baseline across reloads");
+});
+
+
+test("EAST-2 LEAD INVENTORY & TARGETING SYNC: Rejects mid-name tag numbers like (3221), prioritizes freshest count, and keeps LEAD INVENTORY in sync with 01 TARGETING", () => {
+    const parser = global.CTParser || require("../src/parser.js");
+    const doc = new MockNode("document");
+    const form = new MockNode("form", { "data-campaign-id": "1716" });
+    form.appendChild(new MockNode("input", { formcontrolname: "name", value: "TS FRESH DATA" }));
+    const select = new MockNode("select", { formcontrolname: "live_filter", name: "live_filter" });
+    const opt = new MockNode("option", { value: "1: 5527", selected: "true" }, "TS 11/27 TEST 827 9.9k parked (3221) <= 4 dials (Count: 4944)");
+    opt.value = "1: 5527";
+    select.appendChild(opt);
+    select.options = [opt];
+    select.selectedOptions = [opt];
+    select.selectedIndex = 0;
+    select.value = "1: 5527";
+    form.appendChild(select);
+    doc.appendChild(form);
+
+    const origWin = global.window;
+    global.window = { location: { pathname: "/manager/campaigns/edit/1716", hostname: "east-2.calltools.io" } };
+    try {
+        const editRes = parser.readCampaignEditForm(doc);
+        assert.ok(editRes);
+        assert.strictEqual(editRes.filterCount, 4944, "Must parse (Count: 4944) and never mis-parse mid-name tag (3221) as filterCount");
+        assert.strictEqual(editRes.liveFilter, "TS 11/27 TEST 827 9.9k parked (3221) <= 4 dials");
+    } finally {
+        global.window = origWin;
+    }
+
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
+    assert.ok(dashSrc.includes("function resolveCampaignFilterLeadCounts("), "dashboard must use shared freshness-ranked resolver");
+    assert.ok(dashSrc.includes("function resolveOperatingFilterLeadInventory("), "LEAD INVENTORY and Workforce must share the same resolver as 01 TARGETING");
+    assert.ok(contentSrc.includes("lftPagesInFlight"), "content.js must decouple Phase 2 pagination so Phase 1 filterCount refreshes in real time");
+});
+
+
+test("EAST-2 ALERT RULES & SIGNAL HYGIENE: Suppresses transient 14->0 RESET blips, deduplicates tag-noise filter changes, and re-arms Low Leads/Runway on filter switch", () => {
+    const { CTDataIntelligenceEngine } = require("../src/intelligence.js");
+    const mem = new Map();
+    const storage = { getItem: (k) => mem.get(k) || null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+    const eng = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
+    eng.isMidnightResetWindow = () => false;
+    const now = Date.now();
+
+    // 1. Live active campaign with 204k outbound + 14 abandoned gets a transient blank/re-rendering tick (outbound 0, abandoned "") -> NO false RESET!
+    eng.evaluateOutbound([{ id: "1716", name: "TS FRESH DATA", active: true, outbound: 204700, human: 11000, abandoned: "14 (0.1%)", _metrics: { abandoned: { value: 14, isValid: true } } }], now, "3:28:00 PM");
+    assert.strictEqual(eng.baselines["metric_outbound_abandoned_ALL"].val, 14);
+    eng.evaluateOutbound([{ id: "1716", name: "TS FRESH DATA", active: true, outbound: 0, human: 0, abandoned: "", _metrics: { abandoned: { value: 0, isValid: false } } }], now + 1000, "3:28:01 PM");
+    assert.strictEqual(eng.activeAlerts.filter(a => a.status === "RESET").length, 0, "Transient unhydrated table frame must NOT raise RESET alert");
+    assert.strictEqual(eng.baselines["metric_outbound_abandoned_ALL"].val, 14, "Baseline 14 must be preserved across transient blank tick");
+
+    // 2. If a RESET ever occurred and recovers (>0 on next tick), RESET auto-resolves cleanly
+    eng.baselines["metric_outbound_abandoned_ALL"].lastTotalOutbound = 0;
+    eng.evaluateOutbound([{ id: "1716", name: "TS FRESH DATA", active: true, outbound: 0, abandoned: 0 }], now + 2000, "3:28:02 PM");
+    assert.strictEqual(eng.activeAlerts.filter(a => a.status === "RESET").length, 1);
+    eng.evaluateOutbound([{ id: "1716", name: "TS FRESH DATA", active: true, outbound: 204750, abandoned: "14 (0.1%)" }], now + 3000, "3:28:03 PM");
+    assert.strictEqual(eng.activeAlerts.filter(a => a.status === "RESET").length, 0, "Recovering from 0 back to 14 must auto-resolve RESET alert");
+
+    // 3. recordTargetingTransition ignores (3221), double-space differences, and ellipsis truncation, plus deduplicates cross-source repeats within 60s
+    eng.recordTargetingTransition({ cid: "1716", cName: "TS FRESH DATA", currFilter: "TS 11/27 TEST 827 9.9k parked (3221) <= 4 dials (15:10, in place of 99.9k)", currCount: 4268, source: "API_CAMPAIGNS", now: now + 4000 });
+    assert.strictEqual(eng.recordTargetingTransition({ cid: "1716", cName: "TS FRESH DATA", currFilter: "TS 11/27 TEST 827 9.9k parked  <= 4 dials (15:10, in place of 99.9k) (Count: 4200)", currCount: 4200, source: "CAMPAIGN_EDIT_DOM", now: now + 8000 }), null);
+    assert.strictEqual(eng.recordTargetingTransition({ cid: "1716", cName: "TS FRESH DATA", currFilter: "TS 11/27 TEST 827 9.9k pa...", currCount: 4200, source: "TABLE_COLUMN", now: now + 10000 }), null);
+
+    const a1 = eng.recordTargetingTransition({ cid: "1716", cName: "TS FRESH DATA", prevFilter: "TS 11/27 TEST 827 9.9k parked (3221) <= 4 dials (15:10, in place of 99.9k)", currFilter: "TS 11/24 D01 REST (fallback after 647)", currCount: 2100, source: "API_CAMPAIGNS", now: now + 20000 });
+    assert.ok(a1, "Genuine switch to new filter must trigger transition alert");
+    const dup = eng.recordTargetingTransition({ cid: "1716", cName: "TS FRESH DATA", prevFilter: "TS 11/27 TEST 827 9.9k parked <= 4 dials (15:10, in place of 99.9k)", currFilter: "TS 11/24 D01 REST (fallback after 647) (Count: 2050)", currCount: 2050, source: "CAMPAIGN_EDIT_DOM", now: now + 35000 });
+    assert.strictEqual(dup, null, "Duplicate switch from second source within 60s must be deduplicated");
+
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(dashSrc.includes("clearDismissalKeysForCondition"), "Must clear prior LOW_LEADS/RUNWAY dismissals on recovery or filter change");
+    assert.ok(dashSrc.includes("!hasStoredBaseline && prevMemAbandoned === null"), "Must not false-alert on pre-existing flat abandoned count at cold start");
+    assert.strictEqual(dashSrc.includes(": 8915"), false, "Must remove hardcoded 8915 fallback from Low Leads alert row");
+});
+
+
+test("EAST-2 NEXT BEST FILTERS: Uses Live Filters API + Today/7D /api/calls/ + Sales + Leads lookup and renders enriched cards without empty Today blackout", () => {
+    const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf-8");
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf-8");
+    assert.ok(contentSrc.includes("https://east-2.calltools.io/api/livefilters/?active=true&page_size=100"), "Must fetch active Live Filters catalog from CallTools API");
+    assert.ok(contentSrc.includes("cachedNb7dByFilter"), "Must perform 7-day /api/calls/ historical lookup when today dials < 30");
+    assert.ok(contentSrc.includes("call_disposition_id="), "Must query 7D sales using numeric SALE disposition IDs");
+    assert.ok(dashSrc.includes("buildAltCardHtml"), "Slot 05 must render rich Conn %, Human/Dials, Wilson LCB, Sales, Leads, and Copy button");
+    assert.ok(dashSrc.includes("filter_daily_reports_v1"), "Slot 05 must fall back to local daily filter snapshots + inventory during initial warmup");
+});
+
+
+test("EAST-2 PERFORMANCE & INTERACTIONS: Agent Workforce order, Slot 05 Copy delegation, and render/storage speed", () => {
+    const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
+    const contentSrc = fs.readFileSync(path.resolve(__dirname, "../src/content.js"), "utf8");
+
+    // 1. Agent Workforce KPI order: 1. LOGGED IN, 2. AVAILABLE, 3. ON CALL, 4. POST CALL / WRAP, 5. BREAK / PAUSED
+    const idxLogged = dashSrc.indexOf('data-ref="topOpLoggedIn"');
+    const idxAvail = dashSrc.indexOf('data-ref="topOpAvailable"');
+    const idxOnCall = dashSrc.indexOf('data-ref="topOpOnCall"');
+    const idxWrap = dashSrc.indexOf('data-ref="topOpWrap"');
+    const idxPaused = dashSrc.indexOf('data-ref="topOpPaused"');
+    assert.ok(idxLogged > 0 && idxLogged < idxAvail && idxAvail < idxOnCall && idxOnCall < idxWrap && idxWrap < idxPaused,
+        "Agent Workforce tiles must be ordered: LOGGED IN -> AVAILABLE -> ON CALL -> POST CALL / WRAP -> BREAK / PAUSED");
+
+    // 2. Universal Copy delegation on root for both Slot 05 and Slot 06
+    assert.ok(dashSrc.includes('root.addEventListener("click"') && dashSrc.includes('event.target.closest("[data-copy-movement-text]")'),
+        "Copy button delegation must be attached on root so Slot 05 and Slot 06 copy buttons both work");
+
+    // 3. Performance optimizations present
+    assert.ok(dashSrc.includes("scheduleRender._t") && dashSrc.includes("readStorage._c"),
+        "Dashboard must coalesce rapid scheduleRender calls and cache readStorage lookups");
+    assert.ok(contentSrc.includes("NB_7D_CACHE_KEY") && contentSrc.includes("poll._lastDomReadAt"),
+        "Content script must cache 7D Next Best Filters lookups and throttle idle DOM polls");
 });

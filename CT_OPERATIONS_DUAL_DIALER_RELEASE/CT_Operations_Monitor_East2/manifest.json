@@ -1,11 +1,14 @@
 {
   "manifest_version": 3,
   "name": "CT Operations Monitor — East-2",
-  "version": "11.3.9",
+  "version": "11.5.0",
   "description": "CallTools Operations Monitor Pro (East-2 Edition) — unified outbound Campaigns + inbound Queue command center with persistent Sales/Goals alerts, native Queue DOM bridge, and East-2 host isolation. Includes CT Data Change Intelligence Engine.",
   "permissions": [
     "storage"
   ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
   "host_permissions": [
     "https://east-2.calltools.io/*"
   ],
@@ -14,7 +17,13 @@
       "matches": [
         "https://east-2.calltools.io/manager/campaigns*",
         "https://east-2.calltools.io/manager/queues*",
-        "https://east-2.calltools.io/manager/live-filters*"
+        "https://east-2.calltools.io/manager/live-filters*",
+        "https://east-2.calltools.io/manager/live-agent-report*",
+        "https://east-2.calltools.io/manager/live-phone-calls*",
+        "https://east-2.calltools.io/manager/recent-calls*",
+        "https://east-2.calltools.io/manager/contacts*",
+        "https://east-2.calltools.io/manager/goals*",
+        "https://east-2.calltools.io/manager/opportunities*"
       ],
       "js": [
         "src/helpers.js",
@@ -30,13 +39,13 @@
     },
     {
       "matches": [
-        "https://east-2.calltools.io/manager/campaigns*"
+        "https://east-2.calltools.io/manager/*"
       ],
       "js": [
         "src/ng_bridge.js"
       ],
       "world": "MAIN",
-      "all_frames": false,
+      "all_frames": true,
       "run_at": "document_idle"
     }
   ]

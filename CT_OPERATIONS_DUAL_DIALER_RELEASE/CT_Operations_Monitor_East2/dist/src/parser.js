@@ -1,4 +1,4 @@
-console.log("CT Operations Monitor parser loaded (" + ("EAST-2") + ") — v11.3.9"); // compat v11.3.8
+console.log("CT Operations Monitor parser loaded (" + ("EAST-2") + ") — v11.5.0"); // compat v11.3.8
 
 const CT_ACTIVE_IMAGE_STATE_CACHE = new Map();
 
@@ -24,31 +24,36 @@ window.CTParser = {
         const select = cell.querySelector("select");
         if (select) return String(select.value || "").trim();
 
-        return String(cell.innerText || cell.textContent || "")
+        return String(cell.textContent || cell.innerText || "")
             .replace(/\s+/g, " ")
             .trim();
     },
 
     campaignLeafHeaders(table) {
         if (!table) return [];
+        if (table._cachedCampaignLeafHeaders && table._cachedCampaignLeafHeaders.length > 0) {
+            return table._cachedCampaignLeafHeaders;
+        }
         const rows = Array.from(table.querySelectorAll('thead tr, tr.mat-header-row, tr.mat-mdc-header-row, tr[role="row"]'));
-        const headerRows = rows.filter(function(row) {
+        const headerRows = rows.filter(function (row) {
             return Array.from(row.querySelectorAll('th, [role="columnheader"]')).length > 0;
         });
         if (!headerRows.length) return [];
-        const leafRow = headerRows.slice().sort(function(a, b) {
+        const leafRow = headerRows.slice().sort(function (a, b) {
             return b.querySelectorAll('th, [role="columnheader"]').length - a.querySelectorAll('th, [role="columnheader"]').length;
         })[0];
-        return Array.from(leafRow.querySelectorAll('th, [role="columnheader"]'));
+        const res = Array.from(leafRow.querySelectorAll('th, [role="columnheader"]'));
+        table._cachedCampaignLeafHeaders = res;
+        return res;
     },
 
     findHeaderCell(row, labels, occurrence) {
         const table = row.closest('table, mat-table');
         if (!table) return null;
-        const wanted = (labels || []).map(function(v){ return String(v).replace(/\s+/g,' ').trim().toLowerCase(); });
+        const wanted = (labels || []).map(function (v) { return String(v).replace(/\s+/g, ' ').trim().toLowerCase(); });
         const headers = this.campaignLeafHeaders(table);
-        const matches = headers.filter(function(h){
-            const text = String(h.innerText || h.textContent || '').replace(/\s+/g,' ').trim().toLowerCase();
+        const matches = headers.filter(function (h) {
+            const text = String(h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
             return wanted.includes(text);
         });
         const header = matches[Math.max(0, Number(occurrence || 0))];
@@ -66,7 +71,7 @@ window.CTParser = {
         const cells = Array.from(row.querySelectorAll('td.mat-cell, td.mat-mdc-cell, td, [role="cell"]'));
         if (headerRect && headerRect.width) {
             const center = headerRect.left + headerRect.width / 2;
-            const byGeometry = cells.find(function(cell){
+            const byGeometry = cells.find(function (cell) {
                 const r = cell.getBoundingClientRect ? cell.getBoundingClientRect() : null;
                 return r && r.width && center >= r.left - 2 && center <= r.right + 2;
             });
@@ -74,7 +79,7 @@ window.CTParser = {
         }
         const headerIndex = headers.indexOf(header);
         if (headerIndex >= 0 && cells[headerIndex]) return cells[headerIndex];
-        const nonSelection = cells.filter(function(c){
+        const nonSelection = cells.filter(function (c) {
             const signal = String(c.className || '').toLowerCase();
             return !/mat-column-select|cdk-column-select|checkbox/.test(signal);
         });
@@ -84,13 +89,13 @@ window.CTParser = {
     getByHeader(row, labels, fallbackClasses, occurrence) {
         for (const cls of (fallbackClasses || [])) {
             const cell = row.querySelector('.' + cls);
-            if (cell) return String(cell.innerText || cell.textContent || '').replace(/\s+/g,' ').trim();
+            if (cell) return String(cell.textContent || cell.innerText || '').replace(/\s+/g, ' ').trim();
         }
         const cell = this.findHeaderCell(row, labels, occurrence);
         if (!cell) return '';
         const select = cell.querySelector && cell.querySelector('select');
         if (select) return String(select.value || '').trim();
-        return String(cell.innerText || cell.textContent || '').replace(/\s+/g,' ').trim();
+        return String(cell.textContent || cell.innerText || '').replace(/\s+/g, ' ').trim();
     },
 
     readActiveState(row) {
@@ -114,45 +119,28 @@ window.CTParser = {
         // and this guarantees we inspect the same cell the operator sees.
         const table = row.closest('table, mat-table');
         if (table) {
-            const headers = Array.from(table.querySelectorAll(
-                'thead th, tr.mat-header-row th, tr.mat-mdc-header-row th, th, [role="columnheader"]'
-            ));
-            const activeHeader = headers.find(function (header) {
-                const text = String(header.innerText || header.textContent || '')
-                    .replace(/\s+/g, ' ').trim().toLowerCase();
-                return text === 'active' || text === 'status';
-            });
-
-            if (activeHeader) {
-                // IMPORTANT: the CallTools table has a leading row-selection
-                // column. A raw header index therefore does NOT necessarily
-                // equal the data-cell index. Prefer the shared Material/CDK
-                // column class between the header and this row.
-                const headerClasses = typeof activeHeader.className === 'string'
-                    ? activeHeader.className.split(/\s+/).filter(Boolean)
-                    : [];
-                for (const cls of headerClasses) {
-                    if (!/^((cdk|mat)-column-)/.test(cls)) continue;
-                    const candidate = row.querySelector('.' + cls);
-                    if (candidate) {
-                        cell = candidate;
-                        break;
-                    }
+            let activeClass = table._cachedActiveClass;
+            if (activeClass === undefined) {
+                const headers = Array.from(table.querySelectorAll(
+                    'thead th, tr.mat-header-row th, tr.mat-mdc-header-row th, th, [role="columnheader"]'
+                ));
+                const activeHeader = headers.find(function (header) {
+                    const text = String(header.textContent || header.innerText || '')
+                        .replace(/\s+/g, ' ').trim().toLowerCase();
+                    return text === 'active' || text === 'status';
+                });
+                if (activeHeader) {
+                    const headerClasses = typeof activeHeader.className === 'string'
+                        ? activeHeader.className.split(/\s+/).filter(Boolean)
+                        : [];
+                    activeClass = headerClasses.find(cls => /^((cdk|mat)-column-)/.test(cls)) || null;
+                } else {
+                    activeClass = null;
                 }
-
-                // Some Angular renders expose the column class through a
-                // nested wrapper instead of the TD itself.
-                if (!cell) {
-                    for (const cls of headerClasses) {
-                        if (!/^((cdk|mat)-column-)/.test(cls)) continue;
-                        const candidate = row.querySelector('[class*="' + cls + '"]');
-                        if (candidate) {
-                            cell = candidate;
-                            break;
-                        }
-                    }
-                }
-
+                table._cachedActiveClass = activeClass;
+            }
+            if (activeClass) {
+                cell = row.querySelector('.' + activeClass) || row.querySelector('[class*="' + activeClass + '"]');
             }
         }
 
@@ -259,8 +247,8 @@ window.CTParser = {
         const nodes = [cell].concat(Array.from(cell.querySelectorAll('*')));
         const readBool = function (value) {
             const text = String(value == null ? '' : value).trim().toLowerCase();
-            if (['true','1','yes','on','checked','active','enabled','selected'].includes(text)) return true;
-            if (['false','0','no','off','unchecked','inactive','disabled','unselected'].includes(text)) return false;
+            if (['true', '1', 'yes', 'on', 'checked', 'active', 'enabled', 'selected'].includes(text)) return true;
+            if (['false', '0', 'no', 'off', 'unchecked', 'inactive', 'disabled', 'unselected'].includes(text)) return false;
             return null;
         };
 
@@ -372,7 +360,7 @@ window.CTParser = {
                             }
                         }
                     }
-                } catch (error) {}
+                } catch (error) { }
             }
         }
 
@@ -405,62 +393,84 @@ window.CTParser = {
 
                 const hexMatches = colors.match(/#[0-9a-f]{6}/g) || [];
                 for (const hex of hexMatches) {
-                    const r = parseInt(hex.slice(1,3), 16), g = parseInt(hex.slice(3,5), 16), b = parseInt(hex.slice(5,7), 16);
+                    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
                     if (g >= 105 && g > r * 1.15 && g > b * 1.03) return true;
                     if (r >= 130 && r > g * 1.15 && r > b * 1.15) return false;
                 }
             }
-        } catch (error) {}
+        } catch (error) { }
 
         // Final explicit text fallback.
         const text = String(cell.innerText || cell.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        if (['✓','✔','check','check_circle','done','on','active','enabled','selected'].includes(text)) return true;
-        if (['×','✕','✖','close','cancel','off','inactive','disabled','unchecked'].includes(text)) return false;
+        if (['✓', '✔', 'check', 'check_circle', 'done', 'on', 'active', 'enabled', 'selected'].includes(text)) return true;
+        if (['×', '✕', '✖', 'close', 'cancel', 'off', 'inactive', 'disabled', 'unchecked'].includes(text)) return false;
 
         return null;
     },
 
     findQueueTable() {
+        const isAttached = typeof document !== "undefined" && (
+            (document.body && typeof document.body.contains === "function")
+                ? document.body.contains(this._cachedQueueTable)
+                : (typeof document.contains === "function" ? document.contains(this._cachedQueueTable) : false)
+        );
+        if (this._cachedQueueTable && isAttached) {
+            const hasRows = this._cachedQueueTable.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, tr[mat-row], [role='row'].mat-row, [role='row'].mat-mdc-row");
+            if (hasRows) return this._cachedQueueTable;
+        }
         const rawTables = Array.from(document.querySelectorAll("table, mat-table, [role='table']"));
         const tables = rawTables.filter(t => !t.closest || !t.closest("#ct-operations-dashboard, [id^='ct-operations-dashboard'], .ct-dashboard, #ct-operations-root"));
-        if (!tables.length) return null;
+        if (!tables.length) {
+            this._cachedQueueTable = null;
+            return null;
+        }
         // Primary signature: CallTools Queues multi-tier table
-        const primary = tables.find(function(table) {
-            const text = String(table.innerText || table.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const primary = tables.find(function (table) {
+            const text = String(table.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
             const hasCalls = /calls \(today\)|calls today/.test(text);
             const hasAgents = /agents \(now\)|agents now/.test(text);
             const hasWaitOrCallsNow = /wait time|calls \(now\)|calls now|on queue calls/.test(text);
             return (hasCalls && hasAgents) || (hasAgents && hasWaitOrCallsNow);
         });
-        if (primary) return primary;
+        if (primary) {
+            this._cachedQueueTable = primary;
+            return primary;
+        }
 
         // Fallback: table with characteristic queue columns
-        return tables.find(function(table) {
-            const text = String(table.innerText || table.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const fallback = tables.find(function (table) {
+            const text = String(table.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
             return /logged in/.test(text) && /on queue calls/.test(text) && /waiting/.test(text);
         }) || null;
+        this._cachedQueueTable = fallback;
+        return fallback;
     },
 
     queueLeafHeaders(table) {
         if (!table) return [];
+        if (table._cachedQueueLeafHeaders && table._cachedQueueLeafHeaders.length > 0) {
+            return table._cachedQueueLeafHeaders;
+        }
         const rows = Array.from(table.querySelectorAll('thead tr, tr.mat-header-row, tr.mat-mdc-header-row, tr[role="row"]'));
-        const headerRows = rows.filter(function(row) {
+        const headerRows = rows.filter(function (row) {
             return Array.from(row.querySelectorAll('th, [role="columnheader"]')).length > 0;
         });
         if (!headerRows.length) return [];
-        const leafRow = headerRows.slice().sort(function(a,b) {
+        const leafRow = headerRows.slice().sort(function (a, b) {
             return b.querySelectorAll('th, [role="columnheader"]').length - a.querySelectorAll('th, [role="columnheader"]').length;
         })[0];
-        return Array.from(leafRow.querySelectorAll('th, [role="columnheader"]'));
+        const res = Array.from(leafRow.querySelectorAll('th, [role="columnheader"]'));
+        table._cachedQueueLeafHeaders = res;
+        return res;
     },
 
     queueHeaderCell(row, label, occurrence) {
         const table = row && row.closest ? row.closest('table, mat-table') : null;
         if (!table) return null;
         const headers = this.queueLeafHeaders(table);
-        const wanted = String(label || '').replace(/\s+/g,' ').trim().toLowerCase();
-        const matches = headers.filter(function(h) {
-            return String(h.innerText || h.textContent || '').replace(/\s+/g,' ').trim().toLowerCase() === wanted;
+        const wanted = String(label || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const matches = headers.filter(function (h) {
+            return String(h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === wanted;
         });
         const header = matches[Math.max(0, Number(occurrence || 0))];
         if (!header) return null;
@@ -479,7 +489,7 @@ window.CTParser = {
         const cells = Array.from(row.querySelectorAll('td.mat-cell, td.mat-mdc-cell, td, [role="cell"]'));
         if (rect && rect.width) {
             const center = rect.left + rect.width / 2;
-            const byGeometry = cells.find(function(cell) {
+            const byGeometry = cells.find(function (cell) {
                 const r = cell.getBoundingClientRect ? cell.getBoundingClientRect() : null;
                 return r && r.width && center >= r.left - 2 && center <= r.right + 2;
             });
@@ -497,7 +507,7 @@ window.CTParser = {
         if (!cell) return null;
         const select = cell.querySelector && cell.querySelector('select');
         if (select) return String(select.value || '').trim();
-        return String(cell.innerText || cell.textContent || '').replace(/\s+/g,' ').trim();
+        return String(cell.textContent || cell.innerText || '').replace(/\s+/g, ' ').trim();
     },
 
     parseMetricRecord(raw) {
@@ -519,7 +529,8 @@ window.CTParser = {
         if (!this.isAllowedHost()) return [];
         const table = this.findQueueTable();
         if (!table) return [];
-        const rows = Array.from(table.querySelectorAll('tr.mat-row, tr.mat-mdc-row, tbody tr')).filter(function(row) {
+        table._cachedQueueLeafHeaders = null;
+        const rows = Array.from(table.querySelectorAll('tr.mat-row, tr.mat-mdc-row, tbody tr')).filter(function (row) {
             return String(row.innerText || row.textContent || '').trim();
         });
         const parse = this.parseMetricRecord.bind(this);
@@ -588,12 +599,31 @@ window.CTParser = {
         if (!this.isAllowedHost()) return null;
         if (typeof window !== "undefined" && window.location && window.location.pathname) {
             const p = String(window.location.pathname).toLowerCase();
-            if (p.includes("/manager/live-filters") || p.includes("/manager/queues") || p.includes("/manager/campaigns/edit/")) {
+            if (p.includes("/manager/live-filters") ||
+                p.includes("/manager/queues") ||
+                p.includes("/manager/campaigns/edit/") ||
+                p.includes("/manager/live-agent-report") ||
+                p.includes("/manager/recent-calls") ||
+                p.includes("/manager/goals") ||
+                p.includes("/manager/opportunities")) {
+                this._cachedCampaignTable = null;
                 return null;
             }
         }
+        const isAttached = typeof document !== "undefined" && (
+            (document.body && typeof document.body.contains === "function")
+                ? document.body.contains(this._cachedCampaignTable)
+                : (typeof document.contains === "function" ? document.contains(this._cachedCampaignTable) : false)
+        );
+        if (this._cachedCampaignTable && isAttached) {
+            const hasRows = this._cachedCampaignTable.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, tr[mat-row], [role='row'].mat-row, [role='row'].mat-mdc-row");
+            if (hasRows) return this._cachedCampaignTable;
+        }
         const rawTables = Array.from(document.querySelectorAll("table, mat-table, [role='table']"));
-        if (!rawTables.length) return null;
+        if (!rawTables.length) {
+            this._cachedCampaignTable = null;
+            return null;
+        }
         for (const table of rawTables) {
             // Strictly exclude CT Operations Monitor dashboard elements, modals, and hidden frames
             if (table.closest && (
@@ -602,7 +632,7 @@ window.CTParser = {
             )) {
                 continue;
             }
-            const text = String(table.innerText || table.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+            const text = String(table.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
             // Reject Queue or Live-Filters tables masquerading during SPA route switches
             const looksQueue = (/calls \(today\)|calls today/.test(text) && /agents \(now\)|agents now|on queue calls/.test(text));
             const looksLiveFilters = /ignore time zone count|change log/.test(text) && !/outbound|human|channels|per agent/.test(text);
@@ -613,9 +643,11 @@ window.CTParser = {
             const hasNativeRows = Boolean(table.querySelector("tr.mat-row, tr.mat-mdc-row, mat-row, tr[mat-row], [role='row'].mat-row, [role='row'].mat-mdc-row"));
 
             if (hasNativeHeaders || hasNativeRows || /campaign|contacts|channels|outbound|human/.test(text)) {
+                this._cachedCampaignTable = table;
                 return table;
             }
         }
+        this._cachedCampaignTable = null;
         return null;
     },
 
@@ -623,6 +655,8 @@ window.CTParser = {
         if (!this.isAllowedHost()) return [];
         const table = this.findCampaignTable ? this.findCampaignTable() : null;
         if (!table) return [];
+        table._cachedCampaignLeafHeaders = null;
+        table._cachedActiveClass = undefined;
         const selector = "tr.mat-row, tr.mat-mdc-row, mat-row, tr[mat-row], tbody tr, [role='row'].mat-row, [role='row'].mat-mdc-row";
         const allRows = Array.from(table.querySelectorAll(selector));
         const rows = allRows.filter(function (row) {
@@ -668,7 +702,7 @@ window.CTParser = {
                     }
                     const href = el.getAttribute("href") || "";
                     const m = href.match(/\/(?:campaigns\/(?:edit|members|agent-dashboard-settings|change-logs|preview|overview)|campaign)\/([0-9]+)/i) ||
-                              href.match(/[?&](?:campaign|campaign_id|campaignId|logged_in_agents_for_campaign)=([0-9]+)/i);
+                        href.match(/[?&](?:campaign|campaign_id|campaignId|logged_in_agents_for_campaign)=([0-9]+)/i);
                     if (m && m[1]) {
                         id = m[1];
                         break;
@@ -680,7 +714,7 @@ window.CTParser = {
             let leadList = null;
             const leadListCell = row.querySelector(".cdk-column-lead_file, .cdk-column-contact_list, .cdk-column-lead_pool, [data-column='lead_file'], [data-column='contact_list']");
             if (leadListCell) {
-                const txt = String(leadListCell.innerText || leadListCell.textContent || "").trim();
+                const txt = String(leadListCell.textContent || leadListCell.innerText || "").trim();
                 if (txt) leadList = txt;
             }
 
@@ -763,55 +797,43 @@ window.CTParser = {
                     }
                 }
             }
-            // Check verified registry if not found directly in current table row
+            // Check verified registry ONLY by immutable numeric Campaign ID (never infer IDs by campaign name)
             let verifiedTimestamp = null;
             let resolvedFilterId = null;
             let resolvedFilterCount = null;
             const storageObj = (typeof localStorage !== "undefined" ? localStorage : null) || (typeof window !== "undefined" && window.localStorage ? window.localStorage : null);
-            if (!rawLiveFilter && storageObj) {
+            let isRegistryStale = false;
+            if (!rawLiveFilter && storageObj && id && /^[0-9]+$/.test(String(id).trim())) {
                 try {
                     const regKey = "ct_east2_verified_campaign_filters_v1";
                     const regData = JSON.parse(storageObj.getItem(regKey) || "{}");
-                    let entry = null;
-                    if (id && regData[String(id)]) {
-                        entry = regData[String(id)];
-                    } else if (!id && rawName) {
-                        // CallTools /manager/campaigns mat-table rows omit numeric campaign IDs in DOM attributes.
-                        // Deterministically resolve exact unambiguous campaignName match to real numeric campaignId.
-                        const normName = String(rawName).trim().toLowerCase();
-                        const exactMatches = Object.values(regData).filter(function (e) {
-                            return e && e.campaignId && /^[0-9]+$/.test(String(e.campaignId).trim()) &&
-                                e.campaignName && String(e.campaignName).trim().toLowerCase() === normName;
-                        });
-                        if (exactMatches.length === 1) {
-                            entry = exactMatches[0];
-                            id = String(entry.campaignId).trim();
-                        }
-                    }
+                    const entry = regData[String(id).trim()] || null;
                     if (entry) {
                         const entryAge = entry.timestamp ? (Date.now() - entry.timestamp) : 0;
-                        const isStale = entryAge > 120000;
+                        isRegistryStale = entryAge > 120000;
                         const fVal = entry.liveFilter || entry.filter;
                         if (fVal) {
                             rawLiveFilter = fVal;
-                            filterSource = isStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
+                            filterSource = isRegistryStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
                             verifiedTimestamp = entry.timestamp || null;
                         } else if (entry.status === "NONE") {
                             rawLiveFilter = "None";
-                            filterSource = isStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
+                            filterSource = isRegistryStale ? "STALE_REGISTRY" : (entry.source || "VERIFIED_REGISTRY");
                             verifiedTimestamp = entry.timestamp || null;
                         }
                         if (entry.filterId) resolvedFilterId = String(entry.filterId).trim();
                         if (entry.filterCount !== undefined && entry.filterCount !== null) resolvedFilterCount = Number(entry.filterCount);
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
 
             const hasLiveFilter = Boolean(rawLiveFilter && String(rawLiveFilter).trim() !== "" && rawLiveFilter !== "None" && rawLiveFilter !== "Unassigned" && rawLiveFilter !== "—");
             const liveFilter = hasLiveFilter ? String(rawLiveFilter).trim() : null;
             const liveFilterStatus = hasLiveFilter ? "ASSIGNED" : (rawLiveFilter === "None" || rawLiveFilter === "Unassigned" ? "NONE" : "FILTER SOURCE UNAVAILABLE");
             const liveFilterSource = hasLiveFilter ? filterSource : "DOM_UNAVAILABLE";
-            const liveFilterConfidence = hasLiveFilter ? "VERIFIED" : "UNAVAILABLE";
+            const liveFilterConfidence = hasLiveFilter
+                ? (isRegistryStale || filterSource === "STALE_REGISTRY" ? "STALE" : "VERIFIED")
+                : "UNAVAILABLE";
             const liveFilterTimestamp = verifiedTimestamp || null;
 
             return {
@@ -975,9 +997,9 @@ window.CTParser = {
                     if (pencilAnchorSelect) break;
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
 
-        // Helper to parse Angular [ngValue] option value ("idx: numericId" -> "numericId")
+        // Helper to parse Angular [ngValue] option value ("23: 4125" -> "4125")
         function extractOptionFilterId(rawVal) {
             if (!rawVal) return null;
             const m = String(rawVal).trim().match(/^(?:[0-9]+:\s*)?([0-9]+)$/);
@@ -996,10 +1018,10 @@ window.CTParser = {
                     const oid = extractOptionFilterId(o.value);
                     const otxt = String(o.text || o.innerText || o.textContent || "").trim();
                     if (oid && otxt) {
-                        const mc = otxt.match(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*([0-9,]+)\s*[\)\]]/i);
+                        const mc = otxt.match(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*([0-9,]+)\s*[\)\]]/i);
                         const isNotActive = /\(\s*Not\s+Active\s*\)\s*$/i.test(otxt);
                         const cleanN = otxt
-                            .replace(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/i, "")
+                            .replace(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*[0-9,]+\s*[\)\]]/gi, "")
                             .replace(/\s*\(\s*Not\s+Active\s*\)\s*$/i, "")
                             .trim();
                         if (cleanN) {
@@ -1111,9 +1133,9 @@ window.CTParser = {
                 const container = ng.closest(".form-group, mat-form-field, .targeting-field, .field, fieldset, section, .row, div") || ng.parentElement;
                 const containerText = container ? (container.textContent || "") : "";
                 const isFilterSelect = (ng.getAttribute("formcontrolname") && ng.getAttribute("formcontrolname").toLowerCase().includes("filter")) ||
-                                       (ng.getAttribute("name") && ng.getAttribute("name").toLowerCase().includes("filter")) ||
-                                       /live\s*filter/i.test(containerText) ||
-                                       /targeting/i.test(containerText);
+                    (ng.getAttribute("name") && ng.getAttribute("name").toLowerCase().includes("filter")) ||
+                    /live\s*filter/i.test(containerText) ||
+                    /targeting/i.test(containerText);
                 if (!isFilterSelect && ngSelects.length > 1) continue;
 
                 const valEl = ng.querySelector(".ng-value-label, span[title], span.ng-value, [class*='ng-value-label']") || ng.querySelector(".ng-value");
@@ -1197,21 +1219,21 @@ window.CTParser = {
         // Extract Filter ID from pencil edit link if not already found
         if (!extractedFilterId) {
             try {
-            const editLinks = Array.from(targetDoc.querySelectorAll("a[href*='live-filter'], a[href*='live_filter'], [data-filter-id]")).filter(notDashboard);
-            for (const el of editLinks) {
-                const href = el.getAttribute("href") || "";
-                const m = href.match(/\/live-filters?\/(?:edit\/)?([0-9]+)/i);
-                if (m && m[1]) {
-                    extractedFilterId = m[1];
-                    break;
+                const editLinks = Array.from(targetDoc.querySelectorAll("a[href*='live-filter'], a[href*='live_filter'], [data-filter-id]")).filter(notDashboard);
+                for (const el of editLinks) {
+                    const href = el.getAttribute("href") || "";
+                    const m = href.match(/\/live-filters?\/(?:edit\/)?([0-9]+)/i);
+                    if (m && m[1]) {
+                        extractedFilterId = m[1];
+                        break;
+                    }
+                    const dfid = el.getAttribute("data-filter-id");
+                    if (dfid && /^[0-9]+$/.test(dfid)) {
+                        extractedFilterId = dfid;
+                        break;
+                    }
                 }
-                const dfid = el.getAttribute("data-filter-id");
-                if (dfid && /^[0-9]+$/.test(dfid)) {
-                    extractedFilterId = dfid;
-                    break;
-                }
-            }
-        } catch (e) {}
+            } catch (e) { }
         }
 
         if (!campaignId && !liveFilter && !campaignName) return null;
@@ -1220,10 +1242,10 @@ window.CTParser = {
         let filterActive = true;
         let cleanFilterName = liveFilter;
         if (liveFilter) {
-            const mCount = liveFilter.match(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*([0-9,]+)\s*[\)\]]/i);
+            const mCount = liveFilter.match(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*([0-9,]+)\s*[\)\]]/i);
             if (mCount && mCount[1]) {
                 filterCount = Number(mCount[1].replace(/,/g, ""));
-                cleanFilterName = liveFilter.replace(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/i, "").trim();
+                cleanFilterName = liveFilter.replace(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*[0-9,]+\s*[\)\]]/gi, "").trim();
             }
             if (/\(\s*Not\s+Active\s*\)\s*$/i.test(cleanFilterName)) {
                 filterActive = false;
@@ -1237,7 +1259,7 @@ window.CTParser = {
                 if (titleMatch) {
                     const full = String(titleMatch.getAttribute("title") || titleMatch.getAttribute("aria-label") || "").trim();
                     if (full && !full.endsWith("...") && !full.endsWith("…") && isValidFilterValue(full)) {
-                        cleanFilterName = full.replace(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/i, "").trim();
+                        cleanFilterName = full.replace(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*[0-9,]+\s*[\)\]]/gi, "").trim();
                     }
                 }
                 if (cleanFilterName.endsWith("...") || cleanFilterName.endsWith("…") || cleanFilterName.includes("...")) {
@@ -1253,18 +1275,15 @@ window.CTParser = {
                             if (extractedFilterId) {
                                 match = items.find(f => f && String(f.id) === String(extractedFilterId));
                             }
-                            // 2. Score candidates by longest prefix match
-                            if (!match) {
+                            // 2. Match by unique prefix ONLY when unambiguous (never guess between multiple matching filters)
+                            if (!match && prefix) {
                                 const candidates = items.filter(f => f && f.name && f.name.toLowerCase().startsWith(prefix));
                                 if (candidates.length === 1) {
-                                    match = candidates[0];
-                                } else if (candidates.length > 1) {
-                                    candidates.sort((a, b) => (b.name || "").length - (a.name || "").length);
                                     match = candidates[0];
                                 }
                             }
                             if (match) {
-                                cleanFilterName = match.name.replace(/[\(\[]\s*(?:Count|Contacts)?\s*:?\s*[0-9,]+\s*[\)\]]/i, "").trim();
+                                cleanFilterName = match.name.replace(/[\(\[]\s*(?:Count|Contacts)\s*:?\s*[0-9,]+\s*[\)\]]/gi, "").trim();
                                 if (filterCount === null && match.count !== undefined) {
                                     filterCount = Number(match.count);
                                 }
@@ -1273,7 +1292,7 @@ window.CTParser = {
                                 }
                             }
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
         }
@@ -1348,7 +1367,7 @@ window.CTParser = {
                     }
                     const href = el.getAttribute("href") || "";
                     const m = href.match(/\/live-filters\/(?:edit|preview|change-logs)\/([0-9]+)/i) ||
-                              href.match(/[?&](?:filter|filter_id|live_filter)=([0-9]+)/i);
+                        href.match(/[?&](?:filter|filter_id|live_filter)=([0-9]+)/i);
                     if (m && m[1]) {
                         filterId = m[1];
                         break;
@@ -1438,6 +1457,591 @@ window.CTParser = {
                 source: "LIVE_FILTERS_PAGE"
             };
         });
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/live-agent-report.
+     * Extracts agent counters (Goals, Opportunities, Calendar Events), selected Campaign,
+     * active Contact ID, Last Call Disposition, and active List Id when visibly populated.
+     */
+    readLiveAgentReport(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row, table tr.mat-row, table tr.mat-mdc-row, tbody tr"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const cleanCell = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) {
+                    const sel = cell.querySelector && cell.querySelector("select");
+                    if (sel) {
+                        const opts = sel.options ? Array.from(sel.options) : [];
+                        const opt = (sel.selectedIndex >= 0 && opts[sel.selectedIndex]) ? opts[sel.selectedIndex] : null;
+                        const rawVal = String(sel.value || "").trim();
+                        if (!rawVal || /^(?:[0-9]+:\s*)?null$/i.test(rawVal)) return "";
+                        const txt = opt ? String(opt.text || opt.innerText || "").trim() : "";
+                        return txt || "";
+                    }
+                    return String(cell.textContent || cell.innerText || "").replace(/\s+/g, " ").trim();
+                }
+            }
+            if (this.getByHeader && headerLabels && headerLabels.length) {
+                return this.getByHeader(row, headerLabels, []);
+            }
+            return "";
+        };
+        const toInt = (raw) => {
+            const s = String(raw == null ? "" : raw).replace(/[^0-9-]/g, "");
+            if (!s) return 0;
+            const n = parseInt(s, 10);
+            return Number.isFinite(n) ? n : 0;
+        };
+        const toNullableInt = (raw) => {
+            if (raw === null || raw === undefined) return null;
+            const trimmed = String(raw).trim();
+            if (!trimmed) return null;
+            const s = trimmed.replace(/[^0-9-]/g, "");
+            if (!s) return null;
+            const n = parseInt(s, 10);
+            return Number.isFinite(n) ? n : null;
+        };
+
+        return rows.filter(notDash).map(row => {
+            const agentName = cleanCell(row, ["mat-column-full_name", "cdk-column-full_name", "mat-column-agent", "cdk-column-agent"], ["full name", "agent"]);
+            if (!agentName) return null;
+            const agentId = cleanCell(row, ["mat-column-id", "cdk-column-id", "mat-column-agent-id", "cdk-column-agent-id", "mat-column-user-id", "cdk-column-user-id"], ["id", "agent id", "user id"]) || (row.dataset && (row.dataset.id || row.dataset.agentId || row.dataset.userId)) || null;
+            const appUserId = cleanCell(row, ["mat-column-app_user", "cdk-column-app_user", "mat-column-app-user", "cdk-column-app-user"], ["app user", "app_user", "user uuid"]) || (row.getAttribute && (row.getAttribute("data-ct-east2-app-user") || row.getAttribute("data-app-user"))) || (row.dataset && (row.dataset.appUser || row.dataset.appUserId || row.dataset.uuid)) || null;
+            const loggedInAttr = row.getAttribute ? row.getAttribute("data-ct-east2-logged-in") : null;
+            const loggedIn = loggedInAttr === "true" ? true : (loggedInAttr === "false" ? false : undefined);
+            const extension = cleanCell(row, ["mat-column-extension", "cdk-column-extension", "mat-column-ext", "cdk-column-ext"], ["extension", "ext"]) || null;
+            const webPhoneStatus = cleanCell(row, ["mat-column-web_phone_status", "cdk-column-web_phone_status", "cdk-column-web-phone-status"], ["web phone status", "web phone"]);
+            const webPhoneModifiedOn = cleanCell(row, ["mat-column-web_phone_status_modified_on", "cdk-column-web_phone_status_modified_on"], ["web phone status modified on"]);
+            const readyStr = cleanCell(row, ["mat-column-ready", "cdk-column-ready"], ["ready"]);
+            const readyLow = String(readyStr || "").trim().toLowerCase();
+            const ready = (readyLow === "true" || readyLow === "yes") ? true : ((readyLow === "false" || readyLow === "no") ? false : null);
+            const readySince = cleanCell(row, ["mat-column-ready_since", "cdk-column-ready_since"], ["ready since"]);
+            const agentStatus = cleanCell(row, ["mat-column-agent_status", "cdk-column-agent_status", "cdk-column-agent-status", "cdk-column-status"], ["agent status", "status"]);
+            const agentStatusDuration = cleanCell(row, ["mat-column-agent_status_duration", "cdk-column-agent_status_duration", "cdk-column-agent-status-duration", "cdk-column-duration"], ["agent status duration", "duration"]);
+            const statusModifiedOn = cleanCell(row, ["mat-column-agent_status_modified_on", "cdk-column-agent_status_modified_on"], ["agent status modified on"]);
+            const campaignName = cleanCell(row, ["mat-column-campaign_name", "cdk-column-campaign_name"], ["campaign name"]);
+            const currentContact = cleanCell(row, ["mat-column-current_contact", "cdk-column-current_contact"], ["current contact"]);
+            const liveCallsRaw = cleanCell(row, [
+                "mat-column-live_calls_count", "cdk-column-live_calls_count",
+                "mat-column-live_calls", "cdk-column-live_calls",
+                "cdk-column-live-calls-count", "mat-column-live-calls-count",
+                "cdk-column-live-calls", "mat-column-live-calls"
+            ], ["live calls count", "live calls", "active calls"]);
+            const liveCallsCount = toNullableInt(liveCallsRaw);
+            const liveCampaignCallsCount = toNullableInt(cleanCell(row, ["mat-column-live_campaign_calls_count", "cdk-column-live_campaign_calls_count"], ["live campaign calls count"]));
+            const liveQueueCallsCount = toNullableInt(cleanCell(row, ["mat-column-live_queue_calls_count", "cdk-column-live_queue_calls_count"], ["live queue calls count"]));
+            const liveInboundCallsCount = toNullableInt(cleanCell(row, ["mat-column-live_inbound_calls_count", "cdk-column-live_inbound_calls_count"], ["live inbound calls count"]));
+            const callsToday = toInt(cleanCell(row, ["mat-column-calls", "cdk-column-calls", "cdk-column-calls-today"], ["calls", "calls today"]));
+            const callsOutbound = toInt(cleanCell(row, ["mat-column-calls_outbound", "cdk-column-calls_outbound"], ["calls outbound"]));
+            const callsOutboundConnected = toInt(cleanCell(row, ["mat-column-calls_outbound_connected", "cdk-column-calls_outbound_connected"], ["calls outbound connected"]));
+            const callsInbound = toInt(cleanCell(row, ["mat-column-calls_inbound", "cdk-column-calls_inbound"], ["calls inbound"]));
+            const lastCallDisposition = cleanCell(row, ["mat-column-last_call_disposition_id", "cdk-column-last_call_disposition_id"], ["last call disposition"]);
+            const goalsCount = toInt(cleanCell(row, ["mat-column-goals", "cdk-column-goals", "cdk-column-goals-count"], ["goals", "goals count"]));
+            const opportunitiesCount = toInt(cleanCell(row, ["mat-column-opportunities", "cdk-column-opportunities"], ["opportunities"]));
+            const calendarEventsCount = toInt(cleanCell(row, ["mat-column-calendar_events", "cdk-column-calendar_events"], ["calendar events"]));
+            const connectorClicksCount = toInt(cleanCell(row, ["mat-column-connector_button_clicks", "cdk-column-connector_button_clicks"], ["connector button clicks"]));
+            const listId = cleanCell(row, ["mat-column-list-id", "cdk-column-list-id"], ["list id"]);
+            const campaignModifiedOn = cleanCell(row, ["mat-column-campaign_modified_on", "cdk-column-campaign_modified_on"], ["campaign modified on"]);
+
+            return {
+                agentName,
+                agentId: agentId || null,
+                appUserId: appUserId || null,
+                loggedIn: loggedIn,
+                extension: extension || null,
+                webPhoneStatus: webPhoneStatus || null,
+                webPhoneModifiedOn: webPhoneModifiedOn || null,
+                ready: ready,
+                readyRaw: readyStr || null,
+                readySince: readySince || null,
+                campaignName: campaignName || null,
+                currentContact: currentContact || null,
+                agentStatus: agentStatus || null,
+                agentStatusDuration: agentStatusDuration || null,
+                statusModifiedOn: statusModifiedOn || null,
+                liveCallsRaw: liveCallsRaw || null,
+                liveCallsCount,
+                liveCampaignCallsCount,
+                liveQueueCallsCount,
+                liveInboundCallsCount,
+                callsToday,
+                callsOutbound,
+                callsOutboundConnected,
+                callsInbound,
+                lastCallDisposition: lastCallDisposition || null,
+                goalsCount,
+                opportunitiesCount,
+                calendarEventsCount,
+                connectorClicksCount,
+                listId: listId || null,
+                campaignModifiedOn: campaignModifiedOn || null,
+                observedAt: now,
+                source: "LIVE_AGENT_REPORT_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/recent-calls.
+     * Captures exact Start, End, Duration, Campaign, Contact ID, User, Call Disposition, and Live Filter.
+     */
+    readRecentCalls(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row, table tr.mat-row, table tr.mat-mdc-row, tbody tr"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.textContent || cell.innerText || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const campaignName = readCol(row, ["cdk-column-campaign", "mat-column-campaign"], ["campaign"]);
+            const agentName = readCol(row, ["cdk-column-app_user", "mat-column-app_user", "cdk-column-user"], ["user"]);
+            const callDisposition = readCol(row, ["cdk-column-call_disposition", "mat-column-call_disposition"], ["call disposition"]);
+            const systemDisposition = readCol(row, ["cdk-column-system_disposition", "mat-column-system_disposition"], ["system dispo"]);
+            const callType = readCol(row, ["cdk-column-call_type", "mat-column-call_type"], ["call type"]);
+            const startTimeText = readCol(row, ["cdk-column-start", "mat-column-start"], ["start"]);
+            const endTimeText = readCol(row, ["cdk-column-end", "mat-column-end"], ["end"]);
+            const durationText = readCol(row, ["cdk-column-duration", "mat-column-duration"], ["duration"]);
+            const callLengthText = readCol(row, ["cdk-column-billsec", "mat-column-billsec", "cdk-column-call_length", "mat-column-call-length"], ["call length"]);
+            const liveFilter = readCol(row, ["cdk-column-live_filter", "mat-column-live_filter"], ["live filter"]);
+            const transferredTo = readCol(row, ["cdk-column-transferred_to", "mat-column-transferred_to"], ["transferred to"]);
+            const queueName = readCol(row, ["cdk-column-queue", "mat-column-queue"], ["queue"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !startTimeText && !createdOnText) return null;
+
+            // Extract any native immutable call identifier exposed by row attributes or action controls
+            let callId = (row.getAttribute && (row.getAttribute("data-ct-east2-call-id") || row.getAttribute("data-call-id") || row.getAttribute("data-call-uuid") || row.getAttribute("data-id") || row.getAttribute("data-record-id"))) || null;
+            if (!callId && row.querySelectorAll) {
+                const ctrlEls = Array.from(row.querySelectorAll("a[href], [routerlink], [ng-reflect-router-link], button[data-id], button[data-call-id], a[data-call-id]"));
+                for (const el of ctrlEls) {
+                    const direct = (el.getAttribute && (el.getAttribute("data-call-id") || el.getAttribute("data-call-uuid") || el.getAttribute("data-id"))) || "";
+                    if (direct && /^[a-z0-9_-]{4,}$/i.test(direct.trim())) { callId = direct.trim(); break; }
+                    const hrefVal = (el.getAttribute && (el.getAttribute("href") || el.getAttribute("routerlink") || el.getAttribute("ng-reflect-router-link"))) || "";
+                    const mHref = hrefVal.match(/\/(?:calls?|recent-calls|recordings)\/([a-z0-9_-]{5,})/i);
+                    if (mHref) { callId = mHref[1]; break; }
+                }
+            }
+
+            const isSaleDisposition = Boolean(callDisposition && /\b(sale|sold)\b/i.test(callDisposition));
+            return {
+                callId: callId ? String(callId).trim() : null,
+                contactId: contactId || null,
+                campaignName: campaignName || null,
+                agentName: agentName || null,
+                callDisposition: callDisposition || null,
+                systemDisposition: systemDisposition || null,
+                callType: callType || null,
+                startTimeText: startTimeText || null,
+                endTimeText: endTimeText || null,
+                durationText: durationText || null,
+                callLengthText: callLengthText || null,
+                liveFilter: liveFilter || null,
+                transferredTo: transferredTo || null,
+                queueName: queueName || null,
+                createdOnText: createdOnText || null,
+                isSaleDisposition,
+                observedAt: now,
+                source: "RECENT_CALLS_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only metadata parser for /manager/recent-calls filter chips & pagination state.
+     * Exposes whether Call Disposition: SALE and Today's Calls Only: true are visibly applied,
+     * plus visible pagination coverage so multi-page or >100 record gaps are disclosed honestly.
+     */
+    readRecentCallsMeta(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return null;
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const now = Date.now();
+
+        const chipTexts = Array.from(targetDoc.querySelectorAll("mat-chip, .mat-chip, .mat-mdc-chip, [class*='filter-chip'], [class*='mat-standard-chip']"))
+            .filter(notDash)
+            .map(el => String(el.innerText || el.textContent || "").replace(/\s*(cancel|close|✕|×)\s*$/i, "").replace(/\s+/g, " ").trim())
+            .filter(Boolean);
+
+        const hasSaleDispositionFilter = chipTexts.some(t => /call\s*disposition\s*:\s*sale\b/i.test(t));
+        const hasTodayOnlyFilter = chipTexts.some(t => /today'?s\s*calls\s*only\s*:\s*(true|yes|1)\b/i.test(t));
+
+        let totalResultsCount = null;
+        const totalEl = Array.from(targetDoc.querySelectorAll(".paginator-total, [class*='paginator-total'], .mat-paginator-range-label"))
+            .filter(notDash)[0];
+        if (totalEl) {
+            const txt = String(totalEl.innerText || totalEl.textContent || "").replace(/\s+/g, " ").trim();
+            const mRes = txt.match(/([0-9,]+)\s*results?/i) || txt.match(/of\s+([0-9,]+)/i);
+            if (mRes) {
+                const n = parseInt(mRes[1].replace(/,/g, ""), 10);
+                if (Number.isFinite(n)) totalResultsCount = n;
+            }
+        }
+
+        let currentPage = 1;
+        const pageBtns = Array.from(targetDoc.querySelectorAll(".paginator button, .paginator a, .pagination button, .pagination a"))
+            .filter(notDash);
+        for (const btn of pageBtns) {
+            const cls = String(btn.className || "").toLowerCase();
+            const txt = String(btn.innerText || btn.textContent || "").trim();
+            if ((cls.includes("active") || cls.includes("current") || cls.includes("selected") || btn.getAttribute("aria-current") === "page") && /^[0-9]+$/.test(txt)) {
+                currentPage = parseInt(txt, 10) || 1;
+                break;
+            }
+        }
+        const nextBtn = pageBtns.find(b => /next/i.test(String(b.innerText || b.getAttribute("aria-label") || "")));
+        const hasNextPage = Boolean(nextBtn && !nextBtn.disabled && nextBtn.getAttribute("aria-disabled") !== "true" && !String(nextBtn.className || "").toLowerCase().includes("disabled"));
+
+        let pageSize = null;
+        const pageControls = Array.from(targetDoc.querySelectorAll(".paginator-page-controls, .mat-paginator-page-size-select")).filter(notDash)[0];
+        if (pageControls && typeof pageControls.querySelector === "function") {
+            const activeSize = pageControls.querySelector(".mat-select-value-text, .selected, [aria-selected='true'], select");
+            const sizeTxt = activeSize ? String(activeSize.value || activeSize.innerText || activeSize.textContent || "").trim() : "";
+            if (/^[0-9]+$/.test(sizeTxt)) pageSize = parseInt(sizeTxt, 10);
+        }
+
+        const visibleRows = targetDoc.querySelectorAll("table tr.mat-row, table tr.mat-mdc-row, mat-row, [role='row'].mat-row").length;
+        const partialPagination = Boolean(hasNextPage || currentPage > 1 || (totalResultsCount !== null && totalResultsCount > visibleRows));
+
+        return {
+            dialer: "EAST-2",
+            filterChips: chipTexts,
+            hasSaleDispositionFilter,
+            hasTodayOnlyFilter,
+            totalResultsCount,
+            visibleRowCount: visibleRows,
+            currentPage,
+            pageSize,
+            hasNextPage,
+            partialPagination,
+            observedAt: now,
+            source: "RECENT_CALLS_DOM"
+        };
+    },
+
+    /**
+     * Read-only DOM parser for naturally opened CallTools Edit Contact modal / page and its right-side Tags panel.
+     * Strictly verifies exact numeric Contact ID and requires the dedicated Tags panel heading before extracting tags,
+     * preventing Phone Numbers badges (DNC, FDNC, DO NOT SMS, MOBILE) from ever being misread as contact tags.
+     */
+    readContactTagsDialog(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return null;
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const now = Date.now();
+
+        const path = (typeof window !== "undefined" && window.location && window.location.pathname) ? window.location.pathname : "";
+        const dialogs = Array.from(targetDoc.querySelectorAll("mat-dialog-container, [role='dialog'], .cdk-overlay-pane, .modal-dialog, .modal, [class*='modal'], [class*='dialog'], app-contact-edit, app-contact-detail, app-contact-dialog"))
+            .filter(notDash)
+            .filter(el => {
+                const txt = String(el.innerText || el.textContent || "");
+                return /edit\s*contact|contact\s*details|\btags\b/i.test(txt);
+            });
+
+        // Corroborate with Edit Contact heading if present
+        const editContactHeadings = Array.from(targetDoc.querySelectorAll("h1, h2, h3, h4, h5, .title, [class*='title'], [class*='header'], div, span"))
+            .filter(notDash)
+            .filter(el => /^\s*edit\s*contact\s*$/i.test(String(el.innerText || el.textContent || "").trim()));
+        for (const h of editContactHeadings) {
+            const wrap = h.closest && h.closest(".modal-dialog, .modal, [role='dialog'], mat-dialog-container, .cdk-overlay-pane, [class*='dialog'], [class*='modal'], [class*='drawer']");
+            if (wrap && notDash(wrap) && !dialogs.includes(wrap)) {
+                dialogs.push(wrap);
+            }
+        }
+
+        const rootContainers = dialogs.length
+            ? dialogs
+            : (/\/manager\/contacts\b/i.test(path) ? [targetDoc.body].filter(Boolean) : []);
+        if (!rootContainers.length) return null;
+
+        const cleanTagText = (raw) => String(raw || "")
+            .replace(/\s*(cancel|close|clear|remove|delete|×|✕|✖)\s*$/i, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        for (const container of rootContainers) {
+            // 1. Extract exact numeric Contact ID inside this container or URL
+            let contactId = null;
+            const urlMatch = String(path || "").match(/\/manager\/contacts\/(?:edit\/)?([0-9]{4,})/i);
+            if (urlMatch) contactId = urlMatch[1];
+
+            if (!contactId) {
+                const attrCid = container.getAttribute && (container.getAttribute("data-contact-id") || container.getAttribute("data-id"));
+                if (attrCid && /^[0-9]{4,}$/.test(attrCid.trim())) contactId = attrCid.trim();
+            }
+
+            // Look for labelled "ID" field inside Edit Contact form ("ID \n 55996367" or input[name="id"])
+            if (!contactId) {
+                const idInput = container.querySelector("input[name='id'], input[formcontrolname='id']");
+                if (idInput && /^[0-9]{4,}$/.test(String(idInput.value || "").trim())) {
+                    contactId = String(idInput.value).trim();
+                }
+            }
+            if (!contactId) {
+                const allEls = Array.from(container.querySelectorAll("div, span, p, td, th, label, mat-form-field"));
+                for (const el of allEls) {
+                    const txt = String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+                    const m = txt.match(/^(?:contact\s*)?id\s*[:#]?\s*([0-9]{5,})$/i);
+                    if (m) { contactId = m[1]; break; }
+                    if (/^(?:contact\s*)?id\s*[:#]?$/i.test(txt)) {
+                        const nextSib = el.nextElementSibling;
+                        const sibTxt = nextSib ? String(nextSib.innerText || nextSib.textContent || "").trim() : "";
+                        if (/^[0-9]{5,}$/.test(sibTxt)) { contactId = sibTxt; break; }
+                    }
+                }
+            }
+            if (!contactId) {
+                const fullText = String(container.innerText || container.textContent || "");
+                // Match ID preceded by newline or space, but NOT preceded by List/Source/Campaign
+                const lineMatch = fullText.match(/(?:^|\r?\n|[\s,;|])(?<!(?:list|source|campaign|queue|user)\s*)ID\s*[:\t\r\n ]+\s*([0-9]{5,})\b/i);
+                if (lineMatch) contactId = lineMatch[1];
+            }
+            if (!contactId || !/^[0-9]{4,}$/.test(contactId)) continue;
+
+            // Optional List ID input (corroborating metadata only — never replaces Tags)
+            let listIdField = null;
+            const listInput = Array.from(container.querySelectorAll("input, [data-field='list_id']")).find(inp => {
+                const nm = String((inp.getAttribute && (inp.getAttribute("name") || inp.getAttribute("formcontrolname"))) || "").toLowerCase();
+                if (nm === "list_id" || nm === "listid") return true;
+                const lbl = inp.closest && inp.closest("mat-form-field, .form-group, div") && inp.closest("mat-form-field, .form-group, div").querySelector("label, mat-label");
+                return Boolean(lbl && /^list\s*id$/i.test(String(lbl.innerText || lbl.textContent || "").trim()));
+            });
+            if (listInput) {
+                const lv = String(listInput.value !== undefined ? listInput.value : (listInput.innerText || "")).trim();
+                if (lv) listIdField = lv;
+            }
+
+            // 2. Locate dedicated right-side Tags panel ONLY (reject Phone Numbers pane!)
+            let tagsPanel = null;
+            const CHIP_SELECTOR = "mat-chip, mat-chip-row, mat-basic-chip, .mat-chip, .mat-mdc-chip, .mat-mdc-chip-row, [class*='tag-chip'], [class*='tag-pill'], [class*='tag-item'], [class*='tag-badge'], [class*='tag'], [class*='chip'], .badge, .pill";
+            const headingCandidates = Array.from(container.querySelectorAll("h1, h2, h3, h4, h5, strong, .title, .panel-title, .drawer-title, [class*='header'], span, div"));
+            for (const h of headingCandidates) {
+                if (h.children && h.children.length > 2) continue;
+                const hTxt = String(h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
+                if (/^tags$/i.test(hTxt)) {
+                    // Walk up parents to find the tags panel containing the chips or drawer container
+                    let cur = h.parentElement;
+                    let candidatePanel = null;
+                    while (cur && cur !== container) {
+                        const curTxt = String(cur.innerText || cur.textContent || "");
+                        if (/phone\s*numbers/i.test(curTxt)) break; // Skip phone pane
+                        const chips = cur.querySelectorAll ? cur.querySelectorAll(CHIP_SELECTOR) : [];
+                        if (chips.length > 0) {
+                            candidatePanel = cur;
+                            break;
+                        }
+                        if (!candidatePanel && cur.parentElement === container) {
+                            candidatePanel = cur;
+                        }
+                        cur = cur.parentElement;
+                    }
+                    if (candidatePanel) {
+                        tagsPanel = candidatePanel;
+                        break;
+                    }
+                }
+            }
+            if (!tagsPanel) {
+                tagsPanel = container.querySelector("[data-tags-panel], .contact-tags-panel, .tags-drawer, app-contact-tags");
+            }
+
+            if (!tagsPanel) {
+                return {
+                    dialer: "EAST-2",
+                    contactId,
+                    tagsObserved: false,
+                    tags: [],
+                    listIdField,
+                    source: "EDIT_CONTACT_DOM",
+                    observedAt: now,
+                    validationStatus: "TAGS_PANEL_NOT_OPEN"
+                };
+            }
+
+            // Extract tag chip texts strictly within verified Tags panel
+            const chipEls = Array.from(tagsPanel.querySelectorAll(CHIP_SELECTOR));
+            const rawTags = [];
+            const seen = new Set();
+            chipEls.forEach((el) => {
+                // Skip container elements that hold multiple chips
+                if (el.querySelector && el.querySelector(CHIP_SELECTOR)) return;
+                // Extract primary text excluding mat-icon / button children text
+                let txt = "";
+                const clone = el.cloneNode ? el.cloneNode(true) : null;
+                if (clone && clone.querySelectorAll) {
+                    clone.querySelectorAll("mat-icon, button, .mat-chip-remove, [class*='remove'], [class*='delete']").forEach(ic => ic.remove());
+                    txt = cleanTagText(clone.innerText || clone.textContent || "");
+                } else {
+                    txt = cleanTagText(el.innerText || el.textContent || "");
+                }
+                if (!txt || /^(tags|\+|cancel|close|save|edit)$/i.test(txt)) return;
+                if (/^(dnc|fdnc|do not sms|mobile)$/i.test(txt)) return;
+                const k = txt.toLowerCase();
+                if (!seen.has(k)) {
+                    seen.add(k);
+                    rawTags.push(txt);
+                }
+            });
+
+            return {
+                dialer: "EAST-2",
+                contactId,
+                tagsObserved: true,
+                tags: rawTags,
+                listIdField,
+                source: "CONTACT_TAGS_DOM",
+                observedAt: now,
+                validationStatus: rawTags.length > 0 ? "VERIFIED" : "VERIFIED_EMPTY"
+            };
+        }
+        return null;
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/goals (Goal Achievements).
+     */
+    readGoalAchievements(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row, table tr.mat-row, table tr.mat-mdc-row, tbody tr"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.textContent || cell.innerText || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const goalName = readCol(row, ["cdk-column-name", "mat-column-name"], ["name"]);
+            const description = readCol(row, ["cdk-column-description", "mat-column-description"], ["description"]);
+            const goalType = readCol(row, ["cdk-column-type", "mat-column-type"], ["type"]);
+            const amount = readCol(row, ["cdk-column-amount", "mat-column-amount"], ["amount"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !createdOnText) return null;
+            return {
+                contactId: contactId || null,
+                goalName: goalName || "Goal",
+                description: description || null,
+                saleType: goalType || goalName || "Goal",
+                amount: amount || null,
+                createdOnText: createdOnText || null,
+                observedAt: now,
+                source: "GOAL_ACHIEVEMENTS_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM parser for CallTools /manager/opportunities.
+     */
+    readOpportunities(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return [];
+        const rows = Array.from(targetDoc.querySelectorAll("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row, table tr.mat-row, table tr.mat-mdc-row, tbody tr"));
+        if (!rows.length) return [];
+        const now = Date.now();
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const readCol = (row, clsList, headerLabels) => {
+            for (const cls of (clsList || [])) {
+                const cell = row.querySelector("." + cls);
+                if (cell) return String(cell.textContent || cell.innerText || "").replace(/\s+/g, " ").trim();
+            }
+            return (this.getByHeader && headerLabels) ? this.getByHeader(row, headerLabels, []) : "";
+        };
+        return rows.filter(notDash).map(row => {
+            const contactId = readCol(row, ["cdk-column-contact", "mat-column-contact"], ["contact"]);
+            const name = readCol(row, ["cdk-column-name", "mat-column-name"], ["name"]);
+            const disposition = readCol(row, ["cdk-column-disposition", "mat-column-disposition"], ["disposition"]);
+            const type = readCol(row, ["cdk-column-type", "mat-column-type"], ["type"]);
+            const amount = readCol(row, ["cdk-column-amount", "mat-column-amount"], ["amount"]);
+            const closeDate = readCol(row, ["cdk-column-close_date", "mat-column-close_date"], ["close date"]);
+            const createdOnText = readCol(row, ["cdk-column-created_on", "mat-column-created_on"], ["created on"]);
+            if (!contactId && !createdOnText && !name) return null;
+            return {
+                contactId: contactId || null,
+                name: name || "Opportunity",
+                disposition: disposition || null,
+                saleType: type || disposition || "Opportunity",
+                amount: amount || null,
+                closeDate: closeDate || null,
+                createdOnText: createdOnText || null,
+                observedAt: now,
+                source: "OPPORTUNITIES_DOM"
+            };
+        }).filter(Boolean);
+    },
+
+    /**
+     * Read-only DOM + passive ng_bridge parser for CallTools /manager/live-phone-calls.
+     * Prefers Angular __ngContext__ attributes stamped passively by ng_bridge.js (call_uuid, app_user, start, answered_on).
+     */
+    readLivePhoneCallsState(doc) {
+        const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+        if (!targetDoc || !this.isAllowedHost()) return { calls: [], tableReady: false };
+        const rootEl = targetDoc.documentElement;
+        const readyAttr = rootEl && rootEl.getAttribute ? rootEl.getAttribute("data-ct-east2-live-calls-ready") : null;
+        const indexAttr = rootEl && rootEl.getAttribute ? rootEl.getAttribute("data-ct-east2-live-calls-index") : null;
+        const tablePresent = Boolean(targetDoc.querySelector("table"));
+        const loading = Boolean(targetDoc.querySelector("mat-spinner, mat-progress-bar"));
+        const tableReady = Boolean((readyAttr === "1" || tablePresent) && !loading);
+
+        if (indexAttr) {
+            try {
+                const parsed = JSON.parse(indexAttr);
+                if (Array.isArray(parsed)) {
+                    const clean = parsed.filter(function (c) { return c && c.call_uuid; });
+                    if (clean.length > 0 || readyAttr === "1") {
+                        return { calls: clean, tableReady: true };
+                    }
+                }
+            } catch (e) {}
+        }
+
+        const notDash = (el) => !(el && el.closest && el.closest("#ct-operations-dashboard, #ct-operations-dashboard-east2, [id^='ct-operations-dashboard']"));
+        const rows = Array.from(targetDoc.querySelectorAll("tr.mat-row, tr.mat-mdc-row, mat-row, [role='row'].mat-row, table tr.mat-row, table tr.mat-mdc-row, tbody tr")).filter(notDash);
+        const calls = [];
+        const seen = new Set();
+
+        rows.forEach(function (row) {
+            if (!row || !row.getAttribute) return;
+            const callUuid = row.getAttribute("data-ct-east2-call-uuid");
+            const appUser = row.getAttribute("data-ct-east2-app-user");
+            const start = row.getAttribute("data-ct-east2-start");
+            const answeredOn = row.getAttribute("data-ct-east2-answered-on");
+            if (callUuid && !seen.has(callUuid)) {
+                seen.add(callUuid);
+                calls.push({
+                    call_uuid: callUuid,
+                    app_user: appUser || null,
+                    start: start || null,
+                    answered_on: answeredOn || null
+                });
+            }
+        });
+
+        return { calls: calls, tableReady: tableReady };
+    },
+
+    readLivePhoneCalls(doc) {
+        return this.readLivePhoneCallsState(doc).calls;
     }
 };
 
