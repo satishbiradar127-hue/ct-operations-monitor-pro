@@ -2430,7 +2430,13 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             : (c.contacts !== undefined ? c.contacts
             : (campDetail ? (campDetail.total_contact_count ?? campDetail.total_saved_contact_count ?? campDetail.contact_count ?? campDetail.contacts_available) : null))))
         );
-        const channelsVal = numOrNull(c.channels_per_agent !== undefined ? c.channels_per_agent : (c.channels !== undefined ? c.channels : (campDetail ? campDetail.channels_per_agent : null)));
+        const channelsVal = numOrNull(
+            (campDetail && campDetail.channels_per_agent !== undefined && campDetail.channels_per_agent !== null)
+                ? campDetail.channels_per_agent
+                : (c.channels_per_agent !== undefined && c.channels_per_agent !== null
+                    ? c.channels_per_agent
+                    : (c.channels !== undefined && c.channels !== null ? c.channels : null))
+        );
         const waitNowVal = numOrNull(c.now_avg_wait_time ?? c.cached_now_avg_wait_time ?? c.wait_now);
         const waitTodayVal = numOrNull(c.today_avg_wait_time ?? c.recent_avg_wait_time ?? c.cached_today_avg_wait_time ?? c.wait_today);
         const filterCountTs = (invEntry && invEntry.observedAt)

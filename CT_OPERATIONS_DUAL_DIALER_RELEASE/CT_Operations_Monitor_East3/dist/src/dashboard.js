@@ -13269,10 +13269,34 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 }
             }
             // Outbound Channels Per Agent: Configured (CallTools setting) vs Actual Realtime
-            const chanCamp = (typeof getSelectedOperatingCampaign === "function" ? getSelectedOperatingCampaign(prepared, ordered) : null) || (Array.isArray(ordered) ? ordered.find(c => c && c.__active) : null) || (Array.isArray(prepared) ? prepared.find(c => c && c.__active) : null) || null;
-            const cfgChan = chanCamp && (chanCamp.channelsPerAgentConfigured !== undefined && chanCamp.channelsPerAgentConfigured !== null ? Number(chanCamp.channelsPerAgentConfigured) : (chanCamp.channels !== undefined && chanCamp.channels !== "" && Number.isFinite(Number(chanCamp.channels)) ? Number(chanCamp.channels) : null));
+            function getSelectedOperatingCampaign(prepList, ordList) {
+                const pool = (Array.isArray(ordList) && ordList.length > 0) ? ordList : (Array.isArray(prepList) ? prepList : []);
+                if (pool.length === 0) return null;
+                const opIds = (state.operatingCampaigns || []).map(v => String(v || "").trim()).filter(Boolean);
+                if (opIds.length > 0) {
+                    const opMatches = opIds.map(id => pool.find(c => c && String(c.__id || c.id || "") === id)).filter(Boolean);
+                    if (opMatches.length > 0) {
+                        return opMatches.find(c => c.__active) || opMatches[0];
+                    }
+                }
+                if (state.focusedCampaignId) {
+                    const foc = pool.find(c => c && String(c.__id || c.id || "") === String(state.focusedCampaignId));
+                    if (foc) return foc;
+                }
+                const activeList = pool.filter(c => c && c.__active);
+                if (activeList.length > 0) {
+                    return activeList.find(c => Number(c.__loggedIn || 0) > 0 && Number(c.__outbound || 0) > 0) ||
+                           activeList.find(c => Number(c.__loggedIn || 0) > 0) ||
+                           activeList[0];
+                }
+                return null;
+            }
+            const chanCamp = getSelectedOperatingCampaign(prepared, ordered);
+            const cfgChan = chanCamp && (chanCamp.channelsPerAgentConfigured !== undefined && chanCamp.channelsPerAgentConfigured !== null && Number.isFinite(Number(chanCamp.channelsPerAgentConfigured))
+                ? Number(chanCamp.channelsPerAgentConfigured)
+                : (chanCamp.channels !== undefined && chanCamp.channels !== "" && Number.isFinite(Number(chanCamp.channels)) ? Number(chanCamp.channels) : null));
             if (refs.topOpChannelsConfigured) {
-                setText(refs.topOpChannelsConfigured, (cfgChan !== null && Number.isFinite(cfgChan)) ? formatNumber(cfgChan) : "—");
+                setText(refs.topOpChannelsConfigured, (cfgChan !== null && Number.isFinite(cfgChan)) ? formatNumber(cfgChan) : "UNVERIFIED");
             }
             if (refs.topOpChannelsConfiguredMeta) {
                 if (chanCamp && cfgChan !== null && Number.isFinite(cfgChan)) {
@@ -13280,7 +13304,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const chAge = chanCamp.channelsObservedAt ? Math.max(0, Math.round((Date.now() - Number(chanCamp.channelsObservedAt)) / 1000)) + "s" : "live";
                     setText(refs.topOpChannelsConfiguredMeta, safeValue(chanCamp.name, "Campaign") + " · " + chSrc + " (" + chAge + ")");
                 } else {
-                    setText(refs.topOpChannelsConfiguredMeta, chanCamp ? (safeValue(chanCamp.name) + " · UNAVAILABLE") : "No active campaign");
+                    setText(refs.topOpChannelsConfiguredMeta, chanCamp ? (safeValue(chanCamp.name) + " · UNVERIFIED") : "No active campaign");
                 }
             }
             if (refs.topOpChannelsActual && refs.topOpChannelsActualMeta) {

@@ -13269,10 +13269,37 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                 }
             }
             // Outbound Channels Per Agent: Configured (CallTools setting) vs Actual Realtime
-            const chanCamp = (typeof getSelectedOperatingCampaign === "function" ? getSelectedOperatingCampaign(prepared, ordered) : null) || (Array.isArray(ordered) ? ordered.find(c => c && c.__active) : null) || (Array.isArray(prepared) ? prepared.find(c => c && c.__active) : null) || null;
-            const cfgChan = chanCamp && (chanCamp.channelsPerAgentConfigured !== undefined && chanCamp.channelsPerAgentConfigured !== null ? Number(chanCamp.channelsPerAgentConfigured) : (chanCamp.channels !== undefined && chanCamp.channels !== "" && Number.isFinite(Number(chanCamp.channels)) ? Number(chanCamp.channels) : null));
+            const getSelectedOperatingCampaign = (prepList, ordList) => {
+                const pools = [];
+                if (Array.isArray(ordList)) pools.push(...ordList);
+                if (Array.isArray(prepList)) pools.push(...prepList);
+                const byId = new Map();
+                for (const item of pools) {
+                    if (!item || !(item.__id || item.id)) continue;
+                    const key = String(item.__id || item.id);
+                    if (!byId.has(key)) byId.set(key, item);
+                }
+                const selectedIds = Array.isArray(state.operatingCampaigns)
+                    ? state.operatingCampaigns.map(id => String(id || "").trim()).filter(Boolean)
+                    : [];
+                for (const sid of selectedIds) {
+                    const match = byId.get(sid);
+                    if (match) return match;
+                }
+                if (state.focusedCampaignId) {
+                    const focused = byId.get(String(state.focusedCampaignId).trim());
+                    if (focused) return focused;
+                }
+                const activeDialing = pools.find(c => c && c.__active && Number(c.__loggedIn || c.loggedIn || 0) > 0 && Number(c.__outbound || c.outbound || 0) > 0);
+                if (activeDialing) return activeDialing;
+                return pools.find(c => c && c.__active && Number(c.__loggedIn || c.loggedIn || 0) > 0) || pools.find(c => c && c.__active) || null;
+            };
+            const chanCamp = getSelectedOperatingCampaign(prepared, ordered);
+            const cfgChan = chanCamp && (chanCamp.channelsPerAgentConfigured !== undefined && chanCamp.channelsPerAgentConfigured !== null && Number.isFinite(Number(chanCamp.channelsPerAgentConfigured))
+                ? Number(chanCamp.channelsPerAgentConfigured)
+                : (chanCamp.channels !== undefined && chanCamp.channels !== "" && Number.isFinite(Number(chanCamp.channels)) ? Number(chanCamp.channels) : null));
             if (refs.topOpChannelsConfigured) {
-                setText(refs.topOpChannelsConfigured, (cfgChan !== null && Number.isFinite(cfgChan)) ? formatNumber(cfgChan) : "—");
+                setText(refs.topOpChannelsConfigured, (cfgChan !== null && Number.isFinite(cfgChan)) ? formatNumber(cfgChan) : "UNVERIFIED");
             }
             if (refs.topOpChannelsConfiguredMeta) {
                 if (chanCamp && cfgChan !== null && Number.isFinite(cfgChan)) {
@@ -13280,7 +13307,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-2") + ")
                     const chAge = chanCamp.channelsObservedAt ? Math.max(0, Math.round((Date.now() - Number(chanCamp.channelsObservedAt)) / 1000)) + "s" : "live";
                     setText(refs.topOpChannelsConfiguredMeta, safeValue(chanCamp.name, "Campaign") + " · " + chSrc + " (" + chAge + ")");
                 } else {
-                    setText(refs.topOpChannelsConfiguredMeta, chanCamp ? (safeValue(chanCamp.name) + " · UNAVAILABLE") : "No active campaign");
+                    setText(refs.topOpChannelsConfiguredMeta, chanCamp ? (safeValue(chanCamp.name) + " · UNVERIFIED") : "UNVERIFIED · No active campaign");
                 }
             }
             if (refs.topOpChannelsActual && refs.topOpChannelsActualMeta) {
