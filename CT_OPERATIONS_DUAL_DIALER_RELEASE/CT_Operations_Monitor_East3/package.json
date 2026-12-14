@@ -1,10 +1,12 @@
 {
   "name": "ct-operations-monitor-east3",
-  "version": "11.3.3",
+  "version": "11.5.0",
   "description": "CallTools Operations Monitor Pro (East-3 Edition) — unified outbound Campaigns + inbound Queue command center with persistent Sales/Goals alerts, native Queue DOM bridge, and East-3 host isolation.",
   "scripts": {
-    "test": "node --test tests/suite.test.js",
-    "check": "node --check src/helpers.js && node --check src/parser.js && node --check src/content.js && node --check src/dashboard.js"
+    "pretest": "node scripts/verify_integrity.js",
+    "test": "node --test tests/suite.test.js tests/ws_acceptance.test.js tests/card1_sales_review.test.js tests/card2_alert_center.test.js tests/three_engine_alerts.test.js tests/file_integrity_prevention.test.js",
+    "check": "node scripts/verify_integrity.js",
+    "verify:integrity": "node scripts/verify_integrity.js"
   },
   "keywords": [
     "calltools",

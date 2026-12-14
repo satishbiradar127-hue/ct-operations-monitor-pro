@@ -3,8 +3,130 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 (function () {
     "use strict";
 
+    const CT_EAST3_BUILD_ID = "east3-11.5.0-20261207-final";
     const TARGET_HOST = "east-3.calltools.io";
     const EDITION = "EAST-3";
+    let extContextInvalidated = false;
+    let extBuildMismatchInfo = null;
+    let lastBuildCheckAt = 0;
+
+    function isExtCtxValid() {
+        try {
+            return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function safeExtStorageSet(payload, label) {
+        if (!isExtCtxValid() || typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+            return false;
+        }
+        try {
+            chrome.storage.local.set(payload, function () {
+                if (!isExtCtxValid()) return;
+                if (chrome.runtime && chrome.runtime.lastError) {
+                    console.warn("CT content.js storage warning [" + (label || "unknown") + "]:", chrome.runtime.lastError.message);
+                }
+            });
+            return true;
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            if (/invalidated/i.test(msg)) {
+                handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated during storage write (" + (label || "storage") + ")");
+            } else {
+                console.warn("CT content.js storage throw [" + (label || "unknown") + "]:", msg);
+            }
+            return false;
+        }
+    }
+
+    function safeExtStorageGet(keys, cb, label) {
+        if (!isExtCtxValid() || typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+            return false;
+        }
+        try {
+            chrome.storage.local.get(keys, function (items) {
+                if (!isExtCtxValid()) return;
+                if (chrome.runtime && chrome.runtime.lastError) {
+                    console.warn("CT content.js storage read warning [" + (label || "unknown") + "]:", chrome.runtime.lastError.message);
+                    return;
+                }
+                if (typeof cb === "function") cb(items || {});
+            });
+            return true;
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            if (/invalidated/i.test(msg)) {
+                handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated during storage read");
+            }
+            return false;
+        }
+    }
+
+    function handleRuntimeDegradation(code, reason, extra) {
+        const isCtx = code === "CONTEXT_INVALIDATED";
+        const isMismatch = code === "BUILD_MISMATCH";
+        if (isCtx) extContextInvalidated = true;
+        if (isMismatch) extBuildMismatchInfo = Object.assign({ reason }, extra || {});
+        const stateObj = {
+            code: code,
+            reason: reason,
+            contextInvalidated: extContextInvalidated,
+            buildMismatch: Boolean(extBuildMismatchInfo),
+            pageBuildId: CT_EAST3_BUILD_ID,
+            backgroundBuildId: extra && extra.bgBuildId ? extra.bgBuildId : null,
+            at: Date.now()
+        };
+        try { window.__CT_EAST3_RUNTIME_HEALTH__ = stateObj; } catch (_) {}
+        try {
+            window.dispatchEvent(new CustomEvent("CT_EAST_3_RUNTIME_HEALTH", { detail: stateObj }));
+            document.dispatchEvent(new CustomEvent("CT_EAST_3_RUNTIME_HEALTH", { detail: stateObj }));
+        } catch (_) {}
+        if (typeof cleanup === "function") {
+            try { cleanup(); } catch (_) {}
+        }
+    }
+
+    function checkBuildAndContextIntegrity(forceCheck) {
+        const now = Date.now();
+        if (!isExtCtxValid()) {
+            if (!extContextInvalidated) {
+                handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension reloaded or unloaded — refresh tab to restore monitoring");
+            }
+            return false;
+        }
+        try {
+            const hBuild = window.CT && window.CT.BUILD_ID;
+            const pBuild = window.CTParser && window.CTParser.BUILD_ID;
+            const iBuild = window.CTDataIntelligence && window.CTDataIntelligence.BUILD_ID;
+            if ((hBuild && hBuild !== CT_EAST3_BUILD_ID) || (pBuild && pBuild !== CT_EAST3_BUILD_ID) || (iBuild && iBuild !== CT_EAST3_BUILD_ID)) {
+                handleRuntimeDegradation("BUILD_MISMATCH", "In-page module build mismatch detected — reload CallTools tab", { hBuild, pBuild, iBuild, pageBuild: CT_EAST3_BUILD_ID });
+                return false;
+            }
+        } catch (_) {}
+        if ((forceCheck || !lastBuildCheckAt || (now - lastBuildCheckAt) >= 30000) && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+            lastBuildCheckAt = now;
+            try {
+                chrome.runtime.sendMessage({ type: "CT_GET_BUILD_INFO" }, function (resp) {
+                    if (!isExtCtxValid()) {
+                        handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated during background build check");
+                        return;
+                    }
+                    if (chrome.runtime && chrome.runtime.lastError) return;
+                    if (resp && resp.ok && resp.buildId && resp.buildId !== CT_EAST3_BUILD_ID) {
+                        handleRuntimeDegradation("BUILD_MISMATCH", "Loaded extension build (" + resp.buildId + ") differs from tab content script (" + CT_EAST3_BUILD_ID + ") — refresh tab", { bgBuildId: resp.buildId, version: resp.version });
+                    }
+                });
+            } catch (err) {
+                if (/invalidated/i.test(String(err && err.message))) {
+                    handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated sending build probe");
+                    return false;
+                }
+            }
+        }
+        return !extContextInvalidated && !extBuildMismatchInfo;
+    }
     if (window.location.hostname && window.location.hostname !== TARGET_HOST) {
         console.log("CT Operations Monitor (" + EDITION + ") — wrong host " + window.location.hostname + "; expected " + TARGET_HOST);
         return;
@@ -23,6 +145,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     const FILTER_ID_MAP_KEY = "ct_east3_filter_id_map_v1";
     const SALES_DOM_FEED_KEY = "ct_east3_sales_dom_feed_v1";
     const CONTACT_TAGS_CACHE_KEY = "ct_east3_contact_tags_cache_v1";
+    const STATUSES_CACHE_KEY = "ct_east3_statuses_cache_v1";
     let lastContactTagsSig = "";
     let lastContactTagsWriteAt = 0;
     const SALES_MONITOR_PARAM = "ct_sales_monitor";
@@ -59,6 +182,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     // No-data-change is not equivalent to a stale feed. The native table can
     // remain live while metrics are unchanged, so feed health is heartbeat based.
 
+    let lastInboundApiSuccessAt = 0;
+    let queueTableMissingStreak = 0;
     let lastPersistedFeedStatusSig = "";
     let lastPersistedFeedStatusAt = 0;
 
@@ -208,10 +333,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 
                 try {
                     localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(inventory));
-                    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                    {
                         const obj = {};
                         obj[LIVE_FILTERS_INVENTORY_KEY] = inventory;
-                        chrome.storage.local.set(obj);
+                        safeExtStorageSet(obj, "live_filters_inventory");
                     }
                     if (window.parent && window.parent !== window) {
                         window.parent.postMessage({
@@ -327,10 +452,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                         inv.totalCount = Object.keys(inv.items).length;
                         inv.lastObservedAt = Math.max(Number(inv.lastObservedAt || 0), now);
                         localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(inv));
-                        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                        {
                             const objInv = {};
                             objInv[LIVE_FILTERS_INVENTORY_KEY] = inv;
-                            chrome.storage.local.set(objInv);
+                            safeExtStorageSet(objInv, "live_filters_catalog");
                         }
                     }
                 } catch (e) {}
@@ -392,10 +517,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 
                 try {
                     localStorage.setItem(VERIFIED_FILTERS_KEY, JSON.stringify(registry));
-                    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                    {
                         const obj = {};
                         obj[VERIFIED_FILTERS_KEY] = registry;
-                        chrome.storage.local.set(obj);
+                        safeExtStorageSet(obj, "verified_filters");
                     }
                     if (window.parent && window.parent !== window) {
                         window.parent.postMessage({
@@ -440,68 +565,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     }
 
     function ensureInboundFeedMonitor() {
-        if (!isTopLevelCampaignsPage()) return;
-        let frame = document.getElementById(INBOUND_IFRAME_ID);
-        if (frame && frame.tagName !== "IFRAME") {
-            try { frame.remove(); } catch (error) {}
-            frame = null;
-        }
-        if (!frame) {
-            frame = document.createElement("iframe");
-            frame.id = INBOUND_IFRAME_ID;
-            frame.title = "CT Operations Monitor native Queue feed";
-            frame.setAttribute("aria-hidden", "true");
-            frame.tabIndex = -1;
-            frame.style.cssText = "position:fixed;left:-10000px;top:-10000px;width:2px;height:2px;border:0;opacity:0;pointer-events:none;visibility:hidden;";
-            frame.addEventListener("load", function () {
-                inboundIframeReady = true;
-                try {
-                    const path = String(frame.contentWindow.location.pathname || "");
-                    if (/\/(login|signin)(?:\/|$)/i.test(path)) {
-                        inboundIframeReady = false;
-                        setInboundFrameStatus("AUTH_REQUIRED", "CallTools redirected the hidden Queue feed to the login screen");
-                        return;
-                    }
-                } catch (error) {}
-                setInboundFrameStatus("VERIFYING", "Hidden native Queue feed loaded; waiting for verified Queue table");
-            });
-            frame.addEventListener("error", function () {
-                inboundIframeReady = false;
-                setInboundFrameStatus("FRAME_ERROR", "Hidden native Queue feed could not load");
-            });
-            document.documentElement.appendChild(frame);
-        }
-        inboundIframe = frame;
-        if (!frame.src || frame.src.indexOf("ct_inbound_monitor=1") === -1) frame.src = INBOUND_IFRAME_URL;
-    }
-
-    function ensureOffscreenIframe(frameId, title) {
-        let frame = document.getElementById(frameId);
-        if (frame && frame.tagName !== "IFRAME") {
-            try { frame.remove(); } catch (e) {}
-            frame = null;
-        }
-        if (!frame) {
-            frame = document.createElement("iframe");
-            frame.id = frameId;
-            frame.title = title;
-            frame.setAttribute("aria-hidden", "true");
-            frame.tabIndex = -1;
-            frame.style.cssText = "position:fixed;left:-20000px;top:-20000px;width:1024px;height:700px;border:0;opacity:0;pointer-events:none;";
-            frame.addEventListener("load", function () {
-                try {
-                    const p = String(frame.contentWindow.location.pathname || "");
-                    if (/\/(login|signin)(?:\/|$)/i.test(p)) {
-                        lfAuthPaused = true;
-                        lfSpaBooted = false;
-                        lfProbeInFlight = null;
-                        lfInvInFlightStartedAt = 0;
-                    }
-                } catch (e) {}
-            });
-            document.documentElement.appendChild(frame);
-        }
-        return frame;
+        // API-ONLY ARCHITECTURE: Never create hidden iframes or navigate secondary routes.
+        teardownInboundIframe();
     }
 
     function teardownLiveFilterMonitors() {
@@ -554,26 +619,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             }
         } catch (e) {}
 
-        // 2. Parsed native campaigns table rows
-        try {
-            if (window.CTParser && window.CTParser.readCampaigns) {
-                const parsed = window.CTParser.readCampaigns() || [];
-                parsed.forEach(function (c) {
-                    const cid = String((c && (c.rawId || c.id)) || "").trim();
-                    if (/^[0-9]+$/.test(cid)) {
-                        const prev = byId.get(cid) || { id: cid, name: c.name || "", active: false, operating: opIds.has(cid) };
-                        byId.set(cid, {
-                            id: cid,
-                            name: c.name || prev.name,
-                            active: c.active === true || prev.active,
-                            operating: opIds.has(cid) || prev.operating
-                        });
-                    }
-                });
-            }
-        } catch (e) {}
-
-        // 3. Previously observed verified registry keys
+        // 2. Previously observed verified registry keys
         try {
             const reg = JSON.parse(localStorage.getItem(VERIFIED_FILTERS_KEY) || "{}");
             Object.keys(reg).forEach(function (k) {
@@ -645,120 +691,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     }
 
     function coordinateLiveFilterMonitors(forceNow) {
-        if (!isTopLevelCampaignsPage()) {
-            teardownLiveFilterMonitors();
-            return;
-        }
-        if (lfAuthPaused) return;
-
-        // Clean up any stale second iframe from prior releases
-        const legacyInv = document.getElementById(LF_INVENTORY_IFRAME_ID);
-        if (legacyInv) {
-            try { legacyInv.remove(); } catch (e) {}
-        }
-
-        const now = Date.now();
-        if (lfProbeInFlight) {
-            if ((now - lfProbeInFlight.startedAt) < LF_PROBE_TIMEOUT_MS) return;
-            // Timed out; record failure recovery with short retry backoff and force hard reload fallback
-            lfConsecutiveTimeouts++;
-            lfSpaBooted = false;
-            if (lfProbeInFlight.cid) {
-                lfLastProbeByCid[lfProbeInFlight.cid] = now - LF_IDLE_PROBE_MS + 3500;
-            }
-            if (lfProbeInFlight.kind === "live_filters") lfInvInFlightStartedAt = 0;
-            lfLastProbeCompletedAt = now;
-            lfSpaLastCompletedKind = lfProbeInFlight.kind;
-            lfProbeInFlight = null;
-        }
-
-        const frame = ensureOffscreenIframe(LF_EDIT_IFRAME_ID, "CT Operations Monitor Unified Live Filter SPA feed");
-        const targets = collectProbeCampaignTargets();
-
-        // Priority Manual Refresh pipeline: campaigns -> live_filters -> active/operating campaign_edit
-        if (manualRefreshSession && !manualRefreshSession.done) {
-            if (manualRefreshSession.needCampaigns && !manualRefreshSession.doneCampaigns) {
-                dispatchBgSpaStep(
-                    frame,
-                    "/manager/campaigns?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                    "campaigns",
-                    null,
-                    !lfSpaBooted || lfConsecutiveTimeouts > 0 || lfSpaLastCompletedKind === "campaigns"
-                );
-                return;
-            }
-            if (manualRefreshSession.needInventory && !manualRefreshSession.doneInventory) {
-                dispatchBgSpaStep(
-                    frame,
-                    "/manager/live-filters?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                    "live_filters",
-                    null,
-                    !lfSpaBooted || lfConsecutiveTimeouts > 0 || lfSpaLastCompletedKind === "live_filters"
-                );
-                return;
-            }
-            if (manualRefreshSession.needEdit && !manualRefreshSession.doneEdit) {
-                const editCid = manualRefreshSession.editCid || (targets[0] && targets[0].id);
-                if (editCid) {
-                    dispatchBgSpaStep(
-                        frame,
-                        "/manager/campaigns/edit/" + encodeURIComponent(editCid) + "?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                        "campaign_edit",
-                        editCid,
-                        !lfSpaBooted || lfConsecutiveTimeouts > 0 || lfSpaLastCompletedKind === "campaign_edit"
-                    );
-                    return;
-                }
-                manualRefreshSession.doneEdit = true;
-            }
-        }
-
-        if (!forceNow && lfLastProbeCompletedAt && (now - lfLastProbeCompletedAt) < LF_BETWEEN_PROBES_MS) {
-            return;
-        }
-
-        // Always alternate clean component routes: live_filters <-> campaign_edit
-        // This forces Angular to destroy & recreate CampaignEditComponent cleanly with zero cross-campaign leak.
-        const needInitialBootOrInv = !lfSpaBooted || !lfInvLastCompletedAt;
-        const canRunEdit = targets.length > 0 && lfSpaLastCompletedKind !== "campaign_edit";
-
-        if (!needInitialBootOrInv && canRunEdit) {
-            const nextCamp = pickNextCampaignToProbe(targets, now, Boolean(forceNow));
-            if (nextCamp) {
-                dispatchBgSpaStep(
-                    frame,
-                    "/manager/campaigns/edit/" + encodeURIComponent(nextCamp.id) + "?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                    "campaign_edit",
-                    nextCamp.id,
-                    false
-                );
-                return;
-            }
-        }
-
-        const invDue = needInitialBootOrInv || Boolean(forceNow) || (lfSpaLastCompletedKind !== "live_filters" && (!lfInvLastCompletedAt || (now - lfInvLastCompletedAt) >= LF_INVENTORY_REFRESH_MS));
-        if (invDue) {
-            dispatchBgSpaStep(
-                frame,
-                "/manager/live-filters?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                "live_filters",
-                null,
-                lfConsecutiveTimeouts > 0 || !lfSpaBooted
-            );
-            return;
-        }
-
-        // If inventory isn't due yet, check if an edit probe is due via clean alternation
-        const fallbackCamp = pickNextCampaignToProbe(targets, now, Boolean(forceNow));
-        if (fallbackCamp && lfSpaLastCompletedKind !== "campaign_edit") {
-            dispatchBgSpaStep(
-                frame,
-                "/manager/campaigns/edit/" + encodeURIComponent(fallbackCamp.id) + "?" + LF_MONITOR_PARAM + "=1&ct_lf_owner=ctompro_east3",
-                "campaign_edit",
-                fallbackCamp.id,
-                false
-            );
-        }
+        // API-ONLY ARCHITECTURE: Live Filter inventory and campaign assignments are acquired strictly via GET APIs.
+        teardownLiveFilterMonitors();
+        return;
     }
 
     function requestInboundIframeRefresh(forceReload) {
@@ -805,9 +740,242 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         }
     }
 
+    let nextFeedSnapshotSeq = 0;
+    const CONTENT_SCRIPT_EPOCH = Date.now();
+    try {
+        const s0 = JSON.parse(localStorage.getItem(SALES_DOM_FEED_KEY) || "{}") || {};
+        nextFeedSnapshotSeq = Math.max(
+            0,
+            Number(s0.snapshotSeq || 0),
+            Number(s0.livePhoneCallsMeta && s0.livePhoneCallsMeta.snapshotSeq || 0),
+            Number(s0.larAgentsMeta && s0.larAgentsMeta.snapshotSeq || 0),
+            Number(s0.recentCallsMeta && s0.recentCallsMeta.snapshotSeq || 0)
+        );
+    } catch (e) {}
+
+    function evaluateFeedCompleteness(opts) {
+        const o = opts && typeof opts === "object" ? opts : {};
+        if (o.unavailable) return "UNAVAILABLE";
+        if (o.stale) return "STALE";
+        if (o.rowCapHit) return "TRUNCATED";
+        if (o.pageGuardHit || o.nextPending || o.countMismatch) return "PARTIAL";
+        if (!o.hasPaginationField) return "UNKNOWN";
+        if (o.terminalNull === true && o.allPagesOk !== false) return "COMPLETE";
+        return "UNKNOWN";
+    }
+
     function persistSalesFeedPayload(patch, route) {
         const now = Date.now();
         const current = readStoredSalesFeed();
+        const incoming = Object.assign({}, patch || {});
+        const maxStoredSeq = Math.max(
+            Number(current.snapshotSeq || 0),
+            Number(current.livePhoneCallsMeta && current.livePhoneCallsMeta.snapshotSeq || 0),
+            Number(current.larAgentsMeta && current.larAgentsMeta.snapshotSeq || 0),
+            Number(current.recentCallsMeta && current.recentCallsMeta.snapshotSeq || 0)
+        );
+        if (nextFeedSnapshotSeq < maxStoredSeq) nextFeedSnapshotSeq = maxStoredSeq;
+        const seq = Number(incoming.snapshotSeq) || (++nextFeedSnapshotSeq);
+        incoming.snapshotSeq = seq;
+
+        const isOutOfOrderSeq = (curMeta, incMeta, curSeq, incSeq) => {
+            const curStarted = Number(curMeta && (curMeta.fetchStartedAt || curMeta.fetchCompletedAt) || 0);
+            const incStarted = Number(incMeta && (incMeta.fetchStartedAt || incMeta.fetchCompletedAt) || 0);
+            if (curStarted > 0 && incStarted > 0) {
+                return incStarted < curStarted;
+            }
+            return Boolean(curSeq > 0 && incSeq < curSeq);
+        };
+
+        // API-over-DOM Precedence + Out-of-order & incomplete-overwrite protection for Live Phone Calls
+        if (incoming.livePhoneCallsMeta && current.livePhoneCallsMeta) {
+            const curSeq = Number(current.livePhoneCallsMeta.snapshotSeq || 0);
+            const incSeq = Number(incoming.livePhoneCallsMeta.snapshotSeq || seq);
+            const curFresh = Boolean(current.livePhoneCallsAt && (now - Number(current.livePhoneCallsAt)) < 60000);
+            const curComplete = current.livePhoneCallsMeta.completeness === "COMPLETE";
+            const curIsApi = current.livePhoneCallsMeta.source === "API_LIVEPHONECALLS" || current.livePhoneCallsSource === "API_LIVEPHONECALLS";
+            const incIsDom = incoming.livePhoneCallsMeta.source === "LIVE_PHONE_CALLS_DOM";
+            const incDegraded = incoming.livePhoneCallsMeta.completeness === "UNAVAILABLE" || incoming.livePhoneCallsMeta.completeness === "PARTIAL" || incoming.livePhoneCallsMeta.completeness === "TRUNCATED";
+            if (curIsApi && incIsDom) {
+                // Preserve newer API snapshot; store DOM as cross-check telemetry only
+                incoming.domCrossCheckLiveCalls = { count: Array.isArray(incoming.livePhoneCalls) ? incoming.livePhoneCalls.length : 0, observedAt: incoming.livePhoneCallsAt || now, source: "LIVE_PHONE_CALLS_DOM" };
+                delete incoming.livePhoneCalls;
+                delete incoming.livePhoneCallsAt;
+                delete incoming.livePhoneCallsMeta;
+                delete incoming.livePhoneCallsSource;
+            } else if (isOutOfOrderSeq(current.livePhoneCallsMeta, incoming.livePhoneCallsMeta, curSeq, incSeq) || (curFresh && curComplete && incDegraded && Array.isArray(current.livePhoneCalls))) {
+                incoming.livePhoneCallsRejectedStale = (current.livePhoneCallsRejectedStale || 0) + 1;
+                delete incoming.livePhoneCalls;
+                delete incoming.livePhoneCallsAt;
+                if (incDegraded && curComplete && curFresh) {
+                    // Preserve fresh complete array while surfacing latest fetch warning in meta
+                    incoming.livePhoneCallsMeta = Object.assign({}, incoming.livePhoneCallsMeta, { preservedFreshComplete: true });
+                } else {
+                    delete incoming.livePhoneCallsMeta;
+                }
+            }
+        }
+
+        // API-over-DOM Precedence + Out-of-order & incomplete-overwrite protection for Agent Statuses (larAgents)
+        if (incoming.larAgentsMeta && current.larAgentsMeta) {
+            const curSeq = Number(current.larAgentsMeta.snapshotSeq || 0);
+            const incSeq = Number(incoming.larAgentsMeta.snapshotSeq || seq);
+            const curFresh = Boolean(current.lastLarAt && (now - Number(current.lastLarAt)) < 60000);
+            const curComplete = current.larAgentsMeta.completeness === "COMPLETE";
+            const curIsApi = current.larAgentsMeta.source === "API_AGENTSTATUSES";
+            const incIsDom = incoming.larAgentsMeta.source === "LIVE_AGENT_REPORT_DOM";
+            const incDegraded = incoming.larAgentsMeta.completeness === "UNAVAILABLE" || incoming.larAgentsMeta.completeness === "PARTIAL" || incoming.larAgentsMeta.completeness === "TRUNCATED";
+            if (curIsApi && incIsDom) {
+                // Preserve newer API snapshot; store DOM as cross-check telemetry only
+                incoming.domCrossCheckLar = { count: Array.isArray(incoming.larAgents) ? incoming.larAgents.length : 0, observedAt: incoming.lastLarAt || now, source: "LIVE_AGENT_REPORT_DOM" };
+                delete incoming.larAgents;
+                delete incoming.lastLarAt;
+                delete incoming.larAgentsMeta;
+            } else if (isOutOfOrderSeq(current.larAgentsMeta, incoming.larAgentsMeta, curSeq, incSeq) || (curFresh && curComplete && incDegraded && Array.isArray(current.larAgents) && current.larAgents.length > 0)) {
+                incoming.larAgentsRejectedStale = (current.larAgentsRejectedStale || 0) + 1;
+                delete incoming.larAgents;
+                delete incoming.lastLarAt;
+                if (incDegraded && curComplete && curFresh) {
+                    incoming.larAgentsMeta = Object.assign({}, incoming.larAgentsMeta, { preservedFreshComplete: true });
+                } else {
+                    delete incoming.larAgentsMeta;
+                }
+            }
+        }
+        if (incoming.livePhoneCallsMeta && !incoming.livePhoneCallsMeta.preservedFreshComplete) {
+            const minLpcSeq = Math.max(seq, maxStoredSeq + (incoming.livePhoneCalls ? 1 : 0));
+            if (Number(incoming.livePhoneCallsMeta.snapshotSeq || 0) < minLpcSeq) {
+                incoming.livePhoneCallsMeta = Object.assign({}, incoming.livePhoneCallsMeta, { snapshotSeq: minLpcSeq });
+                if (incoming.snapshotSeq < minLpcSeq) incoming.snapshotSeq = minLpcSeq;
+                if (nextFeedSnapshotSeq < minLpcSeq) nextFeedSnapshotSeq = minLpcSeq;
+            }
+        }
+        if (incoming.larAgentsMeta && !incoming.larAgentsMeta.preservedFreshComplete) {
+            const minLarSeq = Math.max(seq, maxStoredSeq + (incoming.larAgents ? 1 : 0));
+            if (Number(incoming.larAgentsMeta.snapshotSeq || 0) < minLarSeq) {
+                incoming.larAgentsMeta = Object.assign({}, incoming.larAgentsMeta, { snapshotSeq: minLarSeq });
+                if (incoming.snapshotSeq < minLarSeq) incoming.snapshotSeq = minLarSeq;
+                if (nextFeedSnapshotSeq < minLarSeq) nextFeedSnapshotSeq = minLarSeq;
+            }
+        }
+
+        // Out-of-order & incomplete-overwrite protection for Recent Calls / API_CALLS_SALE
+        if (incoming.recentCallsMeta && current.recentCallsMeta) {
+            const curSeq = Number(current.recentCallsMeta.snapshotSeq || 0);
+            const incSeq = Number(incoming.recentCallsMeta.snapshotSeq || seq);
+            const curFresh = Boolean(current.lastRecentCallsAt && (now - Number(current.lastRecentCallsAt)) < 60000);
+            const curComplete = current.recentCallsMeta.completeness === "COMPLETE";
+            const incDegraded = incoming.recentCallsMeta.completeness === "UNAVAILABLE" || incoming.recentCallsMeta.completeness === "PARTIAL" || incoming.recentCallsMeta.completeness === "TRUNCATED";
+            if (isOutOfOrderSeq(current.recentCallsMeta, incoming.recentCallsMeta, curSeq, incSeq) || (curFresh && curComplete && incDegraded && Array.isArray(current.recentCallsFiltered) && current.recentCallsFiltered.length > 0)) {
+                incoming.recentCallsRejectedStale = (current.recentCallsRejectedStale || 0) + 1;
+                delete incoming.recentCalls;
+                delete incoming.recentCallsFiltered;
+                delete incoming.apiSaleCalls;
+                delete incoming.lastRecentCallsAt;
+                if (incDegraded && curComplete && curFresh) {
+                    incoming.recentCallsMeta = Object.assign({}, incoming.recentCallsMeta, { preservedFreshComplete: true });
+                } else {
+                    delete incoming.recentCallsMeta;
+                }
+            }
+        }
+
+        const compactCandidateRow = (c) => (!c || typeof c !== "object") ? c : {
+            id: c.id,
+            name: c.name,
+            active: c.active,
+            count: c.count,
+            ignoreTimeZoneCount: c.ignoreTimeZoneCount,
+            observedAt: c.observedAt,
+            todayDials: c.todayDials,
+            todayHuman: c.todayHuman,
+            d7Dials: c.d7Dials,
+            d7Human: c.d7Human,
+            dials: c.dials,
+            human: c.human,
+            humanConnects: c.humanConnects,
+            connectRate: c.connectRate,
+            todayConnectRate: c.todayConnectRate,
+            d7ConnectRate: c.d7ConnectRate,
+            wilsonLcb: c.wilsonLcb,
+            windowUsed: c.windowUsed,
+            inventoryPaginationOk: c.inventoryPaginationOk
+        };
+
+        const compactFilterTelemetryMap = (byId, minimalMode) => {
+            if (!byId || typeof byId !== "object") return {};
+            const entries = Object.entries(byId)
+                .filter(([, v]) => v && typeof v === "object")
+                .sort((a, b) => Number(b[1].observedAt || 0) - Number(a[1].observedAt || 0))
+                .slice(0, 12);
+            const out = {};
+            entries.forEach(([k, v], idx) => {
+                out[k] = minimalMode ? {
+                    campaignId: v.campaignId,
+                    campaignName: v.campaignName,
+                    filterId: v.filterId,
+                    filterName: v.filterName,
+                    filterCount: v.filterCount,
+                    ignoreTimeZoneCount: v.ignoreTimeZoneCount,
+                    isComplete: v.isComplete,
+                    passesComplete: v.passesComplete,
+                    passesPartial: Boolean(v.passesPartial),
+                    dials: v.dials,
+                    humanConnects: v.humanConnects,
+                    machineConnects: v.machineConnects,
+                    otherNoTalk: v.otherNoTalk !== undefined ? v.otherNoTalk : null,
+                    unknownOutcomes: v.unknownOutcomes !== undefined ? v.unknownOutcomes : null,
+                    connectedTotal: v.connectedTotal,
+                    abandoned: v.abandoned,
+                    observedAt: v.observedAt,
+                    source: v.source
+                } : {
+                    campaignId: v.campaignId,
+                    campaignName: v.campaignName,
+                    filterId: v.filterId,
+                    filterName: v.filterName,
+                    filterCount: v.filterCount,
+                    ignoreTimeZoneCount: v.ignoreTimeZoneCount,
+                    isComplete: v.isComplete,
+                    passesComplete: v.passesComplete,
+                    passesPartial: Boolean(v.passesPartial),
+                    dials: v.dials,
+                    humanConnects: v.humanConnects,
+                    machineConnects: v.machineConnects,
+                    otherNoTalk: v.otherNoTalk !== undefined ? v.otherNoTalk : null,
+                    unknownOutcomes: v.unknownOutcomes !== undefined ? v.unknownOutcomes : null,
+                    connectedTotal: v.connectedTotal,
+                    abandoned: v.abandoned,
+                    outcomes: v.outcomes || null,
+                    reconciliation: v.reconciliation || null,
+                    passSegmentationMethod: v.passSegmentationMethod || null,
+                    passes: Array.isArray(v.passes) ? v.passes.slice(0, 30) : [],
+                    currentFilter7d: v.currentFilter7d || null,
+                    nextBestFilters: (idx === 0 && Array.isArray(v.nextBestFilters)) ? v.nextBestFilters.slice(0, 20).map(compactCandidateRow) : [],
+                    inventoryMeta: v.inventoryMeta || null,
+                    cohortStats: v.cohortStats || null,
+                    observedAt: v.observedAt,
+                    source: v.source
+                };
+            });
+            return out;
+        };
+
+        const compactSaleCallRecord = (c) => {
+            if (!c || typeof c !== "object") return c;
+            return {
+                id: c.id, uuid: c.uuid, call_uuid: c.call_uuid,
+                contact: c.contact, contact_id: c.contact_id, phone_number: c.phone_number,
+                call_disposition: c.call_disposition, disposition: c.disposition, disposition_name: c.disposition_name,
+                campaign: c.campaign, campaign_id: c.campaign_id, campaignName: c.campaignName,
+                live_filter: c.live_filter, live_filter_id: c.live_filter_id, liveFilterId: c.liveFilterId,
+                agent: c.agent, agent_name: c.agent_name, user: c.user,
+                created: c.created, created_on: c.created_on, start: c.start, duration: c.duration,
+                direction: c.direction, inbound: c.inbound, outbound: c.outbound,
+                tags: c.tags, contactTags: c.contactTags, verified: c.verified
+            };
+        };
+
         const next = Object.assign({
             larAgents: [],
             recentCalls: [],
@@ -817,14 +985,144 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             lastRecentCallsAt: null,
             lastGoalsAt: null,
             lastOppsAt: null
-        }, current, patch || {}, { updatedAt: now });
+        }, current, incoming);
 
-        try { localStorage.setItem(SALES_DOM_FEED_KEY, JSON.stringify(next)); } catch (e) {}
+        if (next.liveFilterApiByFilterId && typeof next.liveFilterApiByFilterId === "object") {
+            next.liveFilterApiByFilterId = compactFilterTelemetryMap(next.liveFilterApiByFilterId, false);
+        }
+        if (next.liveFilterApiTelemetry && Array.isArray(next.liveFilterApiTelemetry.nextBestFilters)) {
+            next.liveFilterApiTelemetry = Object.assign({}, next.liveFilterApiTelemetry, {
+                nextBestFilters: next.liveFilterApiTelemetry.nextBestFilters.slice(0, 20).map(compactCandidateRow),
+                passes: Array.isArray(next.liveFilterApiTelemetry.passes) ? next.liveFilterApiTelemetry.passes.slice(0, 20) : []
+            });
+        }
+        if (Array.isArray(next.recentApiTransitions) && next.recentApiTransitions.length > 25) {
+            next.recentApiTransitions = next.recentApiTransitions.slice(-25);
+        }
+
+        let chromePersisted = false;
         try {
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ [SALES_DOM_FEED_KEY]: next });
+            if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                chromePersisted = true;
+                chrome.storage.local.set({ [SALES_DOM_FEED_KEY]: Object.assign({}, next, { updatedAt: now }) }, () => {
+                    try {
+                        if (!isExtCtxValid()) return;
+                        if (chrome.runtime.lastError) {
+                            const errTxt = String(chrome.runtime.lastError.message || "");
+                            if (/invalidated/i.test(errTxt)) {
+                                handleRuntimeDegradation("CONTEXT_INVALIDATED", errTxt);
+                            } else if (window.CT && window.CT.recordDiagnostic) {
+                                window.CT.recordDiagnostic("content:storage", "SALES_DOM_FEED_CHROME_WARN", "warning", errTxt);
+                            }
+                        }
+                    } catch (_) {}
+                });
             }
-        } catch (e) {}
+        } catch (e) {
+            chromePersisted = false;
+        }
+
+        let localPersisted = false;
+        let localTier = "FULL";
+        let localError = null;
+        const compactAgentRow = (a) => a && typeof a === "object" ? {
+            id: a.id, agentId: a.agentId, agent_id: a.agent_id, user_id: a.user_id, app_user: a.app_user,
+            appUserId: a.appUserId, uuid: a.uuid, extension: a.extension,
+            name: a.name, agentName: a.agentName, full_name: a.full_name,
+            agentStatus: a.agentStatus, agent_status: a.agent_status, agent_status_name: a.agent_status_name,
+            agentStatusId: a.agentStatusId, statusReportingFlag: a.statusReportingFlag, reporting_flag: a.reporting_flag,
+            state: a.state, status: a.status, current_state: a.current_state,
+            loggedIn: a.loggedIn, logged_in: a.logged_in,
+            campaign: a.campaign, campaignId: a.campaignId, hasExplicitCampaign: a.hasExplicitCampaign, campaignName: a.campaignName, campaign_id: a.campaign_id,
+            activeTime: a.activeTime, campaignAvailableTime: a.campaignAvailableTime, loggedInSince: a.loggedInSince,
+            ready: a.ready, readyState: a.readyState, webPhoneStatus: a.webPhoneStatus, phone: a.phone,
+            liveCallsCount: a.liveCallsCount, liveCampaignCallsCount: a.liveCampaignCallsCount,
+            liveQueueCallsCount: a.liveQueueCallsCount, liveInboundCallsCount: a.liveInboundCallsCount,
+            webPhoneModifiedOn: a.webPhoneModifiedOn, statusModifiedOn: a.statusModifiedOn, statusModifiedOnIso: a.statusModifiedOnIso,
+            callsToday: a.callsToday, observedAt: a.observedAt, source: a.source,
+            agentStatusDuration: a.agentStatusDuration, statusDuration: a.statusDuration, duration: a.duration, durationSeconds: a.durationSeconds,
+            last_state_change: a.last_state_change, updated_at: a.updated_at
+        } : a;
+        const compactLiveCallRow = (c) => c && typeof c === "object" ? {
+            id: c.id, call_uuid: c.call_uuid, agent: c.agent, agent_id: c.agent_id,
+            user_id: c.user_id, app_user: c.app_user, agent_name: c.agent_name, full_name: c.full_name,
+            inbound: c.inbound, queue: c.queue, campaign: c.campaign, call_type: c.call_type,
+            answered_on: c.answered_on, duration: c.duration, start: c.start, created: c.created
+        } : c;
+
+        const candidateTiers = [
+            {
+                name: "FULL",
+                build: () => Object.assign({}, next, { updatedAt: now })
+            },
+            {
+                name: "COMPACT_TIER_2",
+                build: () => Object.assign({}, next, {
+                    updatedAt: now,
+                    recentCalls: Array.isArray(next.recentCalls) ? next.recentCalls.slice(0, 100) : [],
+                    recentCallsFiltered: Array.isArray(next.recentCallsFiltered) ? next.recentCallsFiltered.slice(0, 120) : [],
+                    apiSaleCalls: Array.isArray(next.apiSaleCalls) ? next.apiSaleCalls.slice(0, 500).map(compactSaleCallRecord) : undefined,
+                    larAgents: Array.isArray(next.larAgents) ? next.larAgents.slice(0, 200).map(compactAgentRow) : [],
+                    livePhoneCalls: Array.isArray(next.livePhoneCalls) ? next.livePhoneCalls.slice(0, 150).map(compactLiveCallRow) : [],
+                    goalsRows: Array.isArray(next.goalsRows) ? next.goalsRows.slice(0, 50) : [],
+                    opportunitiesRows: Array.isArray(next.opportunitiesRows) ? next.opportunitiesRows.slice(0, 50) : []
+                })
+            },
+            {
+                name: "COMPACT_TIER_3_MINIMAL",
+                build: () => {
+                    const minimal = Object.assign({}, next, {
+                        updatedAt: now,
+                        recentCalls: [],
+                        recentCallsFiltered: [],
+                        apiSaleCalls: Array.isArray(next.apiSaleCalls) ? next.apiSaleCalls.slice(0, 500).map(compactSaleCallRecord) : undefined,
+                        larAgents: Array.isArray(next.larAgents) ? next.larAgents.slice(0, 150).map(compactAgentRow) : [],
+                        livePhoneCalls: Array.isArray(next.livePhoneCalls) ? next.livePhoneCalls.slice(0, 100).map(compactLiveCallRow) : [],
+                        goalsRows: [],
+                        opportunitiesRows: [],
+                        liveFilterApiByFilterId: compactFilterTelemetryMap(next.liveFilterApiByFilterId, true)
+                    });
+                    if (minimal.liveFilterApiTelemetry && typeof minimal.liveFilterApiTelemetry === "object") {
+                        minimal.liveFilterApiTelemetry = Object.assign({}, minimal.liveFilterApiTelemetry, {
+                            passes: [],
+                            nextBestFilters: Array.isArray(minimal.liveFilterApiTelemetry.nextBestFilters) ? minimal.liveFilterApiTelemetry.nextBestFilters.slice(0, 5).map(compactCandidateRow) : []
+                        });
+                    }
+                    return minimal;
+                }
+            }
+        ];
+
+        for (let tIdx = 0; tIdx < candidateTiers.length; tIdx++) {
+            const tier = candidateTiers[tIdx];
+            try {
+                const payloadObj = tier.build();
+                const serialized = JSON.stringify(payloadObj);
+                if (tier.name === "FULL" && serialized.length > 900000) {
+                    continue;
+                }
+                localStorage.setItem(SALES_DOM_FEED_KEY, serialized);
+                localPersisted = true;
+                localTier = tier.name;
+                break;
+            } catch (errTier) {
+                localError = errTier;
+            }
+        }
+
+        next.updatedAt = localPersisted || chromePersisted ? now : current.updatedAt || null;
+        next._persistenceStatus = {
+            ok: Boolean(localPersisted || chromePersisted),
+            localStorage: localPersisted ? localTier : "FAILED",
+            chromeStorage: chromePersisted ? "QUEUED" : "UNAVAILABLE",
+            error: (!localPersisted && localError) ? (localError.message || String(localError)) : null,
+            at: now
+        };
+
+        if (!localPersisted && !chromePersisted) {
+            console.error("CT content.js failed to persist SALES_DOM_FEED_KEY across all tiers:", localError);
+            return next;
+        }
 
         if (isBackgroundSalesFrame() && window.parent && window.parent !== window) {
             try {
@@ -852,6 +1150,193 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             }
         } catch (e) {}
         return { dialer: EDITION, version: 1, updatedAt: 0, items: {} };
+    }
+
+    let cachedTagsCatalogMap = null;
+    let lastTagsCatalogAt = 0;
+
+    async function enrichSaleContactTagsReadOnly(salesRows) {
+        const now = Date.now();
+        const uniqueCids = Array.from(new Set((Array.isArray(salesRows) ? salesRows : [])
+            .map(r => r && r.contactId ? String(r.contactId).trim() : "")
+            .filter(cid => /^\d+$/.test(cid))));
+        const cache = readStoredContactTagsCache();
+        if (!cache.items || typeof cache.items !== "object") cache.items = {};
+
+        const isFreshVerified = (entry) => Boolean(entry && entry.tagsObserved && (now - Number(entry.observedAt || 0)) <= 10 * 60 * 1000);
+        const missingCids = uniqueCids.filter(cid => !isFreshVerified(cache.items[cid]));
+        let tagsCatalogStatus = cachedTagsCatalogMap && (now - lastTagsCatalogAt) < 15 * 60 * 1000 ? "COMPLETE" : "UNKNOWN";
+        let tagsCatalogPages = 0;
+        let tagsCatalogLoop = false;
+        let tagsCatalogError = null;
+        let failedContactCount = 0;
+        let queuedRemaining = 0;
+
+        if (missingCids.length > 0) {
+            if (!cachedTagsCatalogMap || (now - lastTagsCatalogAt) >= 15 * 60 * 1000) {
+                try {
+                    const tMap = {};
+                    let tagsUrl = "https://east-3.calltools.io/api/tags/?page_size=max";
+                    const visitedTagsUrls = new Set();
+                    let nextUrlMalformed = false;
+                    let pageFailed = false;
+                    const MAX_SAFE_PAGES = 200;
+                    while (tagsUrl && tagsCatalogPages < MAX_SAFE_PAGES) {
+                        if (visitedTagsUrls.has(tagsUrl)) {
+                            tagsCatalogLoop = true;
+                            break;
+                        }
+                        visitedTagsUrls.add(tagsUrl);
+                        tagsCatalogPages += 1;
+                        const tagsResp = await readOnlyJsonGet(tagsUrl);
+                        if (!tagsResp || typeof tagsResp !== "object" || (!Array.isArray(tagsResp.results) && !Array.isArray(tagsResp))) {
+                            pageFailed = true;
+                            tagsCatalogError = "Malformed /api/tags/ response on page " + tagsCatalogPages;
+                            break;
+                        }
+                        const tList = unwrapApiList(tagsResp);
+                        tList.forEach(t => {
+                            if (t && t.id !== undefined && t.name) tMap[String(t.id)] = String(t.name).trim();
+                        });
+                        const rawNext = (tagsResp && typeof tagsResp.next === "string" && tagsResp.next.trim()) ? tagsResp.next.trim() : null;
+                        if (!rawNext) {
+                            tagsUrl = null;
+                        } else {
+                            let resolvedNext = null;
+                            try {
+                                const parsed = new URL(rawNext, "https://east-3.calltools.io");
+                                if (parsed.origin === "https://east-3.calltools.io") resolvedNext = parsed.href;
+                                else nextUrlMalformed = true;
+                            } catch (_) {
+                                nextUrlMalformed = true;
+                            }
+                            if (nextUrlMalformed) {
+                                tagsCatalogError = "Invalid /api/tags/ next URL";
+                                break;
+                            }
+                            tagsUrl = resolvedNext;
+                        }
+                    }
+                    const hitSafetyCeiling = Boolean(tagsUrl && tagsCatalogPages >= MAX_SAFE_PAGES);
+                    if (Object.keys(tMap).length > 0) {
+                        cachedTagsCatalogMap = Object.assign({}, cachedTagsCatalogMap || {}, tMap);
+                    }
+                    if (!pageFailed && !tagsCatalogLoop && !nextUrlMalformed && !hitSafetyCeiling) {
+                        tagsCatalogStatus = "COMPLETE";
+                        lastTagsCatalogAt = Date.now();
+                    } else if (pageFailed || nextUrlMalformed) {
+                        tagsCatalogStatus = "FAILED";
+                    } else {
+                        tagsCatalogStatus = "INCOMPLETE";
+                    }
+                } catch (eTags) {
+                    tagsCatalogStatus = "FAILED";
+                    tagsCatalogError = String(eTags && eTags.message ? eTags.message : "Tags catalog fetch failed");
+                }
+            }
+            let updatedAny = false;
+            const BATCH_LIMIT = 500;
+            const batchTargets = missingCids.slice(0, BATCH_LIMIT);
+            queuedRemaining = Math.max(0, missingCids.length - batchTargets.length);
+            for (let i = 0; i < batchTargets.length; i += 5) {
+                const slice = batchTargets.slice(i, i + 5);
+                await Promise.all(slice.map(async (cid) => {
+                    try {
+                        const cObj = await readOnlyJsonGet("https://east-3.calltools.io/api/contacts/" + encodeURIComponent(cid) + "/");
+                        if (!cObj || typeof cObj !== "object" || Array.isArray(cObj)) {
+                            failedContactCount += 1;
+                            return;
+                        }
+                        const rawTagArr = Array.isArray(cObj.tags) ? cObj.tags
+                            : (Array.isArray(cObj.tag_names) ? cObj.tag_names
+                            : (Array.isArray(cObj.contact_tags) ? cObj.contact_tags : []));
+                        const resolvedTags = rawTagArr.map(t => {
+                            if (t && typeof t === "object") return String(t.name || t.label || (cachedTagsCatalogMap && cachedTagsCatalogMap[String(t.tag || t.id)]) || "").trim();
+                            const s = String(t || "").trim();
+                            return (cachedTagsCatalogMap && cachedTagsCatalogMap[s]) ? cachedTagsCatalogMap[s] : s;
+                        }).filter(Boolean);
+                        const tsNow = Date.now();
+                        const rawPhone = cObj.phone_number || cObj.home_phone_number || cObj.mobile_phone_number || cObj.work_phone_number || cObj.phone || "";
+                        const digitsPhone = String(rawPhone || "").replace(/\D+/g, "");
+                        const normPhone = digitsPhone.length === 11 && digitsPhone.startsWith("1")
+                            ? digitsPhone.slice(1)
+                            : (digitsPhone.length >= 10 ? digitsPhone.slice(-10) : digitsPhone);
+                        const fullName = [cObj.first_name, cObj.last_name].filter(Boolean).join(" ").trim() || (cObj.full_name ? String(cObj.full_name).trim() : null);
+                        const prevEntry = (cache.items && cache.items[cid] && typeof cache.items[cid] === "object") ? cache.items[cid] : {};
+                        const hasCrmInfo = Boolean(fullName || cObj.email || normPhone || resolvedTags.length > 0 || cObj.custom_fields || prevEntry.hasExistingCustomerInfo);
+                        cache.items[cid] = {
+                            dialer: EDITION,
+                            contactId: cid,
+                            tagsObserved: true,
+                            tags: resolvedTags,
+                            listIdField: cObj.lead_list_name || cObj.list_name || prevEntry.listIdField || null,
+                            customerName: fullName || prevEntry.customerName || null,
+                            customerEmail: (cObj.email ? String(cObj.email).trim() : null) || prevEntry.customerEmail || null,
+                            customerPhoneNormalized: normPhone || prevEntry.customerPhoneNormalized || null,
+                            hasExistingCustomerInfo: hasCrmInfo,
+                            lookupStatus: "VERIFIED",
+                            source: "API_CONTACT_TAGS",
+                            observedAt: tsNow,
+                            validationStatus: "VERIFIED"
+                        };
+                        updatedAny = true;
+                    } catch (_) {
+                        failedContactCount += 1;
+                        if (cache.items && cache.items[cid] && typeof cache.items[cid] === "object") {
+                            cache.items[cid].lookupStatus = "LOOKUP_FAILED";
+                        }
+                    }
+                }));
+            }
+            if (updatedAny) {
+                cache.dialer = EDITION;
+                cache.version = 1;
+                cache.updatedAt = Date.now();
+                try { localStorage.setItem(CONTACT_TAGS_CACHE_KEY, JSON.stringify(cache)); } catch (_) {}
+                if (typeof safeExtStorageSet === "function") {
+                    safeExtStorageSet({ [CONTACT_TAGS_CACHE_KEY]: cache }, "contact_tags_updated");
+                } else if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.set({ [CONTACT_TAGS_CACHE_KEY]: cache }, function () { void (chrome.runtime && chrome.runtime.lastError); });
+                }
+                try {
+                    window.dispatchEvent(new CustomEvent("CT_EAST_3_CONTACT_TAGS_UPDATED", { detail: { updatedAt: cache.updatedAt, total: Object.keys(cache.items).length } }));
+                } catch (_) {}
+            }
+        } else if (uniqueCids.length > 0) {
+            // All current-day sale contacts are already verified-fresh in cache; record verification check without faking missing contacts
+            cache.dialer = EDITION;
+            cache.version = 1;
+            cache.lastCheckedAt = now;
+            cache.updatedAt = now;
+            try { localStorage.setItem(CONTACT_TAGS_CACHE_KEY, JSON.stringify(cache)); } catch (_) {}
+            if (typeof safeExtStorageSet === "function") {
+                safeExtStorageSet({ [CONTACT_TAGS_CACHE_KEY]: cache }, "contact_tags_verified");
+            } else if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.set({ [CONTACT_TAGS_CACHE_KEY]: cache }, function () { void (chrome.runtime && chrome.runtime.lastError); });
+            }
+        }
+
+        const enrichedCount = uniqueCids.filter(cid => Boolean(cache.items[cid] && cache.items[cid].tagsObserved)).length;
+        const missingCount = Math.max(0, uniqueCids.length - enrichedCount);
+        const allContactsEnriched = uniqueCids.length === 0 || (enrichedCount === uniqueCids.length && queuedRemaining === 0);
+        const catalogHealthy = tagsCatalogStatus === "COMPLETE" || tagsCatalogStatus === "UNKNOWN";
+        const overallStatus = (failedContactCount > 0 || tagsCatalogStatus === "FAILED")
+            ? "FAILED"
+            : ((allContactsEnriched && catalogHealthy && !tagsCatalogLoop) ? "COMPLETE" : "INCOMPLETE");
+        return {
+            totalSaleContacts: uniqueCids.length,
+            enrichedContacts: enrichedCount,
+            missingContacts: missingCount,
+            queuedRemaining: queuedRemaining,
+            failedContacts: failedContactCount,
+            tagsCatalogStatus: tagsCatalogStatus,
+            tagsCatalogPages: tagsCatalogPages,
+            tagsCatalogLoop: tagsCatalogLoop,
+            tagsCatalogError: tagsCatalogError,
+            status: overallStatus,
+            isComplete: overallStatus === "COMPLETE",
+            observedAt: Date.now()
+        };
     }
 
     function observeContactTagsDom() {
@@ -893,11 +1378,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         };
 
         try { localStorage.setItem(CONTACT_TAGS_CACHE_KEY, JSON.stringify(cache)); } catch (e) {}
-        try {
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ [CONTACT_TAGS_CACHE_KEY]: cache });
-            }
-        } catch (e) {}
+        safeExtStorageSet({ [CONTACT_TAGS_CACHE_KEY]: cache }, "contact_tags_dom");
         try {
             window.dispatchEvent(new CustomEvent("CT_EAST_3_CONTACT_TAGS_UPDATED", { detail: cache.items[cid] }));
             document.dispatchEvent(new CustomEvent("CT_EAST_3_CONTACT_TAGS_UPDATED", { detail: cache.items[cid] }));
@@ -919,7 +1400,16 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             patch = {
                 larAgents: rows.slice(0, 300),
                 lastLarAt: now,
-                larObservedFromBg: isBackgroundSalesFrame()
+                larObservedFromBg: isBackgroundSalesFrame(),
+                larAgentsMeta: {
+                    source: "LIVE_AGENT_REPORT_DOM",
+                    fetchStartedAt: now,
+                    fetchCompletedAt: now,
+                    retainedCount: Math.min(rows.length, 300),
+                    rawCount: rows.length,
+                    rowCapHit: rows.length > 300,
+                    completeness: rows.length > 300 ? "TRUNCATED" : "UNKNOWN"
+                }
             };
         } else if (route === "recent_calls" && window.CTParser.readRecentCalls) {
             rows = window.CTParser.readRecentCalls(document);
@@ -964,7 +1454,16 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 livePhoneCalls: calls.slice(0, 250),
                 livePhoneCallsAt: now,
                 livePhoneCallsError: null,
-                livePhoneCallsSource: "LIVE_PHONE_CALLS_DOM"
+                livePhoneCallsSource: "LIVE_PHONE_CALLS_DOM",
+                livePhoneCallsMeta: {
+                    source: "LIVE_PHONE_CALLS_DOM",
+                    fetchStartedAt: now,
+                    fetchCompletedAt: now,
+                    retainedCount: Math.min(calls.length, 250),
+                    rawCount: calls.length,
+                    rowCapHit: calls.length > 250,
+                    completeness: calls.length > 250 ? "TRUNCATED" : "UNKNOWN"
+                }
             };
         } else if (route === "goals" && window.CTParser.readGoalAchievements) {
             rows = window.CTParser.readGoalAchievements(document);
@@ -995,13 +1494,20 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         persistSalesFeedPayload(patch, route);
     }
 
-    const LIVE_CALLS_API_INTERVAL_MS = 10000;
+    const LIVE_CALLS_API_INTERVAL_MS = 6000;
+    const API_REQUEST_TIMEOUT_MS = 20000;
+    let supportingDomainsPromise = null;
+    let lastForcedStatusCatalogRetryAt = 0;
+    const OPERATIONAL_API_INTERVAL_MS = 15000;
+    const LIVE_FILTERS_API_INTERVAL_MS = 30000;
     const USERS_MINIMAL_API_INTERVAL_MS = 60000;
     const METADATA_API_INTERVAL_MS = 180000;
-    const CALLS_SALE_API_INTERVAL_MS = 15000;
+    const CALLS_SALE_API_INTERVAL_MS = 45000;
     let lastLiveCallsApiAt = 0;
     let lastUsersApiAt = 0;
     let lastMetadataApiAt = 0;
+    let lastOperationalApiAt = 0;
+    let lastLiveFiltersApiAt = 0;
     let lastCallsSaleApiAt = 0;
     let liveCallsApiInFlight = false;
     let cachedUsersMap = null;
@@ -1009,73 +1515,267 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     let cachedSaleDispositionIds = null;
     let cachedCampaignsMap = null;
     let cachedFiltersMap = null;
+    let cachedLiveFiltersCatalog = null;
     let cachedQueuesMap = null;
     let apiWorkforceAuthBackoffUntil = 0;
     let apiWorkforceBlockedTokenSig = "";
     let apiWorkforceConfirmedOk = false;
+    let apiGlobalNoTokenBackoffUntil = 0;
+    let globalCallsRateLimitUntil = 0;
+    let calls429Consecutive = 0;
+    let callsSuccessStreak = 0;
+    let callsThrottleChain = Promise.resolve();
+    let lastCallsDispatchAt = 0;
+    let tokenRefreshWaitPromise = null;
+    const CALLS_MIN_GAP_MS = 600;
+    const cachedNbTodayByFilter = Object.create(null);
+    const rejectedTokensUntil = new Map();
+
+    async function runSerializedCallsRequest(taskFn, gapMs) {
+        const myTurn = callsThrottleChain.then(async function () {
+            const effectiveGap = Number.isFinite(gapMs) ? gapMs : CALLS_MIN_GAP_MS;
+            if (effectiveGap > 0) {
+                const nowT = Date.now();
+                const waitMs = Math.max(0, lastCallsDispatchAt + effectiveGap - nowT);
+                if (waitMs > 0) await new Promise(function (r) { setTimeout(r, waitMs); });
+            }
+            try {
+                return await taskFn();
+            } finally {
+                lastCallsDispatchAt = Date.now();
+            }
+        });
+        callsThrottleChain = myTurn.then(function () {}, function () {});
+        return myTurn;
+    }
+
+    async function waitForFreshSessionToken(failedTok, ctrlSignal) {
+        if (failedTok) rejectedTokensUntil.set(failedTok, Date.now() + 60000);
+        if (tokenRefreshWaitPromise) return tokenRefreshWaitPromise;
+        tokenRefreshWaitPromise = (async function () {
+            const failedSig = computeSessionTokenSig(failedTok);
+            try {
+                if (typeof window !== "undefined" && typeof window.postMessage === "function") {
+                    window.postMessage({ type: "CT_EAST_3_SYNC_TOKEN_ONLY", rejectedTokenSig: failedSig }, window.location.origin || "https://east-3.calltools.io");
+                }
+            } catch (_) {}
+            for (let step = 0; step < 10; step++) {
+                if (ctrlSignal && ctrlSignal.aborted) break;
+                await new Promise(function (r) { setTimeout(r, 150); });
+                const cand = getCurrentSessionToken();
+                if (cand && cand !== failedTok) return cand;
+            }
+            return "";
+        })();
+        try {
+            return await tokenRefreshWaitPromise;
+        } finally {
+            tokenRefreshWaitPromise = null;
+        }
+    }
 
     function getCurrentSessionToken() {
         try {
+            const isRejectedJwt = (t) => Boolean(t && rejectedTokensUntil.has(t) && rejectedTokensUntil.get(t) > Date.now());
             const ngTok = (typeof document !== "undefined" && document.documentElement)
                 ? (document.documentElement.getAttribute("data-ct-east3-ng-token") || "")
                 : "";
-            if (ngTok && ngTok.startsWith("eyJ")) return ngTok;
-            return window.sessionStorage ? (window.sessionStorage.getItem("access_token") || "") : "";
+            if (ngTok && ngTok.startsWith("eyJ") && !isJwtExpired(ngTok)) { if (!isRejectedJwt(ngTok)) return ngTok; }
+            const ssTok = window.sessionStorage ? (window.sessionStorage.getItem("access_token") || "") : "";
+            if (ssTok && ssTok.startsWith("eyJ") && !isJwtExpired(ssTok) && !isRejectedJwt(ssTok)) return ssTok;
+            const lsTok = window.localStorage ? (window.localStorage.getItem("access_token") || window.localStorage.getItem("token") || "") : "";
+            if (lsTok && lsTok.startsWith("eyJ") && !isJwtExpired(lsTok) && !isRejectedJwt(lsTok)) return lsTok;
+            return "";
         } catch (e) {
             return "";
         }
     }
 
+    function computeSessionTokenSig(t) {
+        if (!t || typeof t !== "string") return "";
+        let h1 = 0x811c9dc5;
+        let h2 = 5381;
+        for (let i = 0; i < t.length; i++) {
+            const c = t.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+            h2 = (((h2 << 5) + h2) ^ c) >>> 0;
+        }
+        return h1.toString(16) + "-" + h2.toString(16) + ":" + t.length;
+    }
+
     function getCurrentSessionTokenSig() {
-        const t = getCurrentSessionToken();
-        return t ? (t.slice(0, 12) + ":" + t.length) : "";
+        return computeSessionTokenSig(getCurrentSessionToken());
     }
 
     function isJwtExpired(tok) {
-        if (!tok || typeof tok !== "string" || tok.split(".").length < 2) return true;
+        if (!tok || typeof tok !== "string" || tok.split(".").length < 3) return true;
         try {
             const payload = JSON.parse(atob(tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-            return Boolean(payload && payload.exp && (payload.exp * 1000) <= (Date.now() + 5000));
+            if (!payload) return true;
+            if (payload.token_type && String(payload.token_type).toLowerCase() !== "access") return true;
+            return Boolean(payload.exp && (payload.exp * 1000) <= (Date.now() + 5000));
         } catch (e) {
-            return false;
+            return true;
         }
     }
 
-    function isAppBootstrapping() {
+    function isAppRootEmpty() {
         if (typeof document === "undefined") return false;
-        if (document.readyState && document.readyState !== "complete") return true;
+        if (document.readyState && document.readyState === "loading") return true;
         const appRoot = document.querySelector("app-root");
         if (!appRoot || String(appRoot.innerHTML || "").trim().length < 50) return true;
-        const spinner = appRoot.querySelector("mat-spinner, mat-progress-bar, [role='progressbar']");
+        return false;
+    }
+
+    function isAppBootstrapping() {
+        if (isAppRootEmpty()) return true;
+        const appRoot = document.querySelector("app-root");
+        const spinner = appRoot ? appRoot.querySelector("mat-spinner, mat-progress-bar, [role='progressbar']") : null;
         if (spinner) return true;
         return false;
     }
 
-    async function readOnlyJsonGet(url) {
+    async function readOnlyJsonGet(url, timeoutMs) {
         if (!window.CT || typeof window.CT.readOnlyRequest !== "function") {
             throw new Error("CT.readOnlyRequest unavailable");
         }
-        const tok = getCurrentSessionToken();
-        const hdrs = { Accept: "application/json" };
-        if (tok) hdrs["Authorization"] = "Bearer " + tok;
-        const resp = await window.CT.readOnlyRequest(url, {
-            method: "GET",
-            headers: hdrs,
-            credentials: "same-origin"
-        });
-        if (!resp || !resp.ok) {
-            if (resp && (resp.status === 401 || resp.status === 403)) {
-                // Direct fetch uses sessionStorage token which CallTools refreshes in Angular memory only;
-                // back off API fetch without setting lfAuthPaused so same-origin Angular iframes continue cleanly.
-                apiWorkforceConfirmedOk = false;
-                apiWorkforceAuthBackoffUntil = Date.now() + 120000;
-                apiWorkforceBlockedTokenSig = getCurrentSessionTokenSig();
+        const isCallsEndpoint = url.includes("/api/calls/");
+        const authStartAt = Date.now();
+        const shortPath = (() => { try { return new URL(url).pathname; } catch (_) { return String(url || "").split("?")[0]; } })();
+        if (isCallsEndpoint && globalCallsRateLimitUntil > authStartAt) {
+            const remSec = Math.max(1, Math.ceil((globalCallsRateLimitUntil - authStartAt) / 1000));
+            const errRl = new Error("HTTP 429 (CallTools /api/calls/ rate-limit cooldown " + remSec + "s) for " + shortPath);
+            errRl.httpStatus = 429;
+            errRl.errorCategory = "RATE_LIMIT";
+            throw errRl;
+        }
+        const effTimeout = Number(timeoutMs || API_REQUEST_TIMEOUT_MS);
+        const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+        let tok = getCurrentSessionToken();
+        if (tok) {
+            apiGlobalNoTokenBackoffUntil = 0;
+        } else if (apiGlobalNoTokenBackoffUntil > authStartAt) {
+            const errNoTok = new Error("HTTP 401 (Session token unavailable; awaiting CallTools token refresh) for " + url);
+            errNoTok.httpStatus = 401;
+            errNoTok.errorCategory = "AUTH";
+            throw errNoTok;
+        } else if (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("app-root") && window.localStorage && (window.localStorage.getItem("refresh_token") || window.sessionStorage && window.sessionStorage.getItem("refresh_token"))) {
+            await waitForFreshSessionToken("", ctrl ? ctrl.signal : null);
+            tok = getCurrentSessionToken();
+        }
+        const isRealChromeBrowser = Boolean(typeof navigator !== "undefined" && /Chrome\//.test(String(navigator.userAgent || "")));
+        const executeHttpGet = async function () {
+            if (isCallsEndpoint && globalCallsRateLimitUntil > Date.now()) {
+                const remSecPost = Math.max(1, Math.ceil((globalCallsRateLimitUntil - Date.now()) / 1000));
+                const errRlPost = new Error("HTTP 429 (CallTools /api/calls/ rate-limit cooldown " + remSecPost + "s) for " + shortPath);
+                errRlPost.httpStatus = 429;
+                errRlPost.errorCategory = "RATE_LIMIT";
+                throw errRlPost;
             }
-            throw new Error("HTTP " + (resp ? resp.status : "NO_RESPONSE") + " for " + url);
+            const tokNow = getCurrentSessionToken() || tok;
+            const hdrs = { Accept: "application/json" };
+            if (tokNow) hdrs["Authorization"] = "Bearer " + tokNow;
+            const timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (_) {} }, effTimeout) : null;
+            let resp;
+            try {
+                const reqOpts = { method: "GET", headers: hdrs, credentials: "same-origin" };
+                if (ctrl) reqOpts.signal = ctrl.signal;
+                resp = await window.CT.readOnlyRequest(url, reqOpts);
+                if (resp && (resp.status === 401 || resp.status === 403)) {
+                    await waitForFreshSessionToken(tokNow, ctrl ? ctrl.signal : null);
+                    const refreshedTok = getCurrentSessionToken();
+                    if (refreshedTok && refreshedTok !== tokNow) {
+                        const retryHdrs = { Accept: "application/json", Authorization: "Bearer " + refreshedTok };
+                        const retryOpts = { method: "GET", headers: retryHdrs, credentials: "same-origin" };
+                        if (ctrl) retryOpts.signal = ctrl.signal;
+                        resp = await window.CT.readOnlyRequest(url, retryOpts);
+                        if (resp && (resp.status === 401 || resp.status === 403)) {
+                            await waitForFreshSessionToken(refreshedTok, ctrl ? ctrl.signal : null);
+                            const secondTok = getCurrentSessionToken();
+                            if (secondTok && secondTok !== refreshedTok && secondTok !== tokNow) {
+                                const retryOpts2 = { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer " + secondTok }, credentials: "same-origin" };
+                                if (ctrl) retryOpts2.signal = ctrl.signal;
+                                resp = await window.CT.readOnlyRequest(url, retryOpts2);
+                            }
+                        }
+                    }
+                }
+            } catch (fetchErr) {
+                if (timer) clearTimeout(timer);
+                const isAbort = Boolean(fetchErr && (fetchErr.name === "AbortError" || String(fetchErr.message || "").toLowerCase().includes("abort")));
+                const err = new Error(isAbort ? ("TIMEOUT after " + effTimeout + "ms for " + url) : String(fetchErr && fetchErr.message ? fetchErr.message : "Network error"));
+                err.httpStatus = null;
+                err.errorCategory = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
+                throw err;
+            }
+            if (timer) clearTimeout(timer);
+            return resp;
+        };
+        const resp = (isCallsEndpoint && typeof runSerializedCallsRequest === "function")
+            ? await runSerializedCallsRequest(executeHttpGet, isRealChromeBrowser ? CALLS_MIN_GAP_MS : (calls429Consecutive > 0 ? 50 : 0))
+            : await executeHttpGet();
+        if (!resp || !resp.ok) {
+            const st = resp ? Number(resp.status) : 0;
+            if (st === 429) {
+                calls429Consecutive += 1;
+                callsSuccessStreak = 0;
+                let retryAfterMs = Math.min(180000, 30000 * Math.pow(2, Math.min(3, calls429Consecutive - 1)));
+                try {
+                    const raRaw = resp.headers && typeof resp.headers.get === "function" ? resp.headers.get("Retry-After") : null;
+                    if (raRaw) {
+                        const raNum = Number(raRaw);
+                        if (Number.isFinite(raNum) && raNum > 0) retryAfterMs = Math.min(180000, Math.max(20000, Math.round(raNum * 1000)));
+                        else {
+                            const raDate = Date.parse(raRaw);
+                            if (Number.isFinite(raDate) && raDate > Date.now()) retryAfterMs = Math.min(180000, Math.max(20000, raDate - Date.now()));
+                        }
+                    }
+                } catch (_) {}
+                globalCallsRateLimitUntil = Math.max(globalCallsRateLimitUntil, Date.now() + retryAfterMs);
+                const err429 = new Error("HTTP 429 for " + shortPath + " (cooldown " + Math.round(retryAfterMs / 1000) + "s)");
+                err429.httpStatus = 429;
+                err429.errorCategory = "RATE_LIMIT";
+                throw err429;
+            }
+            if (st === 401 || st === 403) {
+                apiWorkforceConfirmedOk = false;
+                // Only back off briefly and prevent uncoordinated retry floods when no new token is available
+                if (!tok && st === 401) {
+                    apiGlobalNoTokenBackoffUntil = Date.now() + 12000;
+                } else if (st === 401) {
+                    apiGlobalNoTokenBackoffUntil = Date.now() + 8000;
+                }
+                if (url.includes("/api/agentstatuses") || url.includes("/api/livephonecalls")) {
+                    apiWorkforceAuthBackoffUntil = Date.now() + 5000;
+                    apiWorkforceBlockedTokenSig = getCurrentSessionTokenSig();
+                }
+            }
+            const err = new Error("HTTP " + (resp ? resp.status : "NO_RESPONSE") + " for " + url);
+            err.httpStatus = st || null;
+            err.errorCategory = (st === 401 || st === 403) ? "AUTH" : ((st === 400 || st === 404) ? "UNSUPPORTED_PARAM" : (st >= 500 ? "SERVER_ERROR" : "NETWORK_ERROR"));
+            throw err;
         }
         apiWorkforceConfirmedOk = true;
         apiWorkforceAuthBackoffUntil = 0;
-        return resp.json();
+        apiGlobalNoTokenBackoffUntil = 0;
+        if (isCallsEndpoint) {
+            callsSuccessStreak += 1;
+            if (callsSuccessStreak >= 3 && calls429Consecutive > 0) {
+                calls429Consecutive = Math.max(0, calls429Consecutive - 1);
+            }
+        }
+        const parseStartAt = Date.now();
+        const json = await resp.json();
+        const parseMs = Math.max(0, Date.now() - parseStartAt);
+        if (json && typeof json === "object" && !Array.isArray(json)) {
+            try {
+                Object.defineProperty(json, "__ctTiming", {
+                    value: { authPrepDurationMs: authPrepMs, httpDurationMs: httpMs, parseDurationMs: parseMs, httpStatus: Number(resp.status || 200) },
+                    enumerable: false, configurable: true
+                });
+            } catch (_) {}
+        }
+        return json;
     }
 
     function unwrapApiList(payload) {
@@ -1123,6 +1823,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
 
     function buildUsersKeyMap(usersList) {
         const map = {};
+        const nameToUsers = {};
         if (!Array.isArray(usersList)) return map;
         usersList.forEach(function (u) {
             if (!u || typeof u !== "object") return;
@@ -1136,30 +1837,102 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 extension: u.extension !== undefined && u.extension !== null ? String(u.extension).trim() : null
             };
             if (uuid) map[uuid] = entry;
+            if (fullName) {
+                const nk = fullName.replace(/\s+/g, " ").toLowerCase();
+                if (!nameToUsers[nk]) nameToUsers[nk] = [];
+                nameToUsers[nk].push(entry);
+            }
         });
+        map.__byName = nameToUsers;
         return map;
+    }
+
+    function attachFlagsToStatusesMap(map, flags) {
+        const out = (map && typeof map === "object") ? Object.assign({}, map) : {};
+        const cleanFlags = (flags && typeof flags === "object") ? Object.assign({}, flags) : {};
+        try { Object.defineProperty(out, "__flags", { value: cleanFlags, enumerable: false, configurable: true }); } catch (_) { out.__flags = cleanFlags; }
+        return out;
+    }
+
+    function readPersistentStatusesCache() {
+        try {
+            if (typeof localStorage !== "undefined") {
+                const raw = localStorage.getItem(STATUSES_CACHE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.statusesMap && typeof parsed.statusesMap === "object" && Object.keys(parsed.statusesMap).length > 0) {
+                        return attachFlagsToStatusesMap(parsed.statusesMap, parsed.statusFlags || {});
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn("CT content.js failed to read STATUSES_CACHE_KEY:", err && err.message ? err.message : err);
+        }
+        try {
+            const storedFeed = readStoredSalesFeed();
+            if (storedFeed && storedFeed.statusesMap && typeof storedFeed.statusesMap === "object" && Object.keys(storedFeed.statusesMap).length > 0) {
+                return attachFlagsToStatusesMap(storedFeed.statusesMap, storedFeed.statusFlags || storedFeed.statusesMap.__flags || {});
+            }
+        } catch (err) {
+            console.warn("CT content.js failed to read statusesMap fallback:", err && err.message ? err.message : err);
+        }
+        return null;
+    }
+
+    function persistStatusesCatalog(map) {
+        if (!map || typeof map !== "object" || Object.keys(map).length === 0) return;
+        const payload = {
+            statusesMap: Object.assign({}, map),
+            statusFlags: (map.__flags && typeof map.__flags === "object") ? Object.assign({}, map.__flags) : {},
+            updatedAt: Date.now()
+        };
+        if (typeof safeExtStorageSet === "function") {
+            safeExtStorageSet({ [STATUSES_CACHE_KEY]: payload }, "statuses_catalog");
+        } else if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local && chrome.runtime && chrome.runtime.id) {
+            try { chrome.storage.local.set({ [STATUSES_CACHE_KEY]: payload }, function () { void (chrome.runtime && chrome.runtime.lastError); }); } catch (_) {}
+        }
+        try {
+            if (typeof localStorage !== "undefined") {
+                localStorage.setItem(STATUSES_CACHE_KEY, JSON.stringify(payload));
+            }
+        } catch (err) {
+            console.warn("CT content.js failed to persist STATUSES_CACHE_KEY:", err && err.message ? err.message : err);
+        }
     }
 
     function buildStatusesMap(statusList) {
         const map = {};
-        if (!Array.isArray(statusList)) return map;
+        const flags = {};
+        if (!Array.isArray(statusList)) return attachFlagsToStatusesMap(map, flags);
         statusList.forEach(function (s) {
             if (!s || s.id === undefined || s.id === null) return;
+            const idStr = String(s.id).trim();
+            if (!idStr) return;
             const name = String(s.name || s.label || "").trim();
-            if (name) map[String(s.id)] = name;
+            if (name) map[idStr] = name;
+            if (s.reporting_flag !== undefined && s.reporting_flag !== null && String(s.reporting_flag).trim()) {
+                flags[idStr] = String(s.reporting_flag).trim();
+            }
         });
-        return map;
+        return attachFlagsToStatusesMap(map, flags);
     }
 
     function resolveAgentStatusLabel(rawStatusVal, statusesMap) {
         if (rawStatusVal === null || rawStatusVal === undefined || rawStatusVal === "") return null;
+        const effMap = (statusesMap && Object.keys(statusesMap).length > 0) ? statusesMap : (cachedStatusesMap || readPersistentStatusesCache());
         if (typeof rawStatusVal === "object") {
-            return String(rawStatusVal.name || rawStatusVal.label || "").trim() || null;
+            const directObjName = String(rawStatusVal.name || rawStatusVal.label || "").trim();
+            if (directObjName) return directObjName;
+            if (rawStatusVal.id !== undefined && rawStatusVal.id !== null) {
+                const objId = String(rawStatusVal.id).trim();
+                return (effMap && effMap[objId]) ? effMap[objId] : null;
+            }
+            return null;
         }
         const str = String(rawStatusVal).trim();
         if (!str) return null;
         if (/^[0-9]+$/.test(str)) {
-            return (statusesMap && statusesMap[str]) ? statusesMap[str] : null;
+            return (effMap && effMap[str]) ? effMap[str] : null;
         }
         return str;
     }
@@ -1170,7 +1943,21 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         const userMeta = (uuid && usersMap && usersMap[uuid]) ? usersMap[uuid] : null;
         const agentName = String(row.full_name || row.agent_name || (userMeta && userMeta.fullName) || "").trim();
         if (!agentName && !uuid && !row.id) return null;
-        const statusLabel = row.agent_status_name ? String(row.agent_status_name).trim() : resolveAgentStatusLabel(row.agent_status, statusesMap);
+        const effectiveStatusesMap = (statusesMap && Object.keys(statusesMap).length > 0) ? statusesMap : (cachedStatusesMap || readPersistentStatusesCache());
+        const rawAgSt = row.agent_status;
+        const agentStatusId = (rawAgSt && typeof rawAgSt === "object" && rawAgSt.id !== undefined && rawAgSt.id !== null)
+            ? String(rawAgSt.id).trim()
+            : ((typeof rawAgSt === "number" || /^[0-9]+$/.test(String(rawAgSt || "").trim()))
+                ? String(rawAgSt).trim()
+                : (row.agent_status_id !== undefined && row.agent_status_id !== null ? String(row.agent_status_id).trim() : null));
+        const directStatusName = row.agent_status_name
+            ? String(row.agent_status_name).trim()
+            : ((rawAgSt && typeof rawAgSt === "object" && (rawAgSt.name || rawAgSt.label)) ? String(rawAgSt.name || rawAgSt.label).trim() : null);
+        const statusLabel = directStatusName || resolveAgentStatusLabel(rawAgSt, effectiveStatusesMap);
+        const rawDirectFlag = row.agent_status_reporting_flag || row.status_reporting_flag || row.reporting_flag || (rawAgSt && typeof rawAgSt === "object" ? rawAgSt.reporting_flag : null);
+        const statusReportingFlag = rawDirectFlag
+            ? String(rawDirectFlag).trim()
+            : ((agentStatusId && effectiveStatusesMap && effectiveStatusesMap.__flags && effectiveStatusesMap.__flags[agentStatusId]) ? effectiveStatusesMap.__flags[agentStatusId] : null);
         const modOn = row.agent_status_modified_on ? String(row.agent_status_modified_on) : null;
         const statusDur = row.agent_status_duration ? String(row.agent_status_duration) : computeElapsedHMS(modOn, now);
         return {
@@ -1183,10 +1970,16 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             webPhoneModifiedOn: row.web_phone_status_modified_on ? String(row.web_phone_status_modified_on) : null,
             ready: row.ready === true ? true : (row.ready === false ? false : null),
             readySince: row.ready_since ? String(row.ready_since) : null,
+            campaignId: row.campaign !== undefined && row.campaign !== null ? String(row.campaign) : null,
+            hasExplicitCampaign: Object.prototype.hasOwnProperty.call(row, "campaign") || Object.prototype.hasOwnProperty.call(row, "campaign_name"),
             campaignName: row.campaign_name ? String(row.campaign_name) : null,
+            activeTime: row.active_time !== undefined && row.active_time !== null && !isNaN(Number(row.active_time)) ? Number(row.active_time) : null,
+            campaignAvailableTime: row.campaign_available_time !== undefined && row.campaign_available_time !== null && !isNaN(Number(row.campaign_available_time)) ? Number(row.campaign_available_time) : null,
+            loggedInSince: row.logged_in_since ? String(row.logged_in_since) : null,
             currentContact: row.current_contact ? String(row.current_contact) : null,
             agentStatus: statusLabel,
-            agentStatusId: (typeof row.agent_status === "number" || /^[0-9]+$/.test(String(row.agent_status || ""))) ? String(row.agent_status) : null,
+            agentStatusId: agentStatusId,
+            statusReportingFlag: statusReportingFlag,
             agentStatusDuration: statusDur,
             statusModifiedOn: modOn ? (formatEtTime(modOn) || modOn) : null,
             statusModifiedOnIso: modOn,
@@ -1241,259 +2034,1380 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         };
     }
 
-    async function pollReadOnlyWorkforceApi(forceNow) {
-        if (!isTopLevelCampaignsPage() || isCallToolsLoginPage() || lfAuthPaused) return false;
-        const campTableReady = Boolean(hasPublishedData || (window.CTParser && window.CTParser.readCampaigns && tableReady(window.CTParser.readCampaigns())));
-        if (!forceNow && !campTableReady) return false;
+    const apiDomainRegistry = Object.create(null);
+
+    function ensureApiDomainEntry(domainKey, endpoint, cadenceMs) {
+        if (!apiDomainRegistry[domainKey]) {
+            apiDomainRegistry[domainKey] = {
+                domain: domainKey,
+                transport: "REST_API_POLL",
+                endpoint: endpoint || "",
+                cadenceMs: Number(cadenceMs || 15000),
+                inFlight: false,
+                lastAttemptAt: null,
+                lastSuccessAt: null,
+                lastObservedAt: null,
+                lastLatencyMs: null,
+                avgLatencyMs: null,
+                requestCount: 0,
+                errorCount: 0,
+                consecutiveErrors: 0,
+                backoffUntil: 0,
+                completeness: "UNKNOWN",
+                availabilityStatus: "UNKNOWN",
+                errorStatus: "NONE",
+                httpStatus: null,
+                rowsReceived: null,
+                countDeclared: null,
+                pagesFetched: null,
+                lastError: null
+            };
+        }
+        return apiDomainRegistry[domainKey];
+    }
+
+    async function acquireDomainFeed(domainKey, endpoint, cadenceMs, forceNow, fetcher) {
+        const entry = ensureApiDomainEntry(domainKey, endpoint, cadenceMs);
+        const now = Date.now();
+        if (entry.inFlight) return { status: "skipped_in_flight", domain: domainKey };
+        if (!forceNow && entry.backoffUntil && now < entry.backoffUntil) {
+            return { status: "skipped_backoff", domain: domainKey, backoffUntil: entry.backoffUntil };
+        }
+        if (!forceNow && entry.lastAttemptAt && (now - entry.lastAttemptAt) < entry.cadenceMs) {
+            return { status: "skipped_cadence", domain: domainKey };
+        }
+        entry.inFlight = true;
+        entry.lastAttemptAt = now;
+        entry.requestCount += 1;
+        const startedAt = Date.now();
+        try {
+            const value = await fetcher();
+            const completedAt = Date.now();
+            const latencyMs = Math.max(0, completedAt - startedAt);
+            entry.lastSuccessAt = completedAt;
+            entry.lastObservedAt = completedAt;
+            entry.lastLatencyMs = latencyMs;
+            entry.avgLatencyMs = entry.avgLatencyMs === null ? latencyMs : Math.round((entry.avgLatencyMs * 0.7) + (latencyMs * 0.3));
+            entry.consecutiveErrors = 0;
+            entry.backoffUntil = 0;
+            entry.lastError = null;
+            entry.errorStatus = "NONE";
+            entry.httpStatus = 200;
+            entry.availabilityStatus = "AVAILABLE";
+            if (value && Array.isArray(value.results)) {
+                entry.rowsReceived = value.results.length;
+                entry.countDeclared = (value.count !== undefined && value.count !== null) ? Number(value.count) : null;
+            } else if (Array.isArray(value)) {
+                entry.rowsReceived = value.length;
+            }
+            if (entry.completeness === "UNKNOWN" || entry.completeness === "UNAVAILABLE") {
+                entry.completeness = "COMPLETE";
+            }
+            return { status: "fulfilled", value: value, domain: domainKey, latencyMs: latencyMs };
+        } catch (err) {
+            const errMsg = String(err && err.message ? err.message : (domainKey + " fetch failed"));
+            entry.errorCount += 1;
+            entry.consecutiveErrors += 1;
+            entry.lastError = errMsg;
+            entry.httpStatus = (err && err.httpStatus) ? Number(err.httpStatus) : null;
+            entry.errorStatus = (err && err.errorCategory) ? String(err.errorCategory) : (errMsg.includes("JSON") ? "PARSE_ERROR" : "NETWORK_ERROR");
+            entry.completeness = "UNAVAILABLE";
+            entry.availabilityStatus = "UNAVAILABLE";
+            const backoffMs = entry.errorStatus === "AUTH"
+                ? Math.min(10000, 2000 * Math.pow(2, Math.min(2, entry.consecutiveErrors - 1)))
+                : Math.min(30000, entry.cadenceMs * Math.pow(2, Math.min(4, entry.consecutiveErrors - 1)));
+            entry.backoffUntil = Date.now() + backoffMs;
+            return { status: "rejected", reason: err, domain: domainKey, error: errMsg };
+        } finally {
+            entry.inFlight = false;
+        }
+    }
+
+    function updateApiDomainCompleteness(domainKey, completeness, observedAt) {
+        const entry = apiDomainRegistry[domainKey];
+        if (!entry) return;
+        if (completeness) entry.completeness = String(completeness);
+        if (observedAt) entry.lastObservedAt = Number(observedAt);
+    }
+
+    function getApiFeedHealthSnapshot(now) {
+        const ts = now || Date.now();
+        const out = {};
+        Object.keys(apiDomainRegistry).forEach(function (k) {
+            const e = apiDomainRegistry[k];
+            const ageMs = e.lastSuccessAt ? Math.max(0, ts - e.lastSuccessAt) : null;
+            const staleThresholdMs = Math.max(45000, e.cadenceMs * 4);
+            let freshness = "UNKNOWN";
+            if (e.lastError && e.consecutiveErrors > 0 && (!e.lastSuccessAt || (ageMs !== null && ageMs > staleThresholdMs))) {
+                freshness = "UNAVAILABLE";
+            } else if (e.lastSuccessAt !== null) {
+                if (e.completeness === "PARTIAL" || e.completeness === "TRUNCATED") {
+                    freshness = e.completeness;
+                } else {
+                    freshness = ageMs <= staleThresholdMs ? "FRESH" : "STALE";
+                }
+            }
+            out[k] = {
+                feedId: e.domain,
+                domain: e.domain,
+                source: e.transport,
+                transport: e.transport,
+                endpoint: e.endpoint,
+                cadenceMs: e.cadenceMs,
+                inFlight: e.inFlight,
+                fetchedStartedAt: e.lastAttemptAt,
+                fetchedCompletedAt: e.lastSuccessAt,
+                lastAttemptAt: e.lastAttemptAt,
+                lastSuccessfulAt: e.lastSuccessAt,
+                lastSuccessAt: e.lastSuccessAt,
+                serverObservedAt: null,
+                lastObservedAt: e.lastObservedAt,
+                ageMs: ageMs,
+                lastLatencyMs: e.lastLatencyMs,
+                avgLatencyMs: e.avgLatencyMs,
+                requestCount: e.requestCount,
+                errorCount: e.errorCount,
+                consecutiveErrors: e.consecutiveErrors,
+                completeness: e.completeness,
+                availabilityStatus: e.availabilityStatus || (freshness === "UNAVAILABLE" ? "UNAVAILABLE" : "AVAILABLE"),
+                errorStatus: e.errorStatus || "NONE",
+                httpStatus: e.httpStatus || null,
+                rowsReceived: e.rowsReceived,
+                countDeclared: e.countDeclared,
+                pagesFetched: e.pagesFetched,
+                freshnessStatus: e.inFlight ? "REFRESHING" : freshness,
+                freshness: freshness,
+                lastError: e.lastError
+            };
+        });
+        try { window.__CT_EAST3_API_HEALTH__ = out; } catch (_) {}
+        return out;
+    }
+
+    let callsSaleApiInFlight = false;
+
+    function extractSaleDispositionIds(disposList) {
+        if (!Array.isArray(disposList)) return [];
+        return disposList
+            .filter(function (d) { return d && /\b(sale|sold)\b/i.test(String(d.name || d.label || "")); })
+            .map(function (d) { return String(d.id); });
+    }
+
+    function persistLiveFiltersCatalog(rawFilters) {
+        if (!Array.isArray(rawFilters) || rawFilters.length === 0) return { liveFiltersById: null, filterIdMap: null };
+        const now = Date.now();
+        const liveFiltersById = {};
+        const idMap = {};
+        const nextFiltersMap = (cachedFiltersMap && typeof cachedFiltersMap === "object") ? Object.assign({}, cachedFiltersMap) : {};
+        let existingMap = {};
+        let inv = {};
+        try { existingMap = JSON.parse(localStorage.getItem(FILTER_ID_MAP_KEY) || "{}") || {}; } catch (_) {}
+        try { inv = JSON.parse(localStorage.getItem(LIVE_FILTERS_INVENTORY_KEY) || "{}") || {}; } catch (_) {}
+        if (!inv || typeof inv !== "object") inv = {};
+        if (!inv.items || typeof inv.items !== "object") inv.items = {};
+        if (existingMap && typeof existingMap === "object") {
+            Object.keys(existingMap).forEach(function (k) { idMap[k] = existingMap[k]; });
+        }
+
+        rawFilters.forEach(function (f) {
+            if (!f || typeof f !== "object") return;
+            const fid = (f.id !== undefined && f.id !== null) ? String(f.id).trim() : "";
+            const fname = f.name ? String(f.name).trim() : "";
+            if (!fid || !fname) return;
+            const rawAvail = f.count !== undefined && f.count !== null ? f.count
+                : (f.available_contacts !== undefined && f.available_contacts !== null ? f.available_contacts
+                    : (f.contacts_count !== undefined && f.contacts_count !== null ? f.contacts_count : null));
+            const availCount = (rawAvail !== null && Number.isFinite(Number(rawAvail))) ? Math.max(0, Number(rawAvail)) : null;
+            const rawTotal = f.ignore_time_zone_count !== undefined && f.ignore_time_zone_count !== null ? f.ignore_time_zone_count
+                : (f.contacts !== undefined && f.contacts !== null ? f.contacts : null);
+            const apiTotalCount = (rawTotal !== null && Number.isFinite(Number(rawTotal))) ? Math.max(0, Number(rawTotal)) : null;
+            const isActive = f.active !== false;
+
+            nextFiltersMap[fid] = fname;
+            const nKey = normFilterKey(fname);
+            if (nKey) {
+                idMap[nKey] = { filterId: fid, name: fname, count: availCount, active: isActive, observedAt: now };
+            }
+
+            // Migrate any slug-keyed entry matching this normalized name onto the canonical numeric filter ID
+            Object.keys(inv.items).forEach(function (k) {
+                if (k === fid) return;
+                const oldItem = inv.items[k];
+                if (oldItem && oldItem.name && nKey && normFilterKey(oldItem.name) === nKey && !/^[0-9]+$/.test(k)) {
+                    if (!inv.items[fid]) inv.items[fid] = Object.assign({}, oldItem, { id: fid });
+                    delete inv.items[k];
+                }
+            });
+
+            const existingInv = inv.items[fid] || null;
+            const prevObsAt = existingInv && existingInv.observedAt ? Number(existingInv.observedAt) : 0;
+            const hasVerifiedPageTotal = Boolean(existingInv && existingInv.totalCount !== undefined && existingInv.totalCount !== null && (existingInv.source === "LIVE_FILTERS_PAGE" || existingInv.totalCountSource === "LIVE_FILTERS_PAGE"));
+            const preservedTotal = apiTotalCount !== null
+                ? apiTotalCount
+                : (hasVerifiedPageTotal ? Number(existingInv.totalCount) : (existingInv && existingInv.totalCount !== undefined && existingInv.totalCount !== null ? Number(existingInv.totalCount) : null));
+            const totalCountSource = apiTotalCount !== null
+                ? "API_LIVEFILTERS"
+                : (hasVerifiedPageTotal ? "LIVE_FILTERS_PAGE" : (existingInv && existingInv.totalCountSource ? existingInv.totalCountSource : "UNAVAILABLE"));
+
+            const entry = {
+                id: fid,
+                name: fname,
+                active: isActive,
+                count: availCount !== null ? availCount : (existingInv && existingInv.count !== undefined ? existingInv.count : null),
+                totalCount: preservedTotal,
+                totalCountSource: totalCountSource,
+                observedAt: (existingInv && existingInv.source === "LIVE_FILTERS_PAGE" && prevObsAt > now) ? prevObsAt : now,
+                source: (existingInv && existingInv.source === "LIVE_FILTERS_PAGE" && prevObsAt > now) ? "LIVE_FILTERS_PAGE" : "API_LIVEFILTERS"
+            };
+            liveFiltersById[fid] = Object.assign({}, entry);
+            if (!existingInv || existingInv.source !== "LIVE_FILTERS_PAGE" || (now - prevObsAt) >= 4000) {
+                inv.items[fid] = entry;
+            }
+        });
+
+        cachedFiltersMap = nextFiltersMap;
+        inv.lastObservedAt = Math.max(Number(inv.lastObservedAt || 0), now);
+        inv.totalCount = Object.keys(inv.items).length;
+        try { localStorage.setItem(FILTER_ID_MAP_KEY, JSON.stringify(idMap)); } catch (_) {}
+        try { localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(inv)); } catch (_) {}
+        try {
+            const payload = {};
+            payload[LIVE_FILTERS_INVENTORY_KEY] = inv;
+            payload[FILTER_ID_MAP_KEY] = idMap;
+            safeExtStorageSet(payload, "live_filters_catalog");
+        } catch (_) {}
+        return { liveFiltersById: liveFiltersById, filterIdMap: idMap };
+    }
+
+    async function pollReadOnlySalesAndTagsApi(forceNow) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
         if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
         const now = Date.now();
-        if (liveCallsApiInFlight) return false;
-        if (!forceNow && lastLiveCallsApiAt && (now - lastLiveCallsApiAt) < LIVE_CALLS_API_INTERVAL_MS) return false;
-        const curToken = getCurrentSessionToken();
-        if (!curToken || isJwtExpired(curToken)) {
-            return false;
-        }
-        const curTokenSig = getCurrentSessionTokenSig();
-        if (apiWorkforceAuthBackoffUntil > now && curTokenSig === apiWorkforceBlockedTokenSig) {
-            return false;
-        }
-
-        liveCallsApiInFlight = true;
-        lastLiveCallsApiAt = now;
+        if (callsSaleApiInFlight) return false;
+        if (globalCallsRateLimitUntil > now) return false;
+        const minSaleGapMs = forceNow ? 15000 : CALLS_SALE_API_INTERVAL_MS;
+        if (lastCallsSaleApiAt && (now - lastCallsSaleApiAt) < minSaleGapMs) return false;
+        callsSaleApiInFlight = true;
         try {
-            let probeCalls = null;
-            if (!apiWorkforceConfirmedOk) {
-                probeCalls = await readOnlyJsonGet("https://east-3.calltools.io/api/livephonecalls/?page=1&page_size=250");
+            if (!Array.isArray(cachedSaleDispositionIds) || cachedSaleDispositionIds.length === 0) {
+                try {
+                    const dispResp = await readOnlyJsonGet("https://east-3.calltools.io/api/calldispositions/?page_size=max");
+                    const rawDispos = unwrapApiList(dispResp);
+                    const saleIds = extractSaleDispositionIds(rawDispos);
+                    if (saleIds.length > 0) cachedSaleDispositionIds = saleIds;
+                } catch (_) {}
             }
-            const needUsers = Boolean(forceNow || !cachedUsersMap || !lastUsersApiAt || (now - lastUsersApiAt) >= USERS_MINIMAL_API_INTERVAL_MS);
-            const needMetadata = Boolean(forceNow || !cachedStatusesMap || !cachedSaleDispositionIds || !lastMetadataApiAt || (now - lastMetadataApiAt) >= METADATA_API_INTERVAL_MS);
-            const needCallsSale = Boolean(forceNow || !lastCallsSaleApiAt || (now - lastCallsSaleApiAt) >= CALLS_SALE_API_INTERVAL_MS);
-
-            const requests = [
-                probeCalls !== null ? Promise.resolve(probeCalls) : readOnlyJsonGet("https://east-3.calltools.io/api/livephonecalls/?page=1&page_size=250"),
-                readOnlyJsonGet("https://east-3.calltools.io/api/agentstatuses/?page_size=max"),
-                needUsers ? readOnlyJsonGet("https://east-3.calltools.io/api/users/minimal/?page=1&page_size=250") : Promise.resolve(null),
-                needMetadata ? readOnlyJsonGet("https://east-3.calltools.io/api/statuses/?page_size=max") : Promise.resolve(null),
-                needMetadata ? readOnlyJsonGet("https://east-3.calltools.io/api/calldispositions/?page_size=max") : Promise.resolve(null),
-                needMetadata ? readOnlyJsonGet("https://east-3.calltools.io/api/campaignstatuses/?page=1&page_size=100&ordering=-pk") : Promise.resolve(null),
-                needMetadata ? readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/?page_size=max&ordering=name") : Promise.resolve(null),
-                needMetadata ? readOnlyJsonGet("https://east-3.calltools.io/api/queuestatuses/?page=1&page_size=50") : Promise.resolve(null)
-            ];
-            const [callsRes, agentRes, usersRes, statusesRes, disposRes, campsRes, filtersRes, queuesRes] = await Promise.allSettled(requests);
-
-            if (usersRes.status === "fulfilled" && usersRes.value) {
-                const rawUsers = unwrapApiList(usersRes.value);
-                if (rawUsers.length > 0) {
-                    cachedUsersMap = buildUsersKeyMap(rawUsers);
-                    lastUsersApiAt = Date.now();
+            if (!Array.isArray(cachedSaleDispositionIds) || cachedSaleDispositionIds.length === 0) return false;
+            const seq = ++nextFeedSnapshotSeq;
+            let apiSaleRaw = [];
+            let totalApiCount = 0;
+            let pagesFetched = 0;
+            let anyPartial = false;
+            for (let dIdx = 0; dIdx < cachedSaleDispositionIds.length; dIdx++) {
+                const dispParam = cachedSaleDispositionIds[dIdx];
+                let nextUrl = "https://east-3.calltools.io/api/calls/?ordering=-pk&page=1&page_size=250&call_disposition_id=" + encodeURIComponent(dispParam) + "&start__date_local_today=true";
+                let pageGuard = 0;
+                let dispTotalAdded = false;
+                while (nextUrl && pageGuard < 40) {
+                    pageGuard++;
+                    pagesFetched++;
+                    const callsPayload = await readOnlyJsonGet(nextUrl);
+                    if (callsPayload && callsPayload.count !== undefined && callsPayload.count !== null && !dispTotalAdded) {
+                        totalApiCount += Number(callsPayload.count);
+                        dispTotalAdded = true;
+                    }
+                    apiSaleRaw = apiSaleRaw.concat(unwrapApiList(callsPayload));
+                    nextUrl = (callsPayload && typeof callsPayload.next === "string" && callsPayload.next.includes("east-3.calltools.io/api/calls")) ? callsPayload.next : null;
                 }
+                if (nextUrl) anyPartial = true;
             }
-            if (statusesRes.status === "fulfilled" && statusesRes.value) {
-                const rawSt = unwrapApiList(statusesRes.value);
-                if (rawSt.length > 0) {
-                    cachedStatusesMap = buildStatusesMap(rawSt);
+            const doneAt = Date.now();
+            lastCallsSaleApiAt = doneAt;
+            const normalizedSales = apiSaleRaw.map(function (c) {
+                return normalizeApiSaleCallRow(c, cachedUsersMap, cachedCampaignsMap, cachedFiltersMap, cachedQueuesMap, doneAt);
+            }).filter(Boolean);
+            const storedSales = readStoredSalesFeed();
+            const nyTodayKey = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(doneAt));
+            const isSameNyDayRow = function (r) {
+                if (!r) return false;
+                const rawTs = r.observedAt || r.createdAt || r.startTimeIso || r.created || null;
+                if (!rawTs) return true;
+                const d = new Date(rawTs);
+                if (Number.isNaN(d.getTime())) return true;
+                return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(d) === nyTodayKey;
+            };
+            const domRowsRaw = Array.isArray(storedSales.recentCallsFiltered) ? storedSales.recentCallsFiltered : (Array.isArray(storedSales.recentCalls) ? storedSales.recentCalls : []);
+            const domRows = (!anyPartial && apiSaleRaw.length === 0 && totalApiCount === 0) ? [] : domRowsRaw.filter(isSameNyDayRow);
+            const seenKeys = new Set();
+            const merged = [];
+            normalizedSales.concat(domRows).forEach(function (r) {
+                if (!r) return;
+                const k = r.callId ? ("id:" + r.callId) : ("c:" + (r.contactId || "") + "|" + (r.startTimeText || ""));
+                if (seenKeys.has(k)) return;
+                seenKeys.add(k);
+                merged.push(r);
+            });
+            const salePatch = {
+                snapshotSeq: seq,
+                apiSaleCalls: normalizedSales,
+                apiSaleCallsRawCount: totalApiCount || normalizedSales.length,
+                lastRecentCallsAt: doneAt,
+                recentCalls: merged.slice(0, 2000),
+                recentCallsFiltered: merged.slice(0, 2000),
+                recentCallsMeta: {
+                    snapshotSeq: seq,
+                    fetchStartedAt: now,
+                    fetchCompletedAt: doneAt,
+                    pagesFetched: pagesFetched,
+                    recordsReceived: apiSaleRaw.length,
+                    uniqueRecords: merged.length,
+                    terminalNull: !anyPartial,
+                    hasSaleDispositionFilter: true,
+                    hasTodayOnlyFilter: true,
+                    totalResultsCount: totalApiCount || normalizedSales.length,
+                    partialPagination: anyPartial,
+                    completeness: anyPartial ? "PARTIAL" : (merged.length > 2000 ? "TRUNCATED" : "COMPLETE"),
+                    contactTagsCoverage: (storedSales && storedSales.contactTagsCoverage) || null,
+                    source: "API_CALLS_SALE"
                 }
-            }
-            if (disposRes.status === "fulfilled" && disposRes.value) {
-                const rawDispos = unwrapApiList(disposRes.value);
-                const saleIds = rawDispos
-                    .filter(function (d) { return d && /\b(sale|sold)\b/i.test(String(d.name || d.label || "")); })
-                    .map(function (d) { return String(d.id); });
-                if (saleIds.length > 0) cachedSaleDispositionIds = saleIds;
-                lastMetadataApiAt = Date.now();
-            }
-            if (campsRes.status === "fulfilled" && campsRes.value) {
-                const cMap = {};
-                unwrapApiList(campsRes.value).forEach(function (c) {
-                    if (c && c.id !== undefined && c.name) cMap[String(c.id)] = String(c.name);
-                });
-                if (Object.keys(cMap).length > 0) cachedCampaignsMap = cMap;
-            }
-            if (queuesRes.status === "fulfilled" && queuesRes.value) {
+            };
+            persistSalesFeedPayload(salePatch, "calls_sale_api");
+            // Enrich contact tags asynchronously so tag API latency never blocks Recent Calls or live workforce polling
+            enrichSaleContactTagsReadOnly(merged.slice(0, 300)).then(function (tagsCov) {
+                if (tagsCov) {
+                    const curAfter = readStoredSalesFeed();
+                    const curMeta = (curAfter && curAfter.recentCallsMeta && typeof curAfter.recentCallsMeta === "object") ? curAfter.recentCallsMeta : {};
+                    persistSalesFeedPayload({
+                        contactTagsCoverage: tagsCov,
+                        recentCallsMeta: Object.assign({}, curMeta, { contactTagsCoverage: tagsCov })
+                    }, "contact_tags_api");
+                }
+            }).catch(function () {});
+            return true;
+        } catch (eSales) {
+            lastCallsSaleApiAt = Date.now();
+            persistSalesFeedPayload({ apiSaleCallsError: String(eSales && eSales.message ? eSales.message : "calls sale fetch failed") }, "calls_sale_api");
+            return false;
+        } finally {
+            callsSaleApiInFlight = false;
+        }
+    }
+
+    let queuesOnlyInFlight = false;
+    let lastQueuesApiAt = 0;
+    let campaignStatusesOnlyInFlight = false;
+    let lastCampaignStatusesApiAt = 0;
+    let cachedCampaignRows = [];
+    let cachedCampaignDetailsById = {};
+    let lastCampaignDetailsAt = 0;
+
+    function normalizeApiCampaignStatusRow(c, campDetail, filtersMap, verifiedReg, invMap, index, now) {
+        if (!c || typeof c !== "object") return null;
+        const cid = String(c.campaign !== undefined && c.campaign !== null ? c.campaign : (c.id !== undefined && c.id !== null ? c.id : "")).trim();
+        const name = String(c.name || (campDetail && campDetail.name) || "").trim();
+        if (!cid || !name) return null;
+        const numOrNull = function (v) {
+            if (v === null || v === undefined || v === "") return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        };
+        const rawFilterId = (campDetail && campDetail.live_filter !== undefined && campDetail.live_filter !== null)
+            ? String(campDetail.live_filter).trim()
+            : ((verifiedReg && verifiedReg[cid] && verifiedReg[cid].filterId) ? String(verifiedReg[cid].filterId).trim() : null);
+        const invEntry = (rawFilterId && invMap && invMap[rawFilterId]) ? invMap[rawFilterId] : null;
+        const filterName = (rawFilterId && filtersMap && filtersMap[rawFilterId])
+            ? String(filtersMap[rawFilterId]).trim()
+            : ((invEntry && invEntry.name) ? String(invEntry.name).trim()
+            : ((verifiedReg && verifiedReg[cid] && (verifiedReg[cid].liveFilter || verifiedReg[cid].filter)) ? String(verifiedReg[cid].liveFilter || verifiedReg[cid].filter).trim() : null));
+        const hasLiveFilter = Boolean(filterName && filterName !== "None" && filterName !== "Unassigned");
+        const filterCount = (invEntry && invEntry.count !== undefined && invEntry.count !== null)
+            ? Number(invEntry.count)
+            : ((verifiedReg && verifiedReg[cid] && verifiedReg[cid].filterCount !== undefined && verifiedReg[cid].filterCount !== null) ? Number(verifiedReg[cid].filterCount) : null);
+        const contactsVal = numOrNull(
+            c.total_contact_count !== undefined ? c.total_contact_count
+            : (c.total_saved_contact_count !== undefined ? c.total_saved_contact_count
+            : (c.contact_count !== undefined ? c.contact_count
+            : (c.contacts !== undefined ? c.contacts
+            : (campDetail ? (campDetail.total_contact_count ?? campDetail.total_saved_contact_count ?? campDetail.contact_count ?? campDetail.contacts_available) : null))))
+        );
+        const channelsVal = numOrNull(c.channels_per_agent !== undefined ? c.channels_per_agent : (c.channels !== undefined ? c.channels : (campDetail ? campDetail.channels_per_agent : null)));
+        const waitNowVal = numOrNull(c.now_avg_wait_time ?? c.cached_now_avg_wait_time ?? c.wait_now);
+        const waitTodayVal = numOrNull(c.today_avg_wait_time ?? c.recent_avg_wait_time ?? c.cached_today_avg_wait_time ?? c.wait_today);
+        const filterCountTs = (invEntry && invEntry.observedAt)
+            ? Number(invEntry.observedAt)
+            : ((verifiedReg && verifiedReg[cid] && verifiedReg[cid].timestamp) ? Number(verifiedReg[cid].timestamp) : now);
+        const filterMismatch = Boolean(invEntry && rawFilterId && invEntry.id !== undefined && invEntry.id !== null && String(invEntry.id).trim() !== String(rawFilterId));
+        return {
+            id: cid,
+            rawId: cid,
+            leadList: (campDetail && campDetail.lead_list_name) ? String(campDetail.lead_list_name) : null,
+            rowIndex: index || 0,
+            name: name,
+            active: typeof c.active === "boolean" ? c.active : (campDetail && typeof campDetail.active === "boolean" ? campDetail.active : null),
+            contacts: contactsVal !== null ? String(contactsVal) : "",
+            campaignTotalContacts: contactsVal,
+            channels: channelsVal !== null ? String(channelsVal) : "",
+            channelsPerAgentConfigured: channelsVal,
+            channelsSource: (campDetail && campDetail.channels_per_agent !== undefined) ? "API_CAMPAIGNS" : ((c.channels_per_agent !== undefined || c.channels !== undefined) ? "API_CAMPAIGNSTATUSES" : "UNAVAILABLE"),
+            channelsObservedAt: channelsVal !== null ? now : null,
+            waitNow: waitNowVal !== null ? String(waitNowVal) : "",
+            waitToday: waitTodayVal !== null ? String(waitTodayVal) : "",
+            outbound: numOrNull(c.calls_outbound ?? 0),
+            human: numOrNull(c.calls_outbound_human ?? 0),
+            machine: numOrNull(c.calls_outbound_machine ?? c.calls_outbound_amd),
+            agentConnect: numOrNull(c.calls_outbound_agent_connect ?? 0),
+            abandoned: numOrNull(c.calls_outbound_abandoned ?? 0),
+            noAnswer: numOrNull(c.calls_outbound_noanswer ?? 0),
+            busy: numOrNull(c.calls_outbound_busy ?? 0),
+            failed: numOrNull(c.calls_outbound_failed ?? 0),
+            loggedIn: numOrNull(c.logged_in_agents),
+            waiting: numOrNull(c.waiting_agents),
+            onCall: numOrNull(c.phone_call_agents),
+            postCall: numOrNull(c.post_call_wrap_up_agents),
+            goals: numOrNull(c.goals),
+            sales: numOrNull(c.sales),
+            liveFilter: filterName,
+            liveFilterId: rawFilterId,
+            liveFilterCount: filterMismatch ? null : filterCount,
+            liveFilterFilterIdMismatch: filterMismatch,
+            liveFilterStatus: hasLiveFilter ? "ASSIGNED" : (rawFilterId === null ? "NONE" : "FILTER SOURCE UNAVAILABLE"),
+            liveFilterSource: hasLiveFilter ? "API_CAMPAIGNS" : "API_UNAVAILABLE",
+            liveFilterConfidence: (hasLiveFilter && !filterMismatch) ? "VERIFIED" : "UNAVAILABLE",
+            liveFilterTimestamp: filterCountTs,
+            observedAt: now,
+            source: "API_CAMPAIGNSTATUSES"
+        };
+    }
+
+    async function pollInboundQueuesApi(forceNow) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
+        if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
+        const now = Date.now();
+        if (queuesOnlyInFlight) return false;
+        const qLatency = apiDomainRegistry.queues && apiDomainRegistry.queues.avgLatencyMs ? Number(apiDomainRegistry.queues.avgLatencyMs) : 0;
+        const adaptiveIntervalMs = Math.min(10000, Math.max(6000, Math.round(qLatency * 1.5)));
+        if (!forceNow && lastQueuesApiAt && (now - lastQueuesApiAt) < adaptiveIntervalMs) return false;
+        const curTokenSig = getCurrentSessionTokenSig();
+        if (apiWorkforceAuthBackoffUntil > now && curTokenSig && curTokenSig === apiWorkforceBlockedTokenSig) return false;
+
+        queuesOnlyInFlight = true;
+        try {
+            const res = await acquireDomainFeed("queues", "/api/queuestatuses/", adaptiveIntervalMs, forceNow, function () {
+                return readOnlyJsonGet("https://east-3.calltools.io/api/queuestatuses/?page=1&page_size=50");
+            });
+            if (res.status === "skipped_in_flight" || res.status === "skipped_backoff" || res.status === "skipped_cadence") return false;
+            lastQueuesApiAt = now;
+
+            if (res.status === "fulfilled" && res.value) {
+                let qList = unwrapApiList(res.value).slice();
+                let nextQueueUrl = (res.value && !Array.isArray(res.value) && typeof res.value.next === "string" && res.value.next.includes("east-3.calltools.io/api/queuestatuses")) ? res.value.next : null;
+                let qPages = 1;
+                while (nextQueueUrl && qPages < 10) {
+                    qPages++;
+                    try {
+                        const qp = await readOnlyJsonGet(nextQueueUrl);
+                        qList = qList.concat(unwrapApiList(qp));
+                        nextQueueUrl = (qp && !Array.isArray(qp) && typeof qp.next === "string" && qp.next.includes("east-3.calltools.io/api/queuestatuses")) ? qp.next : null;
+                    } catch (_) { break; }
+                }
                 const qMap = {};
-                unwrapApiList(queuesRes.value).forEach(function (q) {
-                    if (q && q.id !== undefined && q.name) qMap[String(q.id)] = String(q.name);
-                });
-                if (Object.keys(qMap).length > 0) cachedQueuesMap = qMap;
-            }
-            if (filtersRes.status === "fulfilled" && filtersRes.value) {
-                const fList = unwrapApiList(filtersRes.value);
-                const fMap = {};
-                const invNow = Date.now();
-                let inv = {};
-                try { inv = JSON.parse(localStorage.getItem(LIVE_FILTERS_INVENTORY_KEY) || "{}"); } catch (e) {}
-                if (!inv.items || typeof inv.items !== "object") inv.items = {};
-                fList.forEach(function (f) {
-                    if (!f || f.id === undefined || !f.name) return;
-                    const fid = String(f.id);
-                    fMap[fid] = String(f.name);
-                    const ex = inv.items[fid];
-                    const recentlyDom = ex && ex.source === "LIVE_FILTERS_PAGE" && ex.observedAt && (invNow - Number(ex.observedAt)) < 30000;
-                    if (!recentlyDom) {
-                        inv.items[fid] = {
-                            id: fid,
-                            name: String(f.name),
-                            active: f.active !== false,
-                            count: f.contacts_available !== undefined && f.contacts_available !== null ? Number(f.contacts_available) : (ex && ex.count !== undefined ? ex.count : null),
-                            totalCount: f.contacts !== undefined && f.contacts !== null ? Number(f.contacts) : (ex && ex.totalCount !== undefined ? ex.totalCount : null),
-                            totalCountSource: "API_LIVEFILTERS",
-                            observedAt: invNow,
-                            source: "API_LIVEFILTERS"
-                        };
+                const apiQueues = [];
+                qList.forEach(function (q, idx) {
+                    if (!q || typeof q !== "object") return;
+                    const qid = String(q.queue !== undefined && q.queue !== null ? q.queue : (q.id !== undefined && q.id !== null ? q.id : ""));
+                    const qname = String(q.name || "").trim();
+                    if (qid && qname) qMap[qid] = qname;
+                    const hasCoreMetrics = q.calls_inbound !== undefined && q.calls_inbound !== null && q.calls_inbound_human !== undefined && q.calls_inbound_human !== null;
+                    if (qname && qid && hasCoreMetrics) {
+                        apiQueues.push({
+                            id: qid,
+                            rowIndex: idx,
+                            name: qname,
+                            callsTodayTotal: Number(q.calls_inbound),
+                            callsTodayAnswered: Number(q.calls_inbound_human),
+                            callsTodayNotAnswered: Number(q.calls_inbound_noanswer ?? 0),
+                            inboundMachine: Number(q.calls_inbound_machine ?? 0),
+                            inboundNoAnswer: Number(q.calls_inbound_noanswer ?? 0),
+                            loggedIn: Number(q.logged_in_agents_count ?? 0),
+                            onQueueCalls: Number(q.agents_on_calls_this_queue_count ?? 0),
+                            callsNowTotal: Number((q.live_calls_waiting_count || 0) + (q.live_calls_answered_count || 0)),
+                            waiting: Number(q.live_calls_waiting_count ?? 0),
+                            callsNowAnswered: Number(q.live_calls_answered_count ?? 0),
+                            waitAverage: Number(q.live_wait_time_avg ?? 0),
+                            waitMax: Number(q.live_wait_time_max ?? 0),
+                            calendarEvents: Number(q.calendar_events ?? 0),
+                            opportunities: Number(q.opportunities ?? 0),
+                            goals: Number(q.goals ?? 0),
+                            sales: 0,
+                            source: "API_QUEUESTATUSES"
+                        });
                     }
                 });
-                if (Object.keys(fMap).length > 0) {
-                    cachedFiltersMap = fMap;
-                    inv.lastObservedAt = Math.max(Number(inv.lastObservedAt || 0), invNow);
-                    inv.totalCount = Object.keys(inv.items).length;
+                if (Object.keys(qMap).length > 0) cachedQueuesMap = qMap;
+                if (apiQueues.length > 0) {
+                    const qNow = Date.now();
+                    lastInboundApiSuccessAt = qNow;
+                    updateApiDomainCompleteness("queues", nextQueueUrl ? "PARTIAL" : "COMPLETE", qNow);
+                    persistInboundSnapshot(apiQueues, qNow, "API_QUEUESTATUSES");
+                    persistInboundFeedStatus("LIVE", apiQueues.length, qNow);
+                    try { window.dispatchEvent(new CustomEvent("CT_EAST_3_INBOUND_API_UPDATED", { detail: { queues: apiQueues, observedAt: qNow } })); } catch (_) {}
+                    publish([], {
+                        sourceUpdatedAt: qNow,
+                        dataChangedAt: qNow,
+                        observationAt: qNow,
+                        status: "LIVE",
+                        reason: "api-queuestatuses-poll",
+                        rowCount: apiQueues.length,
+                        source: "API_QUEUESTATUSES"
+                    }, apiQueues);
+                    publishFeedStatus("LIVE", {
+                        reason: "CallTools /api/queuestatuses/ verified",
+                        rowCount: apiQueues.length,
+                        route: "queues",
+                        lastCheckAt: qNow
+                    });
+                    return true;
+                }
+                updateApiDomainCompleteness("queues", "UNAVAILABLE", Date.now());
+                return false;
+            } else if (res.status === "rejected") {
+                const errNow = Date.now();
+                const qErrs = apiDomainRegistry.queues ? Number(apiDomainRegistry.queues.consecutiveErrors || 0) : 2;
+                const hasFreshQ = Boolean(lastInboundApiSuccessAt && (errNow - lastInboundApiSuccessAt) < 60000);
+                if (qErrs >= 2 || !hasFreshQ) {
+                    updateApiDomainCompleteness("queues", "UNAVAILABLE", errNow);
+                    persistInboundFeedStatus("SOURCE_ERROR", 0, errNow);
+                    publishFeedStatus("SOURCE_ERROR", {
+                        reason: String(res.error || "Inbound Queue API unavailable"),
+                        route: "queues",
+                        lastCheckAt: errNow
+                    });
+                }
+                return false;
+            }
+            return false;
+        } catch (_) {
+            return false;
+        } finally {
+            queuesOnlyInFlight = false;
+        }
+    }
+
+    async function pollCampaignStatusesApi(forceNow) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
+        if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
+        const now = Date.now();
+        if (campaignStatusesOnlyInFlight) return false;
+        if (!forceNow && lastCampaignStatusesApiAt && (now - lastCampaignStatusesApiAt) < OPERATIONAL_API_INTERVAL_MS) return false;
+        const curTokenSig = getCurrentSessionTokenSig();
+        if (apiWorkforceAuthBackoffUntil > now && curTokenSig && curTokenSig === apiWorkforceBlockedTokenSig) return false;
+
+        campaignStatusesOnlyInFlight = true;
+        try {
+            const res = await acquireDomainFeed("campaigns", "/api/campaignstatuses/", OPERATIONAL_API_INTERVAL_MS, forceNow, function () {
+                return readOnlyJsonGet("https://east-3.calltools.io/api/campaignstatuses/?page=1&page_size=100&ordering=-pk");
+            });
+            if (res.status === "skipped_in_flight" || res.status === "skipped_backoff" || res.status === "skipped_cadence") return false;
+            lastCampaignStatusesApiAt = res.status === "fulfilled" ? Date.now() : 0;
+
+            if (res.status === "fulfilled" && res.value) {
+                let cList = unwrapApiList(res.value).slice();
+                let nextCampUrl = (res.value && !Array.isArray(res.value) && typeof res.value.next === "string" && res.value.next.includes("east-3.calltools.io/api/campaignstatuses")) ? res.value.next : null;
+                let cPages = 1;
+                while (nextCampUrl && cPages < 10) {
+                    cPages++;
                     try {
-                        localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(inv));
-                        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                            const objInv = {}; objInv[LIVE_FILTERS_INVENTORY_KEY] = inv;
-                            chrome.storage.local.set(objInv);
+                        const cp = await readOnlyJsonGet(nextCampUrl);
+                        cList = cList.concat(unwrapApiList(cp));
+                        nextCampUrl = (cp && !Array.isArray(cp) && typeof cp.next === "string" && cp.next.includes("east-3.calltools.io/api/campaignstatuses")) ? cp.next : null;
+                    } catch (_) { break; }
+                }
+                const cMap = {};
+                cList.forEach(c => {
+                    if (c && (c.id !== undefined || c.campaign !== undefined) && c.name) {
+                        cMap[String(c.campaign !== undefined && c.campaign !== null ? c.campaign : c.id)] = String(c.name);
+                    }
+                });
+                if (Object.keys(cMap).length > 0) cachedCampaignsMap = cMap;
+
+                const detailTargets = cList
+                    .filter(c => c && (c.active === true || !cachedCampaignDetailsById[String(c.campaign !== undefined && c.campaign !== null ? c.campaign : c.id)]))
+                    .slice(0, 6);
+                const missingDetailTargets = detailTargets.filter(c => {
+                    const cid = String(c.campaign !== undefined && c.campaign !== null ? c.campaign : c.id);
+                    return !cachedCampaignDetailsById[cid];
+                });
+                const publishNormalizedCampaigns = function () {
+                    let verifiedReg = {};
+                    let invMap = {};
+                    try { verifiedReg = JSON.parse(localStorage.getItem(VERIFIED_FILTERS_KEY) || "{}") || {}; } catch (_) {}
+                    try {
+                        const invRaw = JSON.parse(localStorage.getItem(LIVE_FILTERS_INVENTORY_KEY) || "{}") || {};
+                        invMap = (invRaw && invRaw.items && typeof invRaw.items === "object") ? invRaw.items : {};
+                    } catch (_) {}
+
+                    const cNow = Date.now();
+                    const apiCampaigns = cList.map(function (c, idx) {
+                        const cid = String(c && (c.campaign !== undefined && c.campaign !== null ? c.campaign : c.id) || "");
+                        return normalizeApiCampaignStatusRow(c, cachedCampaignDetailsById[cid] || null, cachedFiltersMap, verifiedReg, invMap, idx, cNow);
+                    }).filter(Boolean);
+
+                    if (apiCampaigns.length > 0) {
+                        cachedCampaignRows = apiCampaigns;
+                        let regChanged = false;
+                        apiCampaigns.forEach(function (camp) {
+                            if (camp.liveFilterId && camp.liveFilter) {
+                                verifiedReg[camp.id] = {
+                                    campaignId: camp.id,
+                                    campaignName: camp.name,
+                                    filterId: camp.liveFilterId,
+                                    liveFilter: camp.liveFilter,
+                                    filter: camp.liveFilter,
+                                    filterCount: camp.liveFilterCount,
+                                    source: "API_CAMPAIGNS",
+                                    timestamp: cNow
+                                };
+                                regChanged = true;
+                            }
+                        });
+                        if (regChanged) {
+                            try { localStorage.setItem(VERIFIED_FILTERS_KEY, JSON.stringify(verifiedReg)); } catch (_) {}
                         }
-                    } catch (e) {}
+                        const nextSnap = snapshotKey(apiCampaigns);
+                        const changed = nextSnap !== lastSnapshot;
+                        if (changed) { lastSnapshot = nextSnap; lastDataChangeAt = cNow; }
+                        hasPublishedData = true;
+                        updateApiDomainCompleteness("campaigns", nextCampUrl ? "PARTIAL" : "COMPLETE", cNow);
+                        publish(apiCampaigns, {
+                            sourceUpdatedAt: lastDataChangeAt || cNow,
+                            dataChangedAt: lastDataChangeAt || cNow,
+                            observationAt: cNow,
+                            changed: changed,
+                            status: "LIVE",
+                            reason: "api-campaignstatuses-poll",
+                            rowCount: apiCampaigns.length,
+                            unverifiedCount: 0,
+                            source: "API_CAMPAIGNSTATUSES"
+                        }, []);
+                        publishFeedStatus("LIVE", {
+                            reason: "CallTools /api/campaignstatuses/ verified",
+                            rowCount: apiCampaigns.length,
+                            unverifiedCount: 0,
+                            route: "campaigns",
+                            source: "API_CAMPAIGNSTATUSES",
+                            lastCheckAt: cNow
+                        });
+                        return true;
+                    }
+                    return false;
+                };
+                if (detailTargets.length > 0 && (forceNow || missingDetailTargets.length > 0 || !lastCampaignDetailsAt || (Date.now() - lastCampaignDetailsAt) >= 15000)) {
+                    let bgDetailChanged = false;
+                    const detailsPromise = Promise.allSettled(detailTargets.map(async (c) => {
+                        const cid = String(c.campaign !== undefined && c.campaign !== null ? c.campaign : c.id);
+                        const prevDet = cachedCampaignDetailsById[cid] || null;
+                        const prevFid = prevDet && prevDet.live_filter !== undefined && prevDet.live_filter !== null ? String(prevDet.live_filter).trim() : "";
+                        const prevCh = prevDet && prevDet.channels_per_agent !== undefined ? prevDet.channels_per_agent : null;
+                        try {
+                            const det = await readOnlyJsonGet("https://east-3.calltools.io/api/campaigns/" + encodeURIComponent(cid) + "/");
+                            if (det && typeof det === "object") {
+                                cachedCampaignDetailsById[cid] = det;
+                                const fid = det.live_filter !== undefined && det.live_filter !== null ? String(det.live_filter).trim() : "";
+                                if (fid !== prevFid || det.channels_per_agent !== prevCh) bgDetailChanged = true;
+                                if (fid && (!cachedFiltersMap || !cachedFiltersMap[fid])) {
+                                    try {
+                                        const lfRaw = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(fid) + "/");
+                                        const lfDet = (lfRaw && lfRaw.name)
+                                            ? lfRaw
+                                            : (Array.isArray(lfRaw && lfRaw.results) ? lfRaw.results.find(x => x && String(x.id) === fid) : null);
+                                        if (lfDet && lfDet.name) {
+                                            if (!cachedFiltersMap) cachedFiltersMap = {};
+                                            cachedFiltersMap[fid] = String(lfDet.name).trim();
+                                            bgDetailChanged = true;
+                                        }
+                                    } catch (_) {}
+                                }
+                            }
+                        } catch (_) {}
+                    })).then(function () {
+                        lastCampaignDetailsAt = Date.now();
+                        return bgDetailChanged;
+                    });
+                    if (missingDetailTargets.length > 0) {
+                        // Cold start: give missing campaign details up to 750ms before publishing
+                        await Promise.race([
+                            detailsPromise,
+                            new Promise(function (resolve) { setTimeout(resolve, 750); })
+                        ]);
+                    } else {
+                        // Cached details exist: publish /api/campaignstatuses/ immediately and re-publish only if background details changed
+                        detailsPromise.then(function (didChange) {
+                            if (didChange && !extContextInvalidated && isExtCtxValid()) {
+                                publishNormalizedCampaigns();
+                            }
+                        }).catch(function () {});
+                    }
+                }
+
+                if (publishNormalizedCampaigns()) {
+                    return true;
+                }
+                updateApiDomainCompleteness("campaigns", "UNAVAILABLE", Date.now());
+                return false;
+            } else if (res.status === "rejected") {
+                const errNow = Date.now();
+                const cErrs = apiDomainRegistry.campaigns ? Number(apiDomainRegistry.campaigns.consecutiveErrors || 0) : 2;
+                const hasFreshCamp = Boolean(lastDataChangeAt && (errNow - lastDataChangeAt) < 60000);
+                if (cErrs >= 2 || !hasFreshCamp) {
+                    updateApiDomainCompleteness("campaigns", "UNAVAILABLE", errNow);
+                    publishFeedStatus("SOURCE_ERROR", {
+                        reason: String(res.error || "Campaigns API unavailable"),
+                        route: "campaigns",
+                        lastCheckAt: errNow
+                    });
+                    publish([], { apiError: true, observationAt: errNow, status: "SOURCE_ERROR" }, []);
+                }
+                return false;
+            }
+            return false;
+        } catch (_) {
+            return false;
+        } finally {
+            campaignStatusesOnlyInFlight = false;
+        }
+    }
+
+    async function fetchPaginatedStatusesCatalog() {
+        let nextUrl = "https://east-3.calltools.io/api/statuses/?page_size=max";
+        const allStatuses = [];
+        const visited = new Set();
+        const MAX_STATUS_PAGES = 50;
+        let pageCount = 0;
+        let usedFallback = false;
+
+        while (nextUrl && pageCount < MAX_STATUS_PAGES) {
+            if (visited.has(nextUrl)) break;
+            visited.add(nextUrl);
+            let pageResp = null;
+            try {
+                pageResp = await readOnlyJsonGet(nextUrl);
+            } catch (err) {
+                const st = err && err.httpStatus ? Number(err.httpStatus) : 0;
+                if (!usedFallback && pageCount === 0 && (st === 400 || st === 404 || (err && err.errorCategory === "UNSUPPORTED_PARAM"))) {
+                    usedFallback = true;
+                    nextUrl = "https://east-3.calltools.io/api/statuses/?page=1&page_size=100";
+                    continue;
+                }
+                throw err;
+            }
+            pageCount += 1;
+            const pageItems = unwrapApiList(pageResp);
+            if (pageItems.length > 0) {
+                for (let i = 0; i < pageItems.length; i++) allStatuses.push(pageItems[i]);
+            }
+            const rawNext = (pageResp && !Array.isArray(pageResp) && typeof pageResp.next === "string" && pageResp.next.trim()) ? pageResp.next.trim() : null;
+            if (!rawNext) {
+                nextUrl = null;
+            } else {
+                try {
+                    const parsed = new URL(rawNext, "https://east-3.calltools.io");
+                    nextUrl = (parsed.origin === "https://east-3.calltools.io") ? parsed.href : null;
+                } catch (_) {
+                    nextUrl = null;
                 }
             }
+        }
+        return { results: allStatuses };
+    }
 
-            const patch = {};
-            if (cachedUsersMap) patch.usersMap = cachedUsersMap;
-            if (cachedStatusesMap) patch.statusesMap = cachedStatusesMap;
+    safeExtStorageGet([STATUSES_CACHE_KEY], function (items) {
+        if (!items || !items[STATUSES_CACHE_KEY] || !items[STATUSES_CACHE_KEY].statusesMap) return;
+        const stObj = items[STATUSES_CACHE_KEY];
+        if (!cachedStatusesMap || !cachedStatusesMap.__flags || Object.keys(cachedStatusesMap.__flags).length === 0) {
+            cachedStatusesMap = attachFlagsToStatusesMap(stObj.statusesMap, stObj.statusFlags || {});
+        }
+    }, "statuses_cache_init");
 
-            if (callsRes.status === "fulfilled" && callsRes.value) {
-                const firstPage = callsRes.value;
+    async function pollReadOnlySupportingDomains(forceNow) {
+        if (!cachedStatusesMap) {
+            const persistedSt = readPersistentStatusesCache();
+            if (persistedSt) cachedStatusesMap = persistedSt;
+        }
+        if (supportingDomainsPromise) return await supportingDomainsPromise;
+        const now = Date.now();
+        const hasStatusFlags = Boolean(cachedStatusesMap && cachedStatusesMap.__flags && Object.keys(cachedStatusesMap.__flags).length > 0);
+        const needUsers = Boolean(forceNow || !cachedUsersMap || !lastUsersApiAt || (now - lastUsersApiAt) >= USERS_MINIMAL_API_INTERVAL_MS);
+        const needMetadata = Boolean(forceNow || !cachedStatusesMap || Object.keys(cachedStatusesMap).length === 0 || !hasStatusFlags || !cachedSaleDispositionIds || !lastMetadataApiAt || (now - lastMetadataApiAt) >= METADATA_API_INTERVAL_MS);
+        const needLiveFilters = Boolean(forceNow || !cachedLiveFiltersCatalog || !lastLiveFiltersApiAt || (now - lastLiveFiltersApiAt) >= LIVE_FILTERS_API_INTERVAL_MS);
+        if (!needUsers && !needMetadata && !needLiveFilters) return true;
+
+        supportingDomainsPromise = (async function () {
+            let updatedAny = false;
+            try {
+                const settled = await Promise.allSettled([
+                    needUsers ? acquireDomainFeed("agent_identities", "/api/users/minimal/", USERS_MINIMAL_API_INTERVAL_MS, forceNow, function () {
+                        return readOnlyJsonGet("https://east-3.calltools.io/api/users/minimal/?page_size=max");
+                    }) : Promise.resolve({ status: "skipped" }),
+                    needMetadata ? acquireDomainFeed("agent_status_catalog", "/api/statuses/", METADATA_API_INTERVAL_MS, forceNow, fetchPaginatedStatusesCatalog) : Promise.resolve({ status: "skipped" }),
+                    needMetadata ? acquireDomainFeed("dispositions", "/api/calldispositions/", METADATA_API_INTERVAL_MS, forceNow, function () {
+                        return readOnlyJsonGet("https://east-3.calltools.io/api/calldispositions/?page_size=max");
+                    }) : Promise.resolve({ status: "skipped" }),
+                    needLiveFilters ? acquireDomainFeed("live_filters", "/api/livefilters/", LIVE_FILTERS_API_INTERVAL_MS, forceNow, function () {
+                        return readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/?page_size=max&ordering=name");
+                    }) : Promise.resolve({ status: "skipped" })
+                ]);
+                const unwrapDomain = function (s) {
+                    if (!s || s.status !== "fulfilled" || !s.value) return { status: "skipped" };
+                    const acq = s.value;
+                    if (acq.status !== "fulfilled" && acq.status !== "ok") return { status: "skipped" };
+                    const val = acq.value !== undefined ? acq.value : acq.data;
+                    return val !== undefined ? { status: "fulfilled", value: val } : { status: "skipped" };
+                };
+                const [usersRes, statusesRes, disposRes, filtersRes] = settled.map(unwrapDomain);
+                if (usersRes.status === "fulfilled" && usersRes.value) {
+                    const rawUsers = unwrapApiList(usersRes.value);
+                    if (rawUsers.length > 0) cachedUsersMap = buildUsersKeyMap(rawUsers);
+                    lastUsersApiAt = Date.now();
+                    updatedAny = true;
+                }
+                if (statusesRes.status === "fulfilled" && statusesRes.value) {
+                    const rawSt = unwrapApiList(statusesRes.value);
+                    if (rawSt.length > 0) {
+                        cachedStatusesMap = buildStatusesMap(rawSt);
+                        persistStatusesCatalog(cachedStatusesMap);
+                    }
+                    updatedAny = true;
+                }
+                if (disposRes.status === "fulfilled" && disposRes.value) {
+                    const rawDisp = unwrapApiList(disposRes.value);
+                    if (rawDisp.length > 0) cachedSaleDispositionIds = extractSaleDispositionIds(rawDisp);
+                    updatedAny = true;
+                }
+                if (needMetadata && (statusesRes.status === "fulfilled" || disposRes.status === "fulfilled")) {
+                    lastMetadataApiAt = Date.now();
+                }
+                if (filtersRes.status === "fulfilled" && filtersRes.value) {
+                    const firstLfPage = filtersRes.value;
+                    let rawLf = unwrapApiList(firstLfPage).slice();
+                    let nextLfUrl = (!Array.isArray(firstLfPage) && typeof firstLfPage.next === "string") ? firstLfPage.next : null;
+                    let lfPages = 1;
+                    const visitedLfUrls = new Set();
+                    while (nextLfUrl && lfPages < 10) {
+                        let resolvedLfUrl = null;
+                        try {
+                            const parsedLf = new URL(nextLfUrl, "https://east-3.calltools.io");
+                            if (parsedLf.origin === "https://east-3.calltools.io" && parsedLf.pathname.includes("/api/livefilters")) {
+                                resolvedLfUrl = parsedLf.href;
+                            }
+                        } catch (_) {}
+                        if (!resolvedLfUrl || visitedLfUrls.has(resolvedLfUrl)) break;
+                        visitedLfUrls.add(resolvedLfUrl);
+                        lfPages++;
+                        try {
+                            const nextLfPayload = await readOnlyJsonGet(resolvedLfUrl);
+                            rawLf = rawLf.concat(unwrapApiList(nextLfPayload));
+                            nextLfUrl = (!Array.isArray(nextLfPayload) && typeof nextLfPayload.next === "string") ? nextLfPayload.next : null;
+                        } catch (_) { break; }
+                    }
+                    if (rawLf.length > 0) {
+                        const invPatch = persistLiveFiltersCatalog(rawLf);
+                        if (invPatch && invPatch.liveFiltersById) cachedLiveFiltersCatalog = invPatch.liveFiltersById;
+                    }
+                    lastLiveFiltersApiAt = Date.now();
+                    updatedAny = true;
+                }
+            } finally {
+                supportingDomainsPromise = null;
+            }
+            return updatedAny;
+        })();
+        return await supportingDomainsPromise;
+    }
+
+    let liveCallsOnlyInFlight = false;
+    let agentStatusesOnlyInFlight = false;
+    let lastAgentStatusesApiAt = 0;
+    let _deferWorkforcePersist = false;
+
+    async function pollLiveCallsApi(forceNow, opts) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
+        if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
+        const now = Date.now();
+        if (liveCallsOnlyInFlight) return false;
+        const lpcLatency = apiDomainRegistry.live_calls && apiDomainRegistry.live_calls.avgLatencyMs ? Number(apiDomainRegistry.live_calls.avgLatencyMs) : 0;
+        const agSyncLatency = apiDomainRegistry.agent_statuses && apiDomainRegistry.agent_statuses.avgLatencyMs ? Number(apiDomainRegistry.agent_statuses.avgLatencyMs) : 0;
+        const wfSyncLatency = Math.max(lpcLatency, agSyncLatency);
+        const adaptiveIntervalMs = Math.min(15000, Math.max(LIVE_CALLS_API_INTERVAL_MS, Math.round(wfSyncLatency * 1.5)));
+        if (!forceNow && lastLiveCallsApiAt && (now - lastLiveCallsApiAt) < adaptiveIntervalMs) return false;
+        const curTokenSig = getCurrentSessionTokenSig();
+        if (apiWorkforceAuthBackoffUntil > now && curTokenSig && curTokenSig === apiWorkforceBlockedTokenSig) return false;
+
+        liveCallsOnlyInFlight = true;
+        try {
+            const res = await acquireDomainFeed("live_calls", "/api/livephonecalls/", adaptiveIntervalMs, forceNow, async function () {
+                try {
+                    return await readOnlyJsonGet("https://east-3.calltools.io/api/livephonecalls/?page_size=max");
+                } catch (eMax) {
+                    const msg = String(eMax && eMax.message ? eMax.message : "");
+                    if (msg.includes("HTTP 400") || msg.includes("HTTP 404")) {
+                        try {
+                            return await readOnlyJsonGet("https://east-3.calltools.io/api/livephonecalls/?page=1&page_size=250");
+                        } catch (e250) {
+                            return await readOnlyJsonGet("https://east-3.calltools.io/api/livephonecalls/");
+                        }
+                    }
+                    throw eMax;
+                }
+            });
+            if (res.status === "skipped_in_flight" || res.status === "skipped_backoff" || res.status === "skipped_cadence") return false;
+            lastLiveCallsApiAt = res.status === "fulfilled" ? Date.now() : 0;
+
+            const seq = ++nextFeedSnapshotSeq;
+            const patch = { snapshotSeq: seq };
+            if (res.status === "fulfilled" && res.value) {
+                const firstPage = res.value;
+                const hasPaginationField = Boolean(firstPage && !Array.isArray(firstPage) && Object.prototype.hasOwnProperty.call(firstPage, "next"));
+                const countDeclared = (firstPage && !Array.isArray(firstPage) && firstPage.count !== undefined && firstPage.count !== null && Number.isFinite(Number(firstPage.count)))
+                    ? Number(firstPage.count) : null;
                 let allCalls = unwrapApiList(firstPage).slice();
-                let nextCallsUrl = (!Array.isArray(firstPage) && typeof firstPage.next === "string") ? firstPage.next : null;
+                let nextCallsUrl = (hasPaginationField && typeof firstPage.next === "string") ? firstPage.next : null;
                 let callPages = 1;
-                while (nextCallsUrl && nextCallsUrl.includes("east-3.calltools.io/api/livephonecalls") && callPages < 20) {
+                let allPagesOk = true;
+                const CALL_PAGE_LIMIT = 40;
+                const CALL_ROW_CAP = 1000;
+                const visitedCallUrls = new Set();
+                while (nextCallsUrl && callPages < CALL_PAGE_LIMIT) {
+                    let resolvedCallUrl = null;
+                    try {
+                        const parsedCall = new URL(nextCallsUrl, "https://east-3.calltools.io");
+                        if (parsedCall.origin === "https://east-3.calltools.io" && parsedCall.pathname.includes("/api/livephonecalls")) {
+                            resolvedCallUrl = parsedCall.href;
+                        }
+                    } catch (_) {}
+                    if (!resolvedCallUrl || visitedCallUrls.has(resolvedCallUrl)) {
+                        if (resolvedCallUrl && visitedCallUrls.has(resolvedCallUrl)) allPagesOk = false;
+                        break;
+                    }
+                    visitedCallUrls.add(resolvedCallUrl);
                     callPages++;
                     try {
-                        const np = await readOnlyJsonGet(nextCallsUrl);
+                        const np = await readOnlyJsonGet(resolvedCallUrl);
                         allCalls = allCalls.concat(unwrapApiList(np));
                         nextCallsUrl = (!Array.isArray(np) && typeof np.next === "string") ? np.next : null;
-                    } catch (ePage) { break; }
+                    } catch (ePage) { allPagesOk = false; break; }
                 }
-                patch.livePhoneCalls = allCalls;
-                patch.livePhoneCallsAt = Date.now();
+                const rowCapHit = allCalls.length > CALL_ROW_CAP;
+                const retainedCalls = rowCapHit ? allCalls.slice(0, CALL_ROW_CAP) : allCalls;
+                const pageGuardHit = Boolean(nextCallsUrl && callPages >= CALL_PAGE_LIMIT);
+                const countMismatch = (countDeclared !== null && allPagesOk && !pageGuardHit && !rowCapHit) ? (allCalls.length !== countDeclared) : false;
+                const callsDoneAt = Date.now();
+                const comp = evaluateFeedCompleteness({
+                    hasPaginationField: hasPaginationField,
+                    terminalNull: nextCallsUrl === null,
+                    allPagesOk: allPagesOk,
+                    pageGuardHit: pageGuardHit,
+                    rowCapHit: rowCapHit,
+                    countMismatch: countMismatch
+                });
+                patch.livePhoneCalls = retainedCalls;
+                patch.livePhoneCallsAt = callsDoneAt;
                 patch.livePhoneCallsError = null;
                 patch.livePhoneCallsSource = "API_LIVEPHONECALLS";
-            } else if (callsRes.status === "rejected") {
+                patch.livePhoneCallsMeta = {
+                    snapshotSeq: seq,
+                    source: "API_LIVEPHONECALLS",
+                    fetchStartedAt: now,
+                    fetchCompletedAt: callsDoneAt,
+                    pagesFetched: callPages,
+                    pageLimit: CALL_PAGE_LIMIT,
+                    nextPending: Boolean(nextCallsUrl),
+                    pageGuardHit: pageGuardHit,
+                    rawCount: allCalls.length,
+                    retainedCount: retainedCalls.length,
+                    rowCapHit: rowCapHit,
+                    countDeclared: countDeclared,
+                    countMismatch: countMismatch,
+                    completeness: comp
+                };
+                updateApiDomainCompleteness("live_calls", comp, callsDoneAt);
+            } else if (res.status === "rejected") {
+                const errMsg = String(res.error || (res.reason && res.reason.message) || "livephonecalls fetch failed");
                 const storedLpc = readStoredSalesFeed();
-                const domFresh = Boolean(storedLpc && storedLpc.livePhoneCallsAt && (Date.now() - Number(storedLpc.livePhoneCallsAt)) < 60000);
-                if (!domFresh) {
-                    patch.livePhoneCallsError = String(callsRes.reason && callsRes.reason.message ? callsRes.reason.message : "livephonecalls fetch failed");
+                const hasFreshLpc = Boolean(storedLpc && storedLpc.livePhoneCallsAt && (Date.now() - Number(storedLpc.livePhoneCallsAt)) < 60000);
+                const lpcErrs = apiDomainRegistry.live_calls ? Number(apiDomainRegistry.live_calls.consecutiveErrors || 0) : 2;
+                if (lpcErrs >= 2 || !hasFreshLpc) {
+                    patch.livePhoneCallsError = errMsg;
+                    patch.livePhoneCallsMeta = {
+                        snapshotSeq: seq,
+                        source: "API_LIVEPHONECALLS",
+                        fetchStartedAt: now,
+                        fetchCompletedAt: Date.now(),
+                        completeness: "UNAVAILABLE",
+                        error: errMsg
+                    };
                 }
             }
+            const pubStartLpc = Date.now();
+            patch.apiFeedHealth = getApiFeedHealthSnapshot(pubStartLpc);
+            if ((opts && opts.deferPersist) || _deferWorkforcePersist) {
+                return { ok: res.status === "fulfilled", patch: patch, seq: seq, startedAt: now, latencyMs: res.latencyMs || (Date.now() - now) };
+            }
+            persistSalesFeedPayload(patch, "live_phone_calls_api");
+            const pubMsLpc = Math.max(0, Date.now() - pubStartLpc);
+            try {
+                const tl = Array.isArray(window.__CT_EAST3_API_TIMELINE__) ? window.__CT_EAST3_API_TIMELINE__ : [];
+                tl.push({ feedId: "live_calls", snapshotSeq: seq, requestStartedAt: now, completedAt: Date.now(), requestDurationMs: res.latencyMs || (Date.now() - now), publicationDurationMs: pubMsLpc, completeness: (patch.livePhoneCallsMeta && patch.livePhoneCallsMeta.completeness) || "UNKNOWN" });
+                window.__CT_EAST3_API_TIMELINE__ = tl.slice(-20);
+            } catch (_) {}
+            return res.status === "fulfilled";
+        } catch (err) {
+            return false;
+        } finally {
+            liveCallsOnlyInFlight = false;
+        }
+    }
 
-            if (agentRes.status === "fulfilled" && agentRes.value) {
-                const firstAgentPage = agentRes.value;
+    async function pollAgentStatusesApi(forceNow, opts) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
+        if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
+        const now = Date.now();
+        if (agentStatusesOnlyInFlight) return false;
+        const agLatency = apiDomainRegistry.agent_statuses && apiDomainRegistry.agent_statuses.avgLatencyMs ? Number(apiDomainRegistry.agent_statuses.avgLatencyMs) : 0;
+        const lpcSyncLatency = apiDomainRegistry.live_calls && apiDomainRegistry.live_calls.avgLatencyMs ? Number(apiDomainRegistry.live_calls.avgLatencyMs) : 0;
+        const wfSyncLatencyAg = Math.max(agLatency, lpcSyncLatency);
+        const adaptiveIntervalMs = Math.min(15000, Math.max(LIVE_CALLS_API_INTERVAL_MS, Math.round(wfSyncLatencyAg * 1.5)));
+        if (!forceNow && lastAgentStatusesApiAt && (now - lastAgentStatusesApiAt) < adaptiveIntervalMs) return false;
+        const curTokenSig = getCurrentSessionTokenSig();
+        if (apiWorkforceAuthBackoffUntil > now && curTokenSig && curTokenSig === apiWorkforceBlockedTokenSig) return false;
+
+        agentStatusesOnlyInFlight = true;
+        try {
+            if (!cachedStatusesMap) {
+                const persistedSt = readPersistentStatusesCache();
+                if (persistedSt) cachedStatusesMap = persistedSt;
+            }
+            if (!cachedStatusesMap || Object.keys(cachedStatusesMap).length === 0 || !cachedUsersMap) {
+                try {
+                    await pollReadOnlySupportingDomains(true);
+                } catch (err) {
+                    const preMsg = String(err && err.message ? err.message : err);
+                    if (/invalidated/i.test(preMsg) || !isExtCtxValid()) {
+                        handleRuntimeDegradation("CONTEXT_INVALIDATED", preMsg);
+                    } else if (window.CT && window.CT.recordDiagnostic) {
+                        window.CT.recordDiagnostic("content:supporting_domains", "SUPPORTING_PRESYNC_WARN", "warning", preMsg);
+                    }
+                }
+                if (!cachedStatusesMap) {
+                    const persistedStAfter = readPersistentStatusesCache();
+                    if (persistedStAfter) cachedStatusesMap = persistedStAfter;
+                }
+            }
+            const res = await acquireDomainFeed("agent_statuses", "/api/agentstatuses/", adaptiveIntervalMs, forceNow, async function () {
+                try {
+                    return await readOnlyJsonGet("https://east-3.calltools.io/api/agentstatuses/?page_size=max");
+                } catch (eMaxAg) {
+                    const msgAg = String(eMaxAg && eMaxAg.message ? eMaxAg.message : "");
+                    if (msgAg.includes("HTTP 400") || msgAg.includes("HTTP 404")) {
+                        try {
+                            return await readOnlyJsonGet("https://east-3.calltools.io/api/agentstatuses/?page=1&page_size=250");
+                        } catch (e250Ag) {
+                            return await readOnlyJsonGet("https://east-3.calltools.io/api/agentstatuses/");
+                        }
+                    }
+                    throw eMaxAg;
+                }
+            });
+            if (res.status === "skipped_in_flight" || res.status === "skipped_backoff" || res.status === "skipped_cadence") return false;
+            lastAgentStatusesApiAt = res.status === "fulfilled" ? Date.now() : 0;
+
+            const seq = ++nextFeedSnapshotSeq;
+            const patch = { snapshotSeq: seq };
+            if (cachedUsersMap) patch.usersMap = cachedUsersMap;
+            if (cachedStatusesMap) {
+                patch.statusesMap = Object.assign({}, cachedStatusesMap);
+                patch.statusFlags = (cachedStatusesMap.__flags && typeof cachedStatusesMap.__flags === "object") ? Object.assign({}, cachedStatusesMap.__flags) : {};
+            }
+
+            if (res.status === "fulfilled" && res.value) {
+                const firstAgentPage = res.value;
+                const hasAgPagination = Boolean(firstAgentPage && !Array.isArray(firstAgentPage) && Object.prototype.hasOwnProperty.call(firstAgentPage, "next"));
+                const agCountDeclared = (firstAgentPage && !Array.isArray(firstAgentPage) && firstAgentPage.count !== undefined && firstAgentPage.count !== null && Number.isFinite(Number(firstAgentPage.count)))
+                    ? Number(firstAgentPage.count) : null;
                 let rawStatuses = unwrapApiList(firstAgentPage).slice();
-                let nextAgentUrl = (!Array.isArray(firstAgentPage) && typeof firstAgentPage.next === "string") ? firstAgentPage.next : null;
+                let nextAgentUrl = (hasAgPagination && typeof firstAgentPage.next === "string") ? firstAgentPage.next : null;
                 let agentPages = 1;
-                while (nextAgentUrl && nextAgentUrl.includes("east-3.calltools.io/api/agentstatuses") && agentPages < 20) {
+                let agPagesOk = true;
+                const AGENT_PAGE_LIMIT = 40;
+                const AGENT_ROW_CAP = 1000;
+                const visitedAgUrls = new Set();
+                while (nextAgentUrl && agentPages < AGENT_PAGE_LIMIT) {
+                    let resolvedAgUrl = null;
+                    try {
+                        const parsedAg = new URL(nextAgentUrl, "https://east-3.calltools.io");
+                        if (parsedAg.origin === "https://east-3.calltools.io" && parsedAg.pathname.includes("/api/agentstatuses")) {
+                            resolvedAgUrl = parsedAg.href;
+                        }
+                    } catch (_) {}
+                    if (!resolvedAgUrl || visitedAgUrls.has(resolvedAgUrl)) {
+                        if (resolvedAgUrl && visitedAgUrls.has(resolvedAgUrl)) agPagesOk = false;
+                        break;
+                    }
+                    visitedAgUrls.add(resolvedAgUrl);
                     agentPages++;
                     try {
-                        const ap = await readOnlyJsonGet(nextAgentUrl);
+                        const ap = await readOnlyJsonGet(resolvedAgUrl);
                         rawStatuses = rawStatuses.concat(unwrapApiList(ap));
                         nextAgentUrl = (!Array.isArray(ap) && typeof ap.next === "string") ? ap.next : null;
-                    } catch (eAg) { break; }
+                    } catch (eAg) { agPagesOk = false; break; }
+                }
+                const hasUnresolvedStatusId = rawStatuses.some(function (r) {
+                    if (!r || r.agent_status_name) return false;
+                    const st = r.agent_status;
+                    if (st === null || st === undefined || st === "") return false;
+                    if (typeof st === "object") return !(st.name || st.label) && !resolveAgentStatusLabel(st, cachedStatusesMap);
+                    return !resolveAgentStatusLabel(st, cachedStatusesMap);
+                });
+                if (hasUnresolvedStatusId && (Date.now() - lastForcedStatusCatalogRetryAt) >= 15000) {
+                    lastForcedStatusCatalogRetryAt = Date.now();
+                    try {
+                        await pollReadOnlySupportingDomains(true);
+                    } catch (err) {
+                        const recMsg = String(err && err.message ? err.message : err);
+                        if (/invalidated/i.test(recMsg) || !isExtCtxValid()) {
+                            handleRuntimeDegradation("CONTEXT_INVALIDATED", recMsg);
+                        } else if (window.CT && window.CT.recordDiagnostic) {
+                            window.CT.recordDiagnostic("content:status_catalog", "STATUS_CATALOG_RECOVERY_WARN", "warning", recMsg);
+                        }
+                    }
+                    if (!cachedStatusesMap) {
+                        const persistedRetry = readPersistentStatusesCache();
+                        if (persistedRetry) cachedStatusesMap = persistedRetry;
+                    }
+                    if (cachedStatusesMap) {
+                        patch.statusesMap = Object.assign({}, cachedStatusesMap);
+                        patch.statusFlags = (cachedStatusesMap.__flags && typeof cachedStatusesMap.__flags === "object") ? Object.assign({}, cachedStatusesMap.__flags) : {};
+                    }
                 }
                 const apiRows = rawStatuses.map(function (r) {
                     return normalizeApiAgentStatusRow(r, cachedUsersMap, cachedStatusesMap, Date.now());
                 }).filter(Boolean);
-                const stored = readStoredSalesFeed();
-                const domFresh = Boolean(stored && Array.isArray(stored.larAgents) && stored.larAgents.length > 0 && stored.lastLarAt && (Date.now() - Number(stored.lastLarAt)) < 30000);
-                if (apiRows.length > 0) {
-                    if (domFresh && apiRows.length >= stored.larAgents.length * 0.5) {
-                        // Prefer complete API row when status names resolved, preserving DOM exact rows if statuses map not ready
-                        patch.larAgents = cachedStatusesMap ? apiRows.slice(0, 300) : stored.larAgents;
-                        if (cachedStatusesMap) {
-                            patch.lastLarAt = Date.now();
-                            patch.larObservedFromBg = false;
-                        }
-                    } else if (!domFresh || cachedStatusesMap) {
-                        patch.larAgents = apiRows.slice(0, 300);
-                        patch.lastLarAt = Date.now();
-                        patch.larObservedFromBg = false;
-                    }
-                }
-            }
-
-            // Read-only fetch of ALL today's SALE calls from /api/calls/ so Sales ledger never drops calls past Recent Calls page 1
-            if (needCallsSale && Array.isArray(cachedSaleDispositionIds) && cachedSaleDispositionIds.length > 0) {
-                try {
-                    let apiSaleRaw = [];
-                    let totalApiCount = 0;
-                    let anyPartial = false;
-                    for (let dIdx = 0; dIdx < cachedSaleDispositionIds.length; dIdx++) {
-                        const dispParam = cachedSaleDispositionIds[dIdx];
-                        let nextUrl = "https://east-3.calltools.io/api/calls/?ordering=-pk&page=1&page_size=250&call_disposition_id=" + encodeURIComponent(dispParam) + "&start__date_local_today=true";
-                        let pageGuard = 0;
-                        let dispTotalAdded = false;
-                        while (nextUrl && pageGuard < 4) {
-                            pageGuard++;
-                            const callsPayload = await readOnlyJsonGet(nextUrl);
-                            if (callsPayload && callsPayload.count !== undefined && callsPayload.count !== null && !dispTotalAdded) {
-                                totalApiCount += Number(callsPayload.count);
-                                dispTotalAdded = true;
-                            }
-                            apiSaleRaw = apiSaleRaw.concat(unwrapApiList(callsPayload));
-                            nextUrl = (callsPayload && typeof callsPayload.next === "string" && callsPayload.next.includes("east-3.calltools.io/api/calls")) ? callsPayload.next : null;
-                        }
-                        if (nextUrl) anyPartial = true;
-                    }
-                    lastCallsSaleApiAt = Date.now();
-                    const normalizedSales = apiSaleRaw.map(function (c) {
-                        return normalizeApiSaleCallRow(c, cachedUsersMap, cachedCampaignsMap, cachedFiltersMap, cachedQueuesMap, Date.now());
-                    }).filter(Boolean);
-                    patch.apiSaleCalls = normalizedSales;
-                    patch.apiSaleCallsRawCount = totalApiCount || normalizedSales.length;
-                    patch.lastRecentCallsAt = Date.now();
-                    // Merge into recentCallsFiltered so existing ingestion sees every verified today SALE call cleanly
-                    const storedSales = readStoredSalesFeed();
-                    const domRows = Array.isArray(storedSales.recentCallsFiltered) ? storedSales.recentCallsFiltered : (Array.isArray(storedSales.recentCalls) ? storedSales.recentCalls : []);
-                    const seenKeys = new Set();
-                    const merged = [];
-                    normalizedSales.concat(domRows).forEach(function (r) {
-                        if (!r) return;
-                        const k = r.callId ? ("id:" + r.callId) : ("c:" + (r.contactId || "") + "|" + (r.startTimeText || ""));
-                        if (seenKeys.has(k)) return;
-                        seenKeys.add(k);
-                        merged.push(r);
-                    });
-                    patch.recentCalls = merged.slice(0, 300);
-                    patch.recentCallsFiltered = merged.slice(0, 300);
-                    patch.recentCallsMeta = {
-                        hasSaleDispositionFilter: true,
-                        hasTodayOnlyFilter: true,
-                        totalResultsCount: totalApiCount || normalizedSales.length,
-                        partialPagination: anyPartial,
-                        source: "API_CALLS_SALE"
+                const agRowCapHit = apiRows.length > AGENT_ROW_CAP;
+                const agRetained = agRowCapHit ? apiRows.slice(0, AGENT_ROW_CAP) : apiRows;
+                const agPageGuardHit = Boolean(nextAgentUrl && agentPages >= AGENT_PAGE_LIMIT);
+                const agCountMismatch = (agCountDeclared !== null && agPagesOk && !agPageGuardHit && !agRowCapHit) ? (rawStatuses.length !== agCountDeclared) : false;
+                const agDoneAt = Date.now();
+                const agComp = evaluateFeedCompleteness({
+                    hasPaginationField: hasAgPagination,
+                    terminalNull: nextAgentUrl === null,
+                    allPagesOk: agPagesOk,
+                    pageGuardHit: agPageGuardHit,
+                    rowCapHit: agRowCapHit,
+                    countMismatch: agCountMismatch
+                });
+                if (agRetained.length > 0 || agComp === "COMPLETE") {
+                    patch.larAgents = agRetained;
+                    patch.lastLarAt = agDoneAt;
+                    patch.larObservedFromBg = false;
+                    patch.larAgentsMeta = {
+                        snapshotSeq: seq,
+                        source: "API_AGENTSTATUSES",
+                        fetchStartedAt: now,
+                        fetchCompletedAt: agDoneAt,
+                        pagesFetched: agentPages,
+                        pageLimit: AGENT_PAGE_LIMIT,
+                        nextPending: Boolean(nextAgentUrl),
+                        pageGuardHit: agPageGuardHit,
+                        rawCount: rawStatuses.length,
+                        retainedCount: agRetained.length,
+                        rowCapHit: agRowCapHit,
+                        countDeclared: agCountDeclared,
+                        countMismatch: agCountMismatch,
+                        completeness: agComp
                     };
-                } catch (eSales) {
-                    patch.apiSaleCallsError = String(eSales && eSales.message ? eSales.message : "calls sale fetch failed");
+                }
+                updateApiDomainCompleteness("agent_statuses", agComp, agDoneAt);
+            } else if (res.status === "rejected") {
+                const errMsg = String(res.error || (res.reason && res.reason.message) || "agentstatuses fetch failed");
+                const storedAg = readStoredSalesFeed();
+                const hasFreshAg = Boolean(storedAg && storedAg.lastLarAt && (Date.now() - Number(storedAg.lastLarAt)) < 60000);
+                const agErrs = apiDomainRegistry.agent_statuses ? Number(apiDomainRegistry.agent_statuses.consecutiveErrors || 0) : 2;
+                if (agErrs >= 2 || !hasFreshAg) {
+                    patch.larAgentsMeta = {
+                        snapshotSeq: seq,
+                        source: "API_AGENTSTATUSES",
+                        fetchStartedAt: now,
+                        fetchCompletedAt: Date.now(),
+                        completeness: "UNAVAILABLE",
+                        error: errMsg
+                    };
                 }
             }
-
-            if (Object.keys(patch).length > 0) {
-                persistSalesFeedPayload(patch, "live_phone_calls_api");
+            const pubStartAg = Date.now();
+            patch.apiFeedHealth = getApiFeedHealthSnapshot(pubStartAg);
+            if ((opts && opts.deferPersist) || _deferWorkforcePersist) {
+                return { ok: res.status === "fulfilled", patch: patch, seq: seq, startedAt: now, latencyMs: res.latencyMs || (Date.now() - now) };
             }
-            // Trigger fast per-call Live Filter Targeting telemetry without blocking on multi-page pass pagination
+            persistSalesFeedPayload(patch, "agent_statuses_api");
+            const pubMsAg = Math.max(0, Date.now() - pubStartAg);
             try {
-                pollLiveFilterCallsTelemetry(now, patch.apiSaleCalls || null).catch(function () {});
-            } catch (eLft) {}
-            return true;
+                const tl = Array.isArray(window.__CT_EAST3_API_TIMELINE__) ? window.__CT_EAST3_API_TIMELINE__ : [];
+                tl.push({ feedId: "agent_statuses", snapshotSeq: seq, requestStartedAt: now, completedAt: Date.now(), requestDurationMs: res.latencyMs || (Date.now() - now), publicationDurationMs: pubMsAg, completeness: (patch.larAgentsMeta && patch.larAgentsMeta.completeness) || "UNKNOWN" });
+                window.__CT_EAST3_API_TIMELINE__ = tl.slice(-20);
+            } catch (_) {}
+            return res.status === "fulfilled";
         } catch (err) {
             return false;
         } finally {
-            liveCallsApiInFlight = false;
+            agentStatusesOnlyInFlight = false;
         }
     }
 
+    let workforcePollInFlight = null;
+
+    async function pollReadOnlyWorkforceApi(forceNow) {
+        if (window.top !== window || isCallToolsLoginPage()) return false;
+        if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
+        if (workforcePollInFlight) {
+            const pendingResult = await workforcePollInFlight.catch(function () { return false; });
+            if (!forceNow) return pendingResult;
+        }
+        const now = Date.now();
+        // P1/P2/P3 supporting domains & campaigns run asynchronously without blocking P0 live feeds
+        pollReadOnlySupportingDomains(forceNow).catch(function () {});
+        pollCampaignStatusesApi(forceNow).catch(function () {});
+        const saleGapCheckMs = forceNow ? 15000 : CALLS_SALE_API_INTERVAL_MS;
+        if (!lastCallsSaleApiAt || (now - lastCallsSaleApiAt) >= saleGapCheckMs) {
+            pollReadOnlySalesAndTagsApi(forceNow).catch(function () {});
+        }
+        try { pollLiveFilterCallsTelemetry(now, null, Boolean(forceNow)).catch(function () {}); } catch (_) {}
+        // Poll Agent Statuses & Inbound Queues, then synchronize Live Phone Calls right after,
+        // and persist Agent Statuses + Live Phone Calls atomically to eliminate split-brain updates.
+        let agRes = null;
+        let lpcRes = null;
+        let iqOk = false;
+        let agentPolledOk = false;
+        const runLocked = (async function () {
+            _deferWorkforcePersist = true;
+            try {
+                const primaryResults = await Promise.allSettled([
+                    pollAgentStatusesApi(forceNow),
+                    pollLiveCallsApi(forceNow),
+                    pollInboundQueuesApi(forceNow)
+                ]);
+                agRes = (primaryResults[0] && primaryResults[0].status === "fulfilled") ? primaryResults[0].value : null;
+                lpcRes = (primaryResults[1] && primaryResults[1].status === "fulfilled") ? primaryResults[1].value : null;
+                iqOk = Boolean(primaryResults[2] && primaryResults[2].status === "fulfilled" && primaryResults[2].value === true);
+                agentPolledOk = Boolean(agRes === true || (agRes && agRes.ok));
+                if (!lpcRes) {
+                    lpcRes = await pollLiveCallsApi(Boolean(forceNow || agentPolledOk)).catch(function () { return null; });
+                }
+                const lpcOkNow = Boolean(lpcRes === true || (lpcRes && lpcRes.ok));
+                const agTsNow = (agRes && agRes.patch && agRes.patch.lastLarAt) ? Number(agRes.patch.lastLarAt) : 0;
+                const lpcTsNow = (lpcRes && lpcRes.patch && lpcRes.patch.livePhoneCallsAt) ? Number(lpcRes.patch.livePhoneCallsAt) : 0;
+                if (agentPolledOk && (!lpcOkNow || (agTsNow && lpcTsNow && Math.abs(agTsNow - lpcTsNow) > 2500))) {
+                    if (agTsNow && lpcTsNow && agTsNow < lpcTsNow) {
+                        const reSyncedAg = await pollAgentStatusesApi(true).catch(function () { return null; });
+                        if (reSyncedAg && (reSyncedAg === true || reSyncedAg.ok)) agRes = reSyncedAg;
+                    } else {
+                        const reSyncedLpc = await pollLiveCallsApi(true).catch(function () { return null; });
+                        if (reSyncedLpc && (reSyncedLpc === true || reSyncedLpc.ok)) lpcRes = reSyncedLpc;
+                    }
+                }
+            } finally {
+                _deferWorkforcePersist = false;
+            }
+        })();
+        workforcePollInFlight = runLocked;
+        try {
+            await runLocked;
+        } finally {
+            if (workforcePollInFlight === runLocked) workforcePollInFlight = null;
+        }
+        if (agRes || lpcRes) {
+            const agPatch = (agRes && typeof agRes === "object" && agRes.patch) ? agRes.patch : null;
+            const lpcPatch = (lpcRes && typeof lpcRes === "object" && lpcRes.patch) ? lpcRes.patch : null;
+            if (agPatch || lpcPatch) {
+                const unifiedSeq = ++nextFeedSnapshotSeq;
+                const unifiedPatch = Object.assign({}, agPatch || {}, lpcPatch || {}, {
+                    snapshotSeq: unifiedSeq,
+                    workforceBatchAt: Date.now(),
+                    apiFeedHealth: getApiFeedHealthSnapshot(Date.now())
+                });
+                if (unifiedPatch.larAgentsMeta) unifiedPatch.larAgentsMeta = Object.assign({}, unifiedPatch.larAgentsMeta, { snapshotSeq: unifiedSeq });
+                if (unifiedPatch.livePhoneCallsMeta) unifiedPatch.livePhoneCallsMeta = Object.assign({}, unifiedPatch.livePhoneCallsMeta, { snapshotSeq: unifiedSeq });
+                persistSalesFeedPayload(unifiedPatch, "workforce_atomic_api");
+                try {
+                    const tl = Array.isArray(window.__CT_EAST3_API_TIMELINE__) ? window.__CT_EAST3_API_TIMELINE__ : [];
+                    if (agRes && agPatch) {
+                        tl.push({ feedId: "agent_statuses", snapshotSeq: unifiedSeq, requestStartedAt: agRes.startedAt || now, completedAt: Date.now(), requestDurationMs: agRes.latencyMs || 0, publicationDurationMs: 0, completeness: (agPatch.larAgentsMeta && agPatch.larAgentsMeta.completeness) || "UNKNOWN" });
+                    }
+                    if (lpcRes && lpcPatch) {
+                        tl.push({ feedId: "live_calls", snapshotSeq: unifiedSeq, requestStartedAt: lpcRes.startedAt || now, completedAt: Date.now(), requestDurationMs: lpcRes.latencyMs || 0, publicationDurationMs: 0, completeness: (lpcPatch.livePhoneCallsMeta && lpcPatch.livePhoneCallsMeta.completeness) || "UNKNOWN" });
+                    }
+                    window.__CT_EAST3_API_TIMELINE__ = tl.slice(-20);
+                } catch (_) {}
+            }
+        }
+        const lpcOk = Boolean(lpcRes === true || (lpcRes && lpcRes.ok));
+        return Boolean(lpcOk || agentPolledOk || iqOk);
+    }
+
     const lftCallsCacheByFilter = new Map();
-    const lftCountsByFilter = {};
-    const lastApiFilterByCid = {};
-    let lftTransitionSeq = 0;
+    const lftCountsByFilter = (function () {
+        try {
+            const st = readStoredSalesFeed();
+            const map = (st && st.liveFilterApiByFilterId && typeof st.liveFilterApiByFilterId === "object") ? Object.assign({}, st.liveFilterApiByFilterId) : {};
+            if (st && st.liveFilterApiTelemetry && st.liveFilterApiTelemetry.filterId && !map[String(st.liveFilterApiTelemetry.filterId)]) {
+                map[String(st.liveFilterApiTelemetry.filterId)] = st.liveFilterApiTelemetry;
+            }
+            return map;
+        } catch (err) {
+            return {};
+        }
+    })();
+    let lastPolledPrimaryFid = "";
+    const API_FILTER_BASELINES_KEY = "ct_east3_api_filter_baselines_v1";
+    const API_TRANSITION_SEQ_KEY = "ct_east3_api_transition_seq_v1";
+    let lftTransitionSeq = (function () {
+        try { return Number(localStorage.getItem(API_TRANSITION_SEQ_KEY) || 0) || 0; } catch (_) { return 0; }
+    })();
+    function nextApiTransitionSeq() {
+        const nowFloor = Date.now() * 100;
+        lftTransitionSeq = Math.max(lftTransitionSeq + 1, nowFloor);
+        try { localStorage.setItem(API_TRANSITION_SEQ_KEY, String(lftTransitionSeq)); } catch (_) {}
+        return lftTransitionSeq;
+    }
+    const lastApiFilterByCid = (function () {
+        try {
+            const raw = JSON.parse(localStorage.getItem(API_FILTER_BASELINES_KEY) || "{}");
+            return (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+        } catch (_) { return {}; }
+    })();
+    function persistApiFilterBaselines() {
+        try { localStorage.setItem(API_FILTER_BASELINES_KEY, JSON.stringify(lastApiFilterByCid)); } catch (_) {}
+        {
+            const payload = {};
+            payload[API_FILTER_BASELINES_KEY] = lastApiFilterByCid;
+            payload[API_TRANSITION_SEQ_KEY] = lftTransitionSeq;
+            safeExtStorageSet(payload, "api_filter_baselines");
+        }
+    }
+    safeExtStorageGet([API_FILTER_BASELINES_KEY, API_TRANSITION_SEQ_KEY], function (items) {
+        if (!items) return;
+        if (items[API_TRANSITION_SEQ_KEY] && Number(items[API_TRANSITION_SEQ_KEY]) > lftTransitionSeq) {
+            lftTransitionSeq = Number(items[API_TRANSITION_SEQ_KEY]);
+        }
+        const storedBase = items[API_FILTER_BASELINES_KEY];
+        if (storedBase && typeof storedBase === "object") {
+            Object.keys(storedBase).forEach(function (cidKey) {
+                const inc = storedBase[cidKey];
+                const cur = lastApiFilterByCid[cidKey];
+                if (inc && (!cur || Number(inc.observedAt || inc.updatedAt || 0) > Number(cur.observedAt || cur.updatedAt || 0))) {
+                    lastApiFilterByCid[cidKey] = inc;
+                }
+            });
+        }
+    }, "api_filter_baselines_init");
     let lastLftApiAt = 0;
     let lastNextBestApiAt = 0;
     const NB_7D_CACHE_KEY = "ct_east3_nb_7d_cache_v1";
@@ -1508,67 +3422,397 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     let lftPagesInFlight = false;
     let lftNbInFlight = false;
 
+    let cachedInventoryMeta = null;
+
+    function classifyLftCallOutcome(c) {
+        const sd = String(c && c.system_disposition !== undefined && c.system_disposition !== null ? c.system_disposition : "").trim();
+        const sdLow = sd.toLowerCase();
+        if (/abandon/i.test(sdLow)) {
+            return { cat: "A", isTerminal: true, rawDisp: sd || null };
+        }
+        if (sd === "Answered Human Agentconnect" || (/^answered\s+human/i.test(sdLow) && !/abandon|no\s*agent/i.test(sdLow)) || (sdLow === "answered" && Boolean(c && c.app_user))) {
+            return { cat: "H", isTerminal: true, rawDisp: sd || null };
+        }
+        if (/^(?:answered\s*machine|machine|voicemail|amd)\b/i.test(sdLow)) {
+            return { cat: "M", isTerminal: true, rawDisp: sd || null };
+        }
+        if (/^(?:no\s*answer|noanswer|busy|failed|cancel|congestion|chanunavail|disconnected|operator|fax|dnc|do\s*not\s*call|blocked|rejected|time\s*out|timeout|unreachable|invalid\s*number|answered\s*no\s*agent|normal\s*clearing|originator\s*cancel|voicemail\s*drop|hung\s*up|hangup|ring\s*no\s*answer)\b/i.test(sdLow) || (sdLow === "answered" && !(c && c.app_user))) {
+            return { cat: "O", isTerminal: true, rawDisp: sd || null };
+        }
+        return { cat: "U", isTerminal: false, rawDisp: sd || null };
+    }
+
     function computePassesFromCompactCalls(callsById) {
         const timedCalls = [];
+        let hasExplicitPass = false;
         callsById.forEach(tc => {
-            if (tc && tc.ts > 0) timedCalls.push(tc);
-        });
-        timedCalls.sort((a, b) => a.ts - b.ts);
-        const passes = [];
-        if (timedCalls.length > 0) {
-            let cur = { passNumber: 1, startMs: timedCalls[0].ts, endMs: timedCalls[0].ts, dials: 0, humanConnects: 0, machineConnects: 0, totalConnected: 0, abandoned: 0 };
-            for (let i = 0; i < timedCalls.length; i++) {
-                const tc = timedCalls[i];
-                if (i > 0 && (tc.ts - cur.endMs) >= 5 * 60 * 1000) {
-                    passes.push(cur);
-                    cur = { passNumber: passes.length + 1, startMs: tc.ts, endMs: tc.ts, dials: 0, humanConnects: 0, machineConnects: 0, totalConnected: 0, abandoned: 0 };
-                }
-                cur.endMs = tc.ts;
-                cur.dials++;
-                if (tc.cat === "H") cur.humanConnects++;
-                if (tc.cat === "M") cur.machineConnects++;
-                if (tc.cat === "H" || tc.cat === "M") cur.totalConnected++;
-                if (tc.cat === "A") cur.abandoned++;
+            if (!tc) return;
+            if (tc.explicitPass !== null && tc.explicitPass !== undefined && Number.isFinite(Number(tc.explicitPass)) && Number(tc.explicitPass) > 0) {
+                hasExplicitPass = true;
             }
-            passes.push(cur);
+            if (tc.ts > 0) timedCalls.push(tc);
+        });
+        timedCalls.sort((a, b) => (a.ts - b.ts) || (a.id - b.id));
+        const passes = [];
+        if (timedCalls.length === 0) return { passes, method: "UNAVAILABLE" };
+
+        if (hasExplicitPass && timedCalls.every(tc => tc.explicitPass !== null && tc.explicitPass !== undefined)) {
+            const byPass = new Map();
+            timedCalls.forEach(tc => {
+                const pNum = Math.max(1, Math.trunc(Number(tc.explicitPass)));
+                if (!byPass.has(pNum)) {
+                    byPass.set(pNum, {
+                        passNumber: pNum,
+                        startMs: tc.ts,
+                        endMs: tc.ts,
+                        dials: 0,
+                        humanConnects: 0,
+                        machineConnects: 0,
+                        otherNoTalk: 0,
+                        unknownOutcomes: 0,
+                        totalConnected: 0,
+                        abandoned: 0
+                    });
+                }
+                const cur = byPass.get(pNum);
+                cur.startMs = Math.min(cur.startMs, tc.ts);
+                cur.endMs = Math.max(cur.endMs, tc.ts);
+                cur.dials++;
+                if (tc.cat === "H") { cur.humanConnects++; cur.totalConnected++; }
+                else if (tc.cat === "M") { cur.machineConnects++; cur.totalConnected++; }
+                else if (tc.cat === "A") { cur.abandoned++; }
+                else if (tc.cat === "O") { cur.otherNoTalk++; }
+                else { cur.unknownOutcomes++; }
+            });
+            return {
+                passes: Array.from(byPass.values()).sort((a, b) => a.passNumber - b.passNumber),
+                method: "API_PASS_FIELD"
+            };
         }
-        return passes;
+
+        let cur = {
+            passNumber: 1,
+            startMs: timedCalls[0].ts,
+            endMs: timedCalls[0].ts,
+            dials: 0,
+            humanConnects: 0,
+            machineConnects: 0,
+            otherNoTalk: 0,
+            unknownOutcomes: 0,
+            totalConnected: 0,
+            abandoned: 0
+        };
+        for (let i = 0; i < timedCalls.length; i++) {
+            const tc = timedCalls[i];
+            if (i > 0 && (tc.ts - cur.endMs) >= 5 * 60 * 1000) {
+                passes.push(cur);
+                cur = {
+                    passNumber: passes.length + 1,
+                    startMs: tc.ts,
+                    endMs: tc.ts,
+                    dials: 0,
+                    humanConnects: 0,
+                    machineConnects: 0,
+                    otherNoTalk: 0,
+                    unknownOutcomes: 0,
+                    totalConnected: 0,
+                    abandoned: 0
+                };
+            }
+            cur.endMs = Math.max(cur.endMs, tc.ts);
+            cur.dials++;
+            if (tc.cat === "H") { cur.humanConnects++; cur.totalConnected++; }
+            else if (tc.cat === "M") { cur.machineConnects++; cur.totalConnected++; }
+            else if (tc.cat === "A") { cur.abandoned++; }
+            else if (tc.cat === "O") { cur.otherNoTalk++; }
+            else { cur.unknownOutcomes++; }
+        }
+        passes.push(cur);
+        return { passes, method: "IDLE_GAP_5M" };
     }
 
     function compactApiCallRecord(c) {
-        const sd = String(c.system_disposition || "").trim();
-        let cat = "O";
-        if (/abandon/i.test(sd)) cat = "A";
-        else if (/^Answered Human/i.test(sd) || (sd === "Answered" && Boolean(c.app_user))) cat = "H";
-        else if (/^Answered Machine/i.test(sd)) cat = "M";
-        const ts = c.start ? Date.parse(c.start) : 0;
-        return { id: Number(c.id), ts, cat };
+        const cls = classifyLftCallOutcome(c);
+        const tsRaw = c && (c.start || c.created_on || c.created);
+        const tsParsed = tsRaw ? Date.parse(tsRaw) : 0;
+        const ts = Number.isFinite(tsParsed) && tsParsed > 0 ? tsParsed : 0;
+        const rawPass = c && (c.pass_number !== undefined && c.pass_number !== null ? c.pass_number : (c.pass !== undefined && c.pass !== null ? c.pass : (c.round !== undefined && c.round !== null ? c.round : null)));
+        const expPass = (rawPass !== null && Number.isFinite(Number(rawPass)) && Number(rawPass) > 0) ? Math.trunc(Number(rawPass)) : null;
+        return {
+            id: Number(c.id),
+            ts: ts,
+            contactId: (c && c.contact !== undefined && c.contact !== null && String(c.contact).trim() !== "") ? String(c.contact).trim() : null,
+            cat: cls.cat,
+            isTerminal: cls.isTerminal,
+            rawDisp: cls.cat === "U" ? cls.rawDisp : null,
+            explicitPass: expPass
+        };
     }
 
-    async function pollLiveFilterCallsTelemetry(now, recentSaleCalls) {
+    function summarizeCompactCallCache(fCache, apiDials, apiHuman, apiMachine, apiAbandoned) {
+        let h = 0, m = 0, o = 0, a = 0, u = 0;
+        const contactIds = new Set();
+        const callIds = new Set();
+        const unknownSlugs = {};
+        let minPendingId = Infinity;
+        const recentPendingCutoff = Date.now() - 180000;
+        fCache.callsById.forEach(tc => {
+            if (!tc) return;
+            callIds.add(String(tc.id));
+            if (tc.contactId) contactIds.add(tc.contactId);
+            if (tc.cat === "H") h++;
+            else if (tc.cat === "M") m++;
+            else if (tc.cat === "A") a++;
+            else if (tc.cat === "O") o++;
+            else {
+                u++;
+                if (tc.rawDisp) unknownSlugs[tc.rawDisp] = (unknownSlugs[tc.rawDisp] || 0) + 1;
+            }
+            if (!tc.isTerminal || (tc.ts > 0 && tc.ts >= recentPendingCutoff)) {
+                if (tc.id < minPendingId) minPendingId = tc.id;
+            }
+        });
+        const paginatedTotal = h + m + o + a + u;
+        const isFullyPaginated = Boolean(fCache.complete && !fCache.partial && !fCache.pageFailed && !fCache.loopDetected && !fCache.truncated);
+        const refDials = Number.isFinite(Number(apiDials)) ? Number(apiDials) : paginatedTotal;
+        const delta = paginatedTotal - refDials;
+        const tol = Math.max(5, Math.ceil(Math.max(1, refDials) * 0.002));
+        const hasBigDelta = refDials > 0 ? Math.abs(delta) > tol : paginatedTotal > tol;
+
+        let reconStatus = "AWAITING";
+        let reconReason = "Waiting for per-call log";
+        if (fCache.truncated) {
+            reconStatus = "TRUNCATED";
+            reconReason = "Pagination limit reached (" + paginatedTotal + " of " + refDials + " calls fetched)";
+        } else if (fCache.pageFailed || fCache.loopDetected) {
+            reconStatus = "PARTIAL";
+            reconReason = fCache.errorReason || ("Incomplete call log (" + paginatedTotal + " of " + refDials + " calls fetched)");
+        } else if (!isFullyPaginated) {
+            reconStatus = "PAGINATING";
+            reconReason = "Syncing per-call breakdown (" + paginatedTotal + " of " + refDials + " calls fetched)";
+        } else if (hasBigDelta) {
+            reconStatus = "DISCREPANCY";
+            reconReason = "Paginated log (" + paginatedTotal + ") differs from count endpoint (" + refDials + ") by " + (delta > 0 ? "+" : "") + delta + " calls";
+        } else {
+            reconStatus = "IN_SYNC";
+            reconReason = delta === 0
+                ? ("Matched (" + paginatedTotal + " / " + refDials + ")")
+                : ("Matched within active dial window (" + paginatedTotal + " / " + refDials + ", " + (delta > 0 ? "+" : "") + delta + " live)");
+        }
+
+        const effectiveComplete = Boolean(isFullyPaginated && reconStatus === "IN_SYNC");
+        const effDials = effectiveComplete ? paginatedTotal : refDials;
+        const effHuman = effectiveComplete ? h : (Number.isFinite(Number(apiHuman)) ? Number(apiHuman) : h);
+        const effMachine = effectiveComplete ? m : (Number.isFinite(Number(apiMachine)) ? Number(apiMachine) : m);
+        const effAbandoned = effectiveComplete ? a : (Number.isFinite(Number(apiAbandoned)) ? Number(apiAbandoned) : a);
+        const effOther = effectiveComplete ? o : null;
+        const effUnknown = effectiveComplete ? u : null;
+
+        return {
+            paginatedTotal,
+            apiDials: refDials,
+            dials: effDials,
+            human: effHuman,
+            machine: effMachine,
+            otherNoTalk: effOther,
+            abandoned: effAbandoned,
+            unknown: effUnknown,
+            perCallHuman: h,
+            perCallMachine: m,
+            perCallOther: o,
+            perCallAbandoned: a,
+            perCallUnknown: u,
+            delta,
+            tol,
+            effectiveComplete,
+            reconStatus,
+            reconReason,
+            unknownSlugs,
+            callIds,
+            contactIds,
+            minPendingId: Number.isFinite(minPendingId) ? minPendingId : null
+        };
+    }
+
+    function publishLftMemoryCohort(fid, nyDate, obsAt, summary) {
+        try {
+            if (typeof window === "undefined") return;
+            if (!window.__CT_EAST3_LFT_COHORTS__) window.__CT_EAST3_LFT_COHORTS__ = Object.create(null);
+            window.__CT_EAST3_LFT_COHORTS__[String(fid)] = {
+                filterId: String(fid),
+                nyDate: nyDate,
+                observedAt: obsAt,
+                complete: Boolean(summary && summary.effectiveComplete),
+                totalCalls: summary ? summary.paginatedTotal : 0,
+                callIds: summary ? summary.callIds : new Set(),
+                contactIds: summary ? summary.contactIds : new Set()
+            };
+        } catch (_) {}
+    }
+
+    function computeLftWilsonLcb(human, dials, z = 1.96) {
+        if (!Number.isFinite(dials) || dials <= 0 || !Number.isFinite(human) || human < 0 || human > dials) return null;
+        const p = human / dials;
+        const z2 = z * z;
+        const denom = 1 + z2 / dials;
+        const center = p + z2 / (2 * dials);
+        const radius = z * Math.sqrt((p * (1 - p) + z2 / (4 * dials)) / dials);
+        return Math.max(0, ((center - radius) / denom) * 100);
+    }
+
+    async function pollLiveFilterCallsTelemetry(now, recentSaleCalls, forceRefresh) {
         if (lftApiInFlight) return;
-        if (lastLftApiAt && (now - lastLftApiAt) < 10000) return;
+        const campList = Array.isArray(cachedCampaignRows) ? cachedCampaignRows : [];
+        const activeCamps = campList.filter(c => c && (c.active === true || c.__operational === true || /running|active/i.test(String(c.state || ""))));
+        const targetCamps = (activeCamps.length > 0 ? activeCamps : (campList[0] ? [campList[0]] : [])).slice(0, 4);
+        const primaryCamp = targetCamps[0] || null;
+        const cid = primaryCamp && (primaryCamp.rawId || primaryCamp.id) ? String(primaryCamp.rawId || primaryCamp.id).replace(/[^0-9]/g, "") : "1716";
+        if (!cid) return;
+        const primaryFidHint = primaryCamp && primaryCamp.liveFilterId ? String(primaryCamp.liveFilterId).trim() : "";
+        const filterSwitched = Boolean(primaryFidHint && (primaryFidHint !== lastPolledPrimaryFid || !lftCountsByFilter[primaryFidHint]));
+        if (!filterSwitched && lastLftApiAt && (now - lastLftApiAt) < (forceRefresh ? 4000 : 10000)) return;
         lftApiInFlight = true;
         lastLftApiAt = now;
         try {
-            const campList = (window.CTParser && window.CTParser.readCampaigns) ? window.CTParser.readCampaigns(document) : [];
-            const activeCamp = campList.find(c => c && (c.active === true || c.__operational === true || /running|active/i.test(String(c.state || "")))) || campList[0] || null;
-            const cid = activeCamp && (activeCamp.rawId || activeCamp.id) ? String(activeCamp.rawId || activeCamp.id).replace(/[^0-9]/g, "") : "1716";
-            if (!cid) return;
+            if (targetCamps.length > 1) {
+                for (let ecIdx = 1; ecIdx < targetCamps.length; ecIdx++) {
+                    if (globalCallsRateLimitUntil > Date.now()) break;
+                    const extraCamp = targetCamps[ecIdx];
+                    const ecid = (extraCamp && (extraCamp.rawId || extraCamp.id)) ? String(extraCamp.rawId || extraCamp.id).replace(/[^0-9]/g, "") : "";
+                    if (!ecid) continue;
+                    try {
+                        const edet = await readOnlyJsonGet("https://east-3.calltools.io/api/campaigns/" + encodeURIComponent(ecid) + "/");
+                        const efid = (edet && edet.live_filter !== undefined && edet.live_filter !== null) ? String(edet.live_filter).trim() : "";
+                        if (!efid) continue;
+                        cachedCampaignDetailsById[ecid] = edet;
+                        const existingEx = lftCountsByFilter[efid];
+                        if (!existingEx || (Date.now() - Number(existingEx.observedAt || 0)) >= 30000) {
+                            const ecBase = "https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(efid) + "&start__date_local_today=true&page_size=1";
+                            const edLf = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(efid) + "/").catch(() => null);
+                            const edD = await readOnlyJsonGet(ecBase);
+                            const dCnt = Number(edD && edD.count ? edD.count : 0);
+                            const edH = dCnt > 0 ? await readOnlyJsonGet(ecBase + "&system_disposition=Answered+Human+Agentconnect") : null;
+                            const edM = dCnt > 0 ? await readOnlyJsonGet(ecBase + "&system_disposition=Answered+Machine") : null;
+                            const edA = dCnt > 0 ? await readOnlyJsonGet(ecBase + "&system_disposition=Answered+Human+Abandoned") : null;
+                            const hCnt = Number(edH && edH.count ? edH.count : 0);
+                            const mCnt = Number(edM && edM.count ? edM.count : 0);
+                            const aCnt = Number(edA && edA.count ? edA.count : 0);
+                            lftCountsByFilter[efid] = Object.assign({}, existingEx || {}, {
+                                campaignId: ecid,
+                                campaignName: edet.name || "",
+                                filterId: efid,
+                                filterName: (edLf && edLf.name) ? String(edLf.name).trim() : ((cachedFiltersMap && cachedFiltersMap[efid]) || (existingEx && existingEx.filterName) || ("Filter #" + efid)),
+                                filterCount: (edLf && edLf.count !== undefined && edLf.count !== null) ? Math.max(0, Number(edLf.count)) : (existingEx ? existingEx.filterCount : null),
+                                isComplete: Boolean(existingEx && existingEx.passesComplete),
+                                dials: dCnt,
+                                humanConnects: hCnt,
+                                machineConnects: mCnt,
+                                connectedTotal: hCnt + mCnt,
+                                abandoned: aCnt,
+                                observedAt: Date.now(),
+                                source: "API_CALLS_LIVE_FILTER"
+                            });
+                        }
+                    } catch (eExtra) {
+                        if (eExtra && (eExtra.httpStatus === 401 || eExtra.httpStatus === 429 || eExtra.errorCategory === "AUTH" || eExtra.errorCategory === "RATE_LIMIT")) break;
+                    }
+                }
+            }
             const campDetail = await readOnlyJsonGet("https://east-3.calltools.io/api/campaigns/" + encodeURIComponent(cid) + "/");
-            const fid = campDetail && campDetail.live_filter ? String(campDetail.live_filter) : "";
-            if (!fid) return;
+            if (!campDetail || typeof campDetail !== "object") return;
+            if (campDetail.id !== undefined && campDetail.id !== null && String(campDetail.id).trim() !== cid) return;
+            cachedCampaignDetailsById[cid] = campDetail;
+
+            const fid = (campDetail.live_filter !== undefined && campDetail.live_filter !== null) ? String(campDetail.live_filter).trim() : "";
+            if (fid) lastPolledPrimaryFid = fid;
+            if (!fid) {
+                const fastObservedAt = Date.now();
+                const prevApiState = lastApiFilterByCid[cid] || null;
+                const obsSeq = nextApiTransitionSeq();
+                if (prevApiState && ((prevApiState.observedAt && fastObservedAt < Number(prevApiState.observedAt)) || (prevApiState.snapshotSeq && obsSeq <= Number(prevApiState.snapshotSeq)))) {
+                    return;
+                }
+                if (prevApiState && prevApiState.verified && prevApiState.fid) {
+                    let prevLfDetail = null;
+                    try {
+                        const pRes = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(prevApiState.fid) + "/");
+                        if (pRes && (pRes.id === undefined || pRes.id === null || String(pRes.id).trim() === String(prevApiState.fid))) {
+                            prevLfDetail = pRes;
+                        }
+                    } catch (_) {}
+                    const prevName = (prevLfDetail && prevLfDetail.name) ? String(prevLfDetail.name) : (prevApiState.fname || (cachedFiltersMap && cachedFiltersMap[prevApiState.fid]) || ("Filter #" + prevApiState.fid));
+                    const prevCount = (prevLfDetail && prevLfDetail.count !== undefined && prevLfDetail.count !== null) ? Number(prevLfDetail.count) : prevApiState.availCount;
+                    const removalTransition = {
+                        seq: obsSeq,
+                        snapshotSeq: obsSeq,
+                        campaignId: cid,
+                        campaignName: campDetail.name || ("Campaign #" + cid),
+                        previousFilterId: prevApiState.fid,
+                        previousFilterName: prevName,
+                        previousCount: prevCount,
+                        currentFilterId: null,
+                        currentFilterName: "None",
+                        currentCount: null,
+                        timestamp: fastObservedAt,
+                        observedAt: fastObservedAt,
+                        source: "API_CAMPAIGNS",
+                        verificationState: "VERIFIED"
+                    };
+                    lastApiFilterByCid[cid] = {
+                        campaignId: cid,
+                        fid: "",
+                        filterId: null,
+                        fname: "None",
+                        availCount: null,
+                        ignoreTzCount: null,
+                        snapshotSeq: obsSeq,
+                        observedAt: fastObservedAt,
+                        updatedAt: fastObservedAt,
+                        source: "API_CAMPAIGNS",
+                        verified: true
+                    };
+                    persistApiFilterBaselines();
+                    const storedForRemoval = readStoredSalesFeed();
+                    const existingRemTrans = Array.isArray(storedForRemoval.recentApiTransitions) ? storedForRemoval.recentApiTransitions.slice(-24) : [];
+                    existingRemTrans.push(removalTransition);
+                    persistSalesFeedPayload({
+                        campaignLiveFilterApi: {
+                            campaignId: cid,
+                            campaignName: campDetail.name || "",
+                            filterId: null,
+                            filterName: null,
+                            filterCount: null,
+                            ignoreTimeZoneCount: null,
+                            snapshotSeq: obsSeq,
+                            verificationState: "VERIFIED",
+                            observedAt: fastObservedAt
+                        },
+                        recentApiTransitions: existingRemTrans.slice(-25)
+                    }, "api_calls_live_filter_fast");
+                }
+                return;
+            }
 
             let lfDetail = null;
             try {
-                lfDetail = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(fid) + "/");
+                const lfRes = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(fid) + "/");
+                const lfCand = (lfRes && typeof lfRes === "object" && Array.isArray(lfRes.results) && lfRes.id === undefined)
+                    ? lfRes.results.find(x => x && String(x.id) === fid)
+                    : lfRes;
+                if (lfCand && typeof lfCand === "object" && (lfCand.id === undefined || lfCand.id === null || String(lfCand.id).trim() === fid)) {
+                    lfDetail = lfCand;
+                }
             } catch (eLf) {}
-            const fname = (lfDetail && lfDetail.name) ? String(lfDetail.name) : ((cachedFiltersMap && cachedFiltersMap[fid]) ? cachedFiltersMap[fid] : "");
-            const availCount = (lfDetail && lfDetail.count !== undefined && lfDetail.count !== null) ? Number(lfDetail.count) : null;
-            const ignoreTzCount = (lfDetail && lfDetail.ignore_time_zone_count !== undefined && lfDetail.ignore_time_zone_count !== null)
-                ? Number(lfDetail.ignore_time_zone_count)
-                : ((lfDetail && lfDetail.contacts !== undefined && lfDetail.contacts !== null) ? Number(lfDetail.contacts) : null);
+            if (!lfDetail) return;
+
+            const fname = lfDetail.name ? String(lfDetail.name).trim() : ((cachedFiltersMap && cachedFiltersMap[fid]) ? String(cachedFiltersMap[fid]).trim() : "");
+            if (!fname) return;
+            const availCount = (lfDetail.count !== undefined && lfDetail.count !== null && Number.isFinite(Number(lfDetail.count))) ? Math.max(0, Number(lfDetail.count)) : null;
+            const ignoreTzCount = (lfDetail.ignore_time_zone_count !== undefined && lfDetail.ignore_time_zone_count !== null && Number.isFinite(Number(lfDetail.ignore_time_zone_count)))
+                ? Math.max(0, Number(lfDetail.ignore_time_zone_count))
+                : ((lfDetail.contacts !== undefined && lfDetail.contacts !== null && Number.isFinite(Number(lfDetail.contacts))) ? Math.max(0, Number(lfDetail.contacts)) : null);
             const fastObservedAt = Date.now();
+            const obsSeq = nextApiTransitionSeq();
             if (fname) {
                 if (!cachedFiltersMap) cachedFiltersMap = {};
                 cachedFiltersMap[fid] = fname;
@@ -1579,7 +3823,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                     inv.items[fid] = Object.assign({}, prevEx, {
                         id: fid,
                         name: fname,
-                        active: lfDetail ? (lfDetail.active !== false) : true,
+                        active: lfDetail.active !== false,
                         count: availCount !== null ? availCount : prevEx.count,
                         totalCount: ignoreTzCount !== null ? ignoreTzCount : prevEx.totalCount,
                         observedAt: fastObservedAt,
@@ -1590,52 +3834,193 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 } catch (eInv) {}
             }
 
-            // Detect authoritative campaign filter switch immediately without waiting for DOM table lag
             const prevApiState = lastApiFilterByCid[cid] || null;
+            if (prevApiState && ((prevApiState.observedAt && fastObservedAt < Number(prevApiState.observedAt)) || (prevApiState.snapshotSeq && obsSeq <= Number(prevApiState.snapshotSeq)))) {
+                return;
+            }
             let newTransition = null;
-            if (!prevApiState) {
-                lastApiFilterByCid[cid] = { fid, fname, availCount, updatedAt: fastObservedAt };
-            } else if (prevApiState.fid !== fid) {
+            if (!prevApiState || !prevApiState.verified) {
+                lastApiFilterByCid[cid] = {
+                    campaignId: cid,
+                    fid,
+                    filterId: fid,
+                    fname,
+                    availCount,
+                    ignoreTzCount,
+                    snapshotSeq: obsSeq,
+                    observedAt: fastObservedAt,
+                    updatedAt: fastObservedAt,
+                    source: "API_CAMPAIGNS",
+                    verified: true
+                };
+                persistApiFilterBaselines();
+            } else if (String(prevApiState.fid || "") !== fid) {
                 let prevLfDetail = null;
                 if (prevApiState.fid) {
-                    try { prevLfDetail = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(prevApiState.fid) + "/"); } catch (eP) {}
+                    try {
+                        const pRes = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/" + encodeURIComponent(prevApiState.fid) + "/");
+                        if (pRes && (pRes.id === undefined || pRes.id === null || String(pRes.id).trim() === String(prevApiState.fid))) {
+                            prevLfDetail = pRes;
+                        }
+                    } catch (eP) {}
                 }
-                const prevName = (prevLfDetail && prevLfDetail.name) ? String(prevLfDetail.name) : (prevApiState.fname || (cachedFiltersMap && cachedFiltersMap[prevApiState.fid]) || ("Filter #" + prevApiState.fid));
-                const prevCount = (prevLfDetail && prevLfDetail.count !== undefined && prevLfDetail.count !== null) ? Number(prevLfDetail.count) : prevApiState.availCount;
-                lftTransitionSeq++;
+                const prevName = prevApiState.fid
+                    ? ((prevLfDetail && prevLfDetail.name) ? String(prevLfDetail.name).trim() : (prevApiState.fname || (cachedFiltersMap && cachedFiltersMap[prevApiState.fid]) || ("Filter #" + prevApiState.fid)))
+                    : "None";
+                const prevCount = prevApiState.fid
+                    ? ((prevLfDetail && prevLfDetail.count !== undefined && prevLfDetail.count !== null) ? Number(prevLfDetail.count) : prevApiState.availCount)
+                    : null;
                 newTransition = {
-                    seq: fastObservedAt * 100 + (lftTransitionSeq % 100),
+                    seq: obsSeq,
+                    snapshotSeq: obsSeq,
                     campaignId: cid,
                     campaignName: campDetail.name || ("Campaign #" + cid),
-                    previousFilterId: prevApiState.fid,
+                    previousFilterId: prevApiState.fid || null,
                     previousFilterName: prevName,
                     previousCount: prevCount,
                     currentFilterId: fid,
                     currentFilterName: fname || ("Filter #" + fid),
                     currentCount: availCount,
+                    timestamp: fastObservedAt,
                     observedAt: fastObservedAt,
-                    source: "API_CAMPAIGNS"
+                    source: "API_CAMPAIGNS",
+                    verificationState: "VERIFIED"
                 };
-                lastApiFilterByCid[cid] = { fid, fname, availCount, updatedAt: fastObservedAt };
+                lastApiFilterByCid[cid] = {
+                    campaignId: cid,
+                    fid,
+                    filterId: fid,
+                    fname,
+                    availCount,
+                    ignoreTzCount,
+                    snapshotSeq: obsSeq,
+                    observedAt: fastObservedAt,
+                    updatedAt: fastObservedAt,
+                    source: "API_CAMPAIGNS",
+                    verified: true
+                };
+                persistApiFilterBaselines();
             } else {
+                lastApiFilterByCid[cid].campaignId = cid;
+                lastApiFilterByCid[cid].filterId = fid;
                 lastApiFilterByCid[cid].fname = fname || prevApiState.fname;
                 if (availCount !== null) lastApiFilterByCid[cid].availCount = availCount;
+                if (ignoreTzCount !== null) lastApiFilterByCid[cid].ignoreTzCount = ignoreTzCount;
+                lastApiFilterByCid[cid].snapshotSeq = obsSeq;
+                lastApiFilterByCid[cid].observedAt = fastObservedAt;
                 lastApiFilterByCid[cid].updatedAt = fastObservedAt;
+                lastApiFilterByCid[cid].verified = true;
+                persistApiFilterBaselines();
+            }
+            if (newTransition) {
+                const storedEarly = readStoredSalesFeed();
+                const earlyTransitions = Array.isArray(storedEarly.recentApiTransitions) ? storedEarly.recentApiTransitions.slice(-24) : [];
+                const lastEarlyTr = earlyTransitions[earlyTransitions.length - 1];
+                const isDupEarly = lastEarlyTr &&
+                    String(lastEarlyTr.campaignId || "") === String(newTransition.campaignId || "") &&
+                    String(lastEarlyTr.previousFilterId || "") === String(newTransition.previousFilterId || "") &&
+                    String(lastEarlyTr.currentFilterId || "") === String(newTransition.currentFilterId || "") &&
+                    Math.abs(Number(newTransition.observedAt || 0) - Number(lastEarlyTr.observedAt || 0)) < 15000;
+                if (!isDupEarly) earlyTransitions.push(newTransition);
+                persistSalesFeedPayload({
+                    campaignLiveFilterApi: {
+                        campaignId: cid,
+                        campaignName: campDetail.name || "",
+                        filterId: fid,
+                        filterName: fname,
+                        filterCount: availCount,
+                        ignoreTimeZoneCount: ignoreTzCount,
+                        observedAt: fastObservedAt
+                    },
+                    recentApiTransitions: earlyTransitions.slice(-25)
+                }, "api_campaigns_live_filter");
             }
 
-            // Phase 1 (<350ms): Fast exact CallTools /api/calls/ count queries — never gated on full page download or Next Best fan-out
+            // Phase 1: Paced authoritative /api/calls/ count queries for Today (plus 7D baseline every 5m)
             const countBase = "https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__date_local_today=true&page_size=1";
-            const [dCountRes, hCountRes, mCountRes, aCountRes] = await Promise.all([
-                readOnlyJsonGet(countBase),
-                readOnlyJsonGet(countBase + "&system_disposition=Answered+Human+Agentconnect"),
-                readOnlyJsonGet(countBase + "&system_disposition=Answered+Machine"),
-                readOnlyJsonGet(countBase + "&system_disposition=Answered+Human+Abandoned")
-            ]);
+            const since7dIsoCur = new Date(Date.now() - 7 * 86400 * 1000).toISOString().slice(0, 19) + "Z";
+            const cachedCur7d = cachedNb7dByFilter[fid];
+            const needCur7d = forceRefresh || !cachedCur7d || (Date.now() - Number(cachedCur7d.ts || 0)) >= 300000;
+            const nyDateCurCheck = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+            const existingFCache = lftCallsCacheByFilter.get(fid);
+            let dCountRes = null, hCountRes = null, mCountRes = null, aCountRes = null;
+            let p1PartialErr = null;
+            try {
+                dCountRes = await readOnlyJsonGet(countBase);
+                const dNowTmp = Number(dCountRes && dCountRes.count ? dCountRes.count : 0);
+                const prevCountsRec = lftCountsByFilter[fid];
+                const canReuseRecentCounts = Boolean(
+                    !forceRefresh &&
+                    prevCountsRec &&
+                    prevCountsRec.observedAt &&
+                    (Date.now() - Number(prevCountsRec.observedAt || 0)) < 45000 &&
+                    Math.abs(Number(prevCountsRec.dials || 0) - dNowTmp) <= Math.max(25, Math.ceil(dNowTmp * 0.02))
+                );
+                const canReuseCachedDisps = canReuseRecentCounts || Boolean(
+                    !forceRefresh &&
+                    existingFCache &&
+                    existingFCache.nyDate === nyDateCurCheck &&
+                    existingFCache.complete &&
+                    existingFCache.callsById &&
+                    Math.abs(existingFCache.callsById.size - dNowTmp) <= Math.max(25, Math.ceil(dNowTmp * 0.01)) &&
+                    lftCountsByFilter[fid] &&
+                    (Date.now() - Number(lftCountsByFilter[fid].observedAt || 0)) < 60000
+                );
+                if (dNowTmp > 0 && !canReuseCachedDisps) {
+                    hCountRes = await readOnlyJsonGet(countBase + "&system_disposition=Answered+Human+Agentconnect");
+                    mCountRes = await readOnlyJsonGet(countBase + "&system_disposition=Answered+Machine");
+                    aCountRes = await readOnlyJsonGet(countBase + "&system_disposition=Answered+Human+Abandoned");
+                }
+            } catch (p1Err) {
+                p1PartialErr = p1Err;
+                const hasExistingValidCounts = Boolean(lftCountsByFilter[fid] && Number(lftCountsByFilter[fid].dials || 0) > 0);
+                if (!dCountRes || dCountRes.count === undefined || dCountRes.count === null || hasExistingValidCounts) {
+                    const errStatus = p1Err && p1Err.httpStatus ? Number(p1Err.httpStatus) : null;
+                    persistSalesFeedPayload({
+                        liveFilterApiError: {
+                            filterId: fid,
+                            campaignId: cid,
+                            httpStatus: errStatus,
+                            errorCategory: (p1Err && p1Err.errorCategory) || "API_ERROR",
+                            message: String(p1Err && p1Err.message ? p1Err.message : "Failed to fetch /api/calls/ live filter counts"),
+                            failedAt: Date.now()
+                        }
+                    }, "api_calls_live_filter_error");
+                    return;
+                }
+            }
             const dials = Number(dCountRes && dCountRes.count ? dCountRes.count : 0);
-            const humanConnects = Number(hCountRes && hCountRes.count ? hCountRes.count : 0);
-            const machineConnects = Number(mCountRes && mCountRes.count ? mCountRes.count : 0);
-            const abandoned = Number(aCountRes && aCountRes.count ? aCountRes.count : 0);
-            const connectedTotal = humanConnects + machineConnects;
+            const cachedPreSum = (existingFCache && existingFCache.complete) ? summarizeCompactCallCache(existingFCache, dials, null, null, null) : null;
+            const prevLftRec = lftCountsByFilter[fid];
+            const humanConnects = hCountRes ? Number(hCountRes.count || 0) : (dials === 0 ? 0 : (cachedPreSum ? Number(cachedPreSum.human || 0) : (prevLftRec && prevLftRec.humanConnects != null ? Number(prevLftRec.humanConnects) : 0)));
+            const machineConnects = mCountRes ? Number(mCountRes.count || 0) : (dials === 0 ? 0 : (cachedPreSum ? Number(cachedPreSum.machine || 0) : (prevLftRec && prevLftRec.machineConnects != null ? Number(prevLftRec.machineConnects) : 0)));
+            const abandoned = aCountRes ? Number(aCountRes.count || 0) : (dials === 0 ? 0 : (cachedPreSum ? Number(cachedPreSum.abandoned || 0) : (prevLftRec && prevLftRec.abandoned != null ? Number(prevLftRec.abandoned) : 0)));
+
+            if (needCur7d && globalCallsRateLimitUntil <= Date.now()) {
+                try {
+                    const d7C = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__gte=" + encodeURIComponent(since7dIsoCur) + "&page_size=1");
+                    const d7TotalCur = Number(d7C && d7C.count ? d7C.count : 0);
+                    const h7C = d7TotalCur > 0
+                        ? await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__gte=" + encodeURIComponent(since7dIsoCur) + "&system_disposition=Answered+Human+Agentconnect&page_size=1")
+                        : null;
+                    cachedNb7dByFilter[fid] = {
+                        dials: d7TotalCur,
+                        humanConnects: h7C ? Number(h7C.count || 0) : 0,
+                        sales: 0,
+                        ts: Date.now()
+                    };
+                    try { localStorage.setItem(NB_7D_CACHE_KEY, JSON.stringify(cachedNb7dByFilter)); } catch (_) {}
+                } catch (_) {}
+            }
+            const cur7dData = cachedNb7dByFilter[fid] ? {
+                filterId: fid,
+                filterName: fname,
+                dials: Number(cachedNb7dByFilter[fid].dials || 0),
+                humanConnects: Number(cachedNb7dByFilter[fid].humanConnects || 0),
+                connectRate: cachedNb7dByFilter[fid].dials > 0 ? (Number(cachedNb7dByFilter[fid].humanConnects || 0) / Number(cachedNb7dByFilter[fid].dials)) * 100 : null,
+                wilsonLcb: computeLftWilsonLcb(Number(cachedNb7dByFilter[fid].humanConnects || 0), Number(cachedNb7dByFilter[fid].dials || 0)),
+                observedAt: cachedNb7dByFilter[fid].ts || fastObservedAt
+            } : null;
 
             const storedForSales = readStoredSalesFeed();
             const saleListForNb = Array.isArray(recentSaleCalls) ? recentSaleCalls : (Array.isArray(storedForSales.apiSaleCalls) ? storedForSales.apiSaleCalls : []);
@@ -1650,11 +4035,30 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             const nyDateStr = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
             let fCache = lftCallsCacheByFilter.get(fid);
             if (!fCache || fCache.nyDate !== nyDateStr) {
-                fCache = { nyDate: nyDateStr, callsById: new Map(), maxId: 0, complete: false, passes: [] };
+                fCache = {
+                    nyDate: nyDateStr,
+                    callsById: new Map(),
+                    maxId: 0,
+                    complete: false,
+                    partial: false,
+                    truncated: false,
+                    pageFailed: false,
+                    loopDetected: false,
+                    errorReason: null,
+                    pagesFetched: 0,
+                    expectedTotalCount: dials,
+                    lastFullRebuildAt: 0,
+                    passes: [],
+                    passMethod: "UNAVAILABLE"
+                };
                 lftCallsCacheByFilter.set(fid, fCache);
             }
+            fCache.expectedTotalCount = dials;
 
             const fastSnapshotAt = Date.now();
+            const preSummary = summarizeCompactCallCache(fCache, dials, humanConnects, machineConnects, abandoned);
+            const fastComplete = Boolean(dials === 0 || preSummary.effectiveComplete);
+            publishLftMemoryCohort(fid, nyDateStr, fastSnapshotAt, preSummary);
             const fastObj = {
                 campaignId: cid,
                 campaignName: campDetail.name || "",
@@ -1662,23 +4066,62 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 filterName: fname,
                 filterCount: availCount,
                 ignoreTimeZoneCount: ignoreTzCount,
-                isComplete: true,
-                passesComplete: Boolean(fCache.complete),
-                dials,
-                humanConnects,
-                machineConnects,
-                connectedTotal,
-                abandoned,
+                isComplete: fastComplete,
+                passesComplete: fastComplete,
+                passesPartial: Boolean(dials > 0 && !fastComplete),
+                dials: preSummary.dials,
+                humanConnects: preSummary.human,
+                machineConnects: preSummary.machine,
+                otherNoTalk: preSummary.otherNoTalk,
+                unknownOutcomes: preSummary.unknown,
+                connectedTotal: (preSummary.human || 0) + (preSummary.machine || 0),
+                abandoned: preSummary.abandoned,
+                outcomes: {
+                    total: preSummary.dials,
+                    paginatedTotal: preSummary.paginatedTotal,
+                    apiDials: preSummary.apiDials,
+                    human: preSummary.human,
+                    machine: preSummary.machine,
+                    otherNoTalk: preSummary.otherNoTalk,
+                    abandoned: preSummary.abandoned,
+                    unknown: preSummary.unknown,
+                    unknownSlugs: preSummary.unknownSlugs
+                },
+                reconciliation: {
+                    status: dials === 0 ? "IN_SYNC" : preSummary.reconStatus,
+                    reason: dials === 0 ? "Matched (0 / 0)" : preSummary.reconReason,
+                    paginatedTotal: preSummary.paginatedTotal,
+                    apiDials: preSummary.apiDials,
+                    delta: preSummary.delta,
+                    tolerance: preSummary.tol,
+                    pagesFetched: fCache.pagesFetched || 0
+                },
+                cohortStats: {
+                    complete: fastComplete,
+                    totalCallIds: preSummary.callIds.size,
+                    uniqueContacts: preSummary.contactIds.size,
+                    observedAt: fastSnapshotAt
+                },
+                passSegmentationMethod: fCache.passMethod || "UNAVAILABLE",
                 passes: fCache.passes || [],
+                currentFilter7d: cur7dData,
                 nextBestFilters: cachedNextBestFilters,
+                inventoryMeta: cachedInventoryMeta,
                 observedAt: fastSnapshotAt,
                 source: "API_CALLS_LIVE_FILTER"
             };
 
-            // Immediately persist verified Phase 1 counts & transitions (<400ms from poll start!)
             lftCountsByFilter[fid] = fastObj;
             const existingTransitions = Array.isArray(storedForSales.recentApiTransitions) ? storedForSales.recentApiTransitions.slice(-24) : [];
-            if (newTransition) existingTransitions.push(newTransition);
+            if (newTransition) {
+                const lastTr = existingTransitions[existingTransitions.length - 1];
+                const isDupTr = lastTr &&
+                    String(lastTr.campaignId || "") === String(newTransition.campaignId || "") &&
+                    String(lastTr.previousFilterId || "") === String(newTransition.previousFilterId || "") &&
+                    String(lastTr.currentFilterId || "") === String(newTransition.currentFilterId || "") &&
+                    Math.abs(Number(newTransition.observedAt || 0) - Number(lastTr.observedAt || 0)) < 15000;
+                if (!isDupTr) existingTransitions.push(newTransition);
+            }
             persistSalesFeedPayload({
                 campaignLiveFilterApi: {
                     campaignId: cid,
@@ -1691,11 +4134,20 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 },
                 recentApiTransitions: existingTransitions.slice(-25),
                 liveFilterApiTelemetry: lftCountsByFilter[fid],
-                liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter)
+                liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter),
+                liveFilterApiError: p1PartialErr ? {
+                    filterId: fid,
+                    campaignId: cid,
+                    httpStatus: p1PartialErr.httpStatus ? Number(p1PartialErr.httpStatus) : null,
+                    errorCategory: p1PartialErr.errorCategory || "API_ERROR",
+                    message: String(p1PartialErr.message || "Partial /api/calls/ live filter counts"),
+                    failedAt: Date.now()
+                } : null
             }, "api_calls_live_filter_fast");
 
-            // Background Next Best Filters scan (Active Live Filters API + Today & 7D /api/calls/ + Sales + Leads)
-            if (!lftNbInFlight && (!lastNextBestApiAt || (Date.now() - lastNextBestApiAt) >= 45000)) {
+            // Background Comparable Filter Scan (paused while active filter pagination is incomplete or rate-limited)
+            const activeFilterComplete = Boolean((lftCountsByFilter[fid] && lftCountsByFilter[fid].isComplete) || dials === 0);
+            if (!lftNbInFlight && activeFilterComplete && calls429Consecutive === 0 && globalCallsRateLimitUntil <= Date.now() && (!lastNextBestApiAt || (Date.now() - lastNextBestApiAt) >= (forceRefresh ? 30000 : 300000))) {
                 lftNbInFlight = true;
                 (async function () {
                     try {
@@ -1703,11 +4155,60 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                         try { invRaw = JSON.parse(localStorage.getItem(LIVE_FILTERS_INVENTORY_KEY) || "{}"); } catch (e) {}
                         if (!invRaw.items || typeof invRaw.items !== "object") invRaw.items = {};
                         try {
-                            const lfResp = await readOnlyJsonGet("https://east-3.calltools.io/api/livefilters/?active=true&page_size=100");
-                            const lfRows = unwrapApiList(lfResp);
+                            const lfRows = [];
+                            const seenLfIds = new Set();
+                            let lfUrl = "https://east-3.calltools.io/api/livefilters/?active=true&page_size=100";
+                            const visitedLfUrls = new Set();
+                            let lfPages = 0;
+                            let lfLoopDetected = false;
+                            let lfPageFailed = false;
+                            let lfErrorReason = null;
+                            const MAX_LF_SAFE_PAGES = 200;
+                            while (lfUrl && lfPages < MAX_LF_SAFE_PAGES) {
+                                if (visitedLfUrls.has(lfUrl)) {
+                                    lfLoopDetected = true;
+                                    lfErrorReason = "Pagination loop detected on /api/livefilters/ page " + (lfPages + 1);
+                                    break;
+                                }
+                                visitedLfUrls.add(lfUrl);
+                                lfPages += 1;
+                                const lfResp = await readOnlyJsonGet(lfUrl);
+                                if (!lfResp || typeof lfResp !== "object" || (!Array.isArray(lfResp.results) && !Array.isArray(lfResp))) {
+                                    lfPageFailed = true;
+                                    lfErrorReason = "Malformed /api/livefilters/ response on page " + lfPages;
+                                    break;
+                                }
+                                unwrapApiList(lfResp).forEach(r => {
+                                    if (!r || !r.id) return;
+                                    const rk = String(r.id);
+                                    if (!seenLfIds.has(rk)) {
+                                        seenLfIds.add(rk);
+                                        lfRows.push(r);
+                                    }
+                                });
+                                const nextLfUrl = (lfResp && typeof lfResp.next === "string" && lfResp.next.trim()) ? lfResp.next.trim() : null;
+                                if (!nextLfUrl) {
+                                    lfUrl = null;
+                                } else {
+                                    try {
+                                        const parsedLf = new URL(nextLfUrl, "https://east-3.calltools.io");
+                                        if (parsedLf.origin === "https://east-3.calltools.io") {
+                                            lfUrl = parsedLf.href;
+                                        } else {
+                                            lfPageFailed = true;
+                                            lfErrorReason = "Cross-origin /api/livefilters/ next URL rejected";
+                                            break;
+                                        }
+                                    } catch (_) {
+                                        lfPageFailed = true;
+                                        lfErrorReason = "Malformed /api/livefilters/ next URL";
+                                        break;
+                                    }
+                                }
+                            }
+                            const lfHitCeiling = Boolean(lfUrl && lfPages >= MAX_LF_SAFE_PAGES);
                             const scanTs = Date.now();
                             lfRows.forEach(lf => {
-                                if (!lf || !lf.id) return;
                                 const k = String(lf.id);
                                 const prevEx = invRaw.items[k] || {};
                                 invRaw.items[k] = Object.assign({}, prevEx, {
@@ -1720,174 +4221,427 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                     source: "API_LIVEFILTERS"
                                 });
                             });
-                            if (lfRows.length > 0) {
-                                invRaw.lastObservedAt = scanTs;
+                            invRaw.paginationStatus = lfPageFailed ? "FAILED" : ((lfLoopDetected || lfHitCeiling) ? "INCOMPLETE" : "COMPLETE");
+                            invRaw.paginationPages = lfPages;
+                            invRaw.paginationLoop = lfLoopDetected;
+                            invRaw.paginationError = lfErrorReason;
+                            if (lfRows.length > 0 || invRaw.paginationStatus !== "COMPLETE") {
+                                if (invRaw.paginationStatus === "COMPLETE") {
+                                    invRaw.lastObservedAt = scanTs;
+                                    invRaw.lastCompleteAt = scanTs;
+                                }
                                 localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(invRaw));
                             }
-                        } catch (eLfList) {}
+                        } catch (eLfList) {
+                            invRaw.paginationStatus = "FAILED";
+                            invRaw.paginationError = String(eLfList && eLfList.message ? eLfList.message : "Live filters pagination failed");
+                            try { localStorage.setItem(LIVE_FILTERS_INVENTORY_KEY, JSON.stringify(invRaw)); } catch (_) {}
+                        }
 
+                        const invPaginationOk = invRaw.paginationStatus === "COMPLETE";
                         const invItems = Object.values(invRaw.items || {});
-                        const specificCands = invItems.filter(it => it && it.id && String(it.id) !== fid && it.active !== false && Number(it.count || 0) > 0 && !/^All Contacts\b/i.test(String(it.name || "")));
-                        const cands = specificCands.length > 0 ? specificCands : invItems.filter(it => it && it.id && String(it.id) !== fid && it.active !== false && Number(it.count || 0) > 0);
+                        const specificCands = invItems.filter(it => it && it.id && /^\d+$/.test(String(it.id)) && String(it.id) !== fid && it.active !== false && Number(it.count || 0) > 0 && !/^All Contacts\b/i.test(String(it.name || "")));
+                        const candsRaw = specificCands.length > 0 ? specificCands : invItems.filter(it => it && it.id && /^\d+$/.test(String(it.id)) && String(it.id) !== fid && it.active !== false && Number(it.count || 0) > 0);
+                        const cands = candsRaw.slice().sort((a, b) => Number(b.count || 0) - Number(a.count || 0)).slice(0, 5);
                         const since7dIso = new Date(Date.now() - 7 * 86400 * 1000).toISOString().slice(0, 19) + "Z";
-                        const saleDispList = Array.isArray(cachedSaleDispositionIds) ? cachedSaleDispositionIds : [];
                         const evalList = [];
-                        for (let i = 0; i < cands.length; i += 6) {
-                            const batch = cands.slice(i, i + 6);
-                            const bRes = await Promise.allSettled(batch.map(async (it) => {
-                                const cidKey = String(it.id);
-                                const [dRes, hRes] = await Promise.all([
-                                    readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__date_local_today=true&page_size=1"),
-                                    readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__date_local_today=true&system_disposition=Answered+Human+Agentconnect&page_size=1")
-                                ]);
-                                const td = Number(dRes && dRes.count ? dRes.count : 0);
-                                const th = Number(hRes && hRes.count ? hRes.count : 0);
+                        let nbAbortReason = null;
+                        for (let i = 0; i < cands.length && !nbAbortReason; i++) {
+                            if (globalCallsRateLimitUntil > Date.now()) {
+                                nbAbortReason = "RATE_LIMIT";
+                                break;
+                            }
+                            const it = cands[i];
+                            const cidKey = String(it.id);
+                            try {
+                                const cachedToday = cachedNbTodayByFilter[cidKey];
+                                let td = 0, th = 0;
+                                if (cachedToday && !forceRefresh && (Date.now() - Number(cachedToday.ts || 0)) < 300000) {
+                                    td = Number(cachedToday.dials || 0);
+                                    th = Number(cachedToday.humanConnects || 0);
+                                } else {
+                                    const dRes = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__date_local_today=true&page_size=1");
+                                    td = Number(dRes && dRes.count ? dRes.count : 0);
+                                    if (td > 0) {
+                                        const hRes = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__date_local_today=true&system_disposition=Answered+Human+Agentconnect&page_size=1");
+                                        th = Number(hRes && hRes.count ? hRes.count : 0);
+                                    }
+                                    cachedNbTodayByFilter[cidKey] = { dials: td, humanConnects: th, ts: Date.now() };
+                                }
                                 const tSales = salesByFid[cidKey] || 0;
 
-                                let d7Dials = 0, d7Human = 0, d7Sales = 0;
-                                if (td < 30) {
-                                    const cached7d = cachedNb7dByFilter[cidKey];
-                                    if (cached7d && (Date.now() - cached7d.ts) < 300000) {
-                                        d7Dials = cached7d.dials;
-                                        d7Human = cached7d.humanConnects;
-                                        d7Sales = cached7d.sales;
-                                    } else {
-                                        const d7Res = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__gte=" + encodeURIComponent(since7dIso) + "&page_size=1");
-                                        d7Dials = Number(d7Res && d7Res.count ? d7Res.count : 0);
-                                        if (d7Dials > 0) {
-                                            const h7Promise = readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__gte=" + encodeURIComponent(since7dIso) + "&system_disposition=Answered+Human+Agentconnect&page_size=1");
-                                            const sPromise = (d7Dials >= 10 && saleDispList.length > 0)
-                                                ? Promise.allSettled(saleDispList.map(did => readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__gte=" + encodeURIComponent(since7dIso) + "&call_disposition_id=" + encodeURIComponent(did) + "&page_size=1").catch(() => null)))
-                                                : Promise.resolve([]);
-                                            const [h7Res, sSettled] = await Promise.all([h7Promise, sPromise]);
-                                            d7Human = Number(h7Res && h7Res.count ? h7Res.count : 0);
-                                            sSettled.forEach(sr => { if (sr.status === "fulfilled" && sr.value && sr.value.count) d7Sales += Number(sr.value.count); });
-                                        }
-                                        cachedNb7dByFilter[cidKey] = { dials: d7Dials, humanConnects: d7Human, sales: d7Sales, ts: Date.now() };
+                                let d7Dials = 0, d7Human = 0;
+                                const cached7d = cachedNb7dByFilter[cidKey];
+                                if (cached7d && (Date.now() - Number(cached7d.ts || 0)) < 1800000) {
+                                    d7Dials = Number(cached7d.dials || 0);
+                                    d7Human = Number(cached7d.humanConnects || 0);
+                                } else {
+                                    const d7Res = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__gte=" + encodeURIComponent(since7dIso) + "&page_size=1");
+                                    d7Dials = Number(d7Res && d7Res.count ? d7Res.count : 0);
+                                    if (d7Dials > 0) {
+                                        const h7Res = await readOnlyJsonGet("https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(cidKey) + "&start__gte=" + encodeURIComponent(since7dIso) + "&system_disposition=Answered+Human+Agentconnect&page_size=1");
+                                        d7Human = Number(h7Res && h7Res.count ? h7Res.count : 0);
                                     }
+                                    cachedNb7dByFilter[cidKey] = { dials: d7Dials, humanConnects: d7Human, sales: 0, ts: Date.now() };
                                 }
+
+                                const avail = Number(it.count || 0);
+                                const totMatch = (it.totalCount !== null && it.totalCount !== undefined) ? Number(it.totalCount) : null;
+                                const todayRate = (td > 0 && th <= td) ? (th / td) * 100 : null;
+                                const todayLcb = td >= 30 ? computeLftWilsonLcb(th, td) : null;
+                                const d7Rate = (d7Dials > 0 && d7Human <= d7Dials) ? (d7Human / d7Dials) * 100 : null;
+                                const d7Lcb = d7Dials >= 30 ? computeLftWilsonLcb(d7Human, d7Dials) : null;
 
                                 const scope = td >= 30 ? "TODAY" : (d7Dials >= 30 ? "7D" : (td > 0 ? "TODAY_LOW" : (d7Dials > 0 ? "7D_LOW" : "POOL_ONLY")));
                                 const fd = scope.startsWith("TODAY") ? td : d7Dials;
                                 const fh = scope.startsWith("TODAY") ? th : d7Human;
-                                const fSales = scope.startsWith("TODAY") ? tSales : Math.max(tSales, d7Sales);
-                                const avail = Number(it.count || 0);
-                                const totMatch = (it.totalCount !== null && it.totalCount !== undefined) ? Number(it.totalCount) : null;
+                                const cr = fd > 0 && fh <= fd ? (fh / fd) * 100 : null;
+                                const lcb = fd >= 30 ? computeLftWilsonLcb(fh, fd) : null;
+                                const bestScore = (invPaginationOk && lcb !== null && avail > 0)
+                                    ? (100 + lcb + (scope === "TODAY" ? 0.5 : 0) + (avail >= 2000 ? 0.4 : (avail < 500 ? -1.5 : 0)))
+                                    : (invPaginationOk && fd > 0 ? (20 + Math.min(15, fd * 0.3)) : Math.min(15, Math.log10(Math.max(10, avail)) * 3));
 
-                                let cr = null, lcb = null, salesConvPct = 0;
-                                if (fd > 0) {
-                                    cr = (fh / fd) * 100;
-                                    const z = 1.96, p = fh / fd;
-                                    lcb = ((p + (z * z) / (2 * fd) - z * Math.sqrt((p * (1 - p) + (z * z) / (4 * fd)) / fd)) / (1 + (z * z) / fd)) * 100;
-                                    if (fSales > 0 && fh > 0) salesConvPct = (fSales / fh) * 100;
-                                }
-                                const sr = fSales > 0 ? (fh > 0 ? (fSales + " (" + salesConvPct.toFixed(1) + "%)") : String(fSales)) : "0";
-                                const score = fd >= 30
-                                    ? (100 + (lcb || 0) + Math.min(4.0, salesConvPct * 1.5) + (fSales > 0 ? 1.2 : 0) + (avail >= 1000 ? 0.6 : (avail < 300 ? -1.5 : 0)) + (scope === "TODAY" ? 0.4 : 0))
-                                    : (fd > 0 ? (20 + Math.min(15, fd * 0.3) + (avail >= 1000 ? 2 : 0)) : Math.min(15, Math.log10(Math.max(10, avail)) * 3));
-                                return {
+                                evalList.push({
                                     id: cidKey,
                                     name: String(it.name || ""),
+                                    active: it.active !== false,
+                                    observedAt: it.observedAt || Date.now(),
+                                    inventoryPaginationOk: invPaginationOk,
                                     dials: fd,
                                     humanConnects: fh,
                                     connectRate: cr,
                                     wilsonLcb: lcb,
-                                    salesCount: fSales,
-                                    salesConvPct: salesConvPct,
-                                    salesConversionRate: sr,
+                                    todayDials: td,
+                                    todayHuman: th,
+                                    todayRate,
+                                    todayLcb,
+                                    d7Dials,
+                                    d7Human,
+                                    d7Rate,
+                                    d7Lcb,
+                                    salesCount: tSales,
                                     runsToday: td > 0 ? 1 : 0,
                                     count: avail,
                                     totalCount: totMatch,
                                     scope: scope,
-                                    score: score
-                                };
-                            }));
-                            bRes.forEach(r => { if (r.status === "fulfilled" && r.value) evalList.push(r.value); });
+                                    score: bestScore
+                                });
+                            } catch (candErr) {
+                                if (candErr && (candErr.httpStatus === 401 || candErr.httpStatus === 429 || candErr.errorCategory === "AUTH" || candErr.errorCategory === "RATE_LIMIT")) {
+                                    nbAbortReason = candErr.errorCategory || String(candErr.httpStatus);
+                                    break;
+                                }
+                            }
                         }
                         try { localStorage.setItem(NB_7D_CACHE_KEY, JSON.stringify(cachedNb7dByFilter)); } catch (eCache) {}
-                        try { localStorage.setItem(NB_7D_CACHE_KEY, JSON.stringify(cachedNb7dByFilter)); } catch (eCache) {}
-                        evalList.sort((a, b) => (b.score - a.score) || ((b.wilsonLcb || 0) - (a.wilsonLcb || 0)) || ((b.salesCount || 0) - (a.salesCount || 0)) || (b.count - a.count));
-                        cachedNextBestFilters = evalList.slice(0, 6);
+                        evalList.sort((a, b) => (b.score - a.score) || ((b.wilsonLcb || 0) - (a.wilsonLcb || 0)) || (b.count - a.count));
+                        cachedNextBestFilters = evalList.slice(0, 25);
+                        cachedInventoryMeta = {
+                            paginationStatus: invRaw.paginationStatus || "UNKNOWN",
+                            paginationPages: invRaw.paginationPages || 0,
+                            paginationError: invRaw.paginationError || null,
+                            lastCompleteAt: invRaw.lastCompleteAt || null
+                        };
                         lastNextBestApiAt = Date.now();
                         if (lftCountsByFilter[fid]) {
-                            lftCountsByFilter[fid] = Object.assign({}, lftCountsByFilter[fid], { nextBestFilters: cachedNextBestFilters });
+                            lftCountsByFilter[fid] = Object.assign({}, lftCountsByFilter[fid], {
+                                nextBestFilters: cachedNextBestFilters,
+                                inventoryMeta: cachedInventoryMeta,
+                                nbError: null
+                            });
                             persistSalesFeedPayload({
                                 liveFilterApiTelemetry: lftCountsByFilter[fid],
                                 liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter)
                             }, "api_next_best_filters");
                         }
-                    } catch (eNb) {} finally {
+                    } catch (eNb) {
+                        if (lftCountsByFilter[fid]) {
+                            lftCountsByFilter[fid] = Object.assign({}, lftCountsByFilter[fid], {
+                                nbError: String(eNb && eNb.message ? eNb.message : eNb)
+                            });
+                        }
+                    } finally {
                         lftNbInFlight = false;
                     }
                 })();
             }
 
-            // Phase 2: Decoupled background call pagination for Pass Analysis — preserves newest Phase 1 filterCount when saving
+            // Phase 2: Complete untruncated /api/calls/ pagination & open-call re-verification (eliminates 6,000-dial & daily/pass gaps)
             if (!lftPagesInFlight) {
                 lftPagesInFlight = true;
                 (async function () {
                     try {
                         const baseUrl = "https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__date_local_today=true&ordering=-pk&page_size=1000";
-                        if (!fCache.complete) {
-                            const firstPage = await readOnlyJsonGet(baseUrl + "&page=1");
-                            const p1Rows = unwrapApiList(firstPage);
-                            const totalCount = Number(firstPage && firstPage.count ? firstPage.count : dials);
-                            p1Rows.forEach(c => {
-                                if (!c || c.id === undefined) return;
-                                const compact = compactApiCallRecord(c);
-                                fCache.callsById.set(compact.id, compact);
-                                if (compact.id > fCache.maxId) fCache.maxId = compact.id;
-                            });
-                            const actualPageSize = Math.max(1, p1Rows.length || 1000);
-                            const totalPages = Math.min(150, Math.ceil(totalCount / actualPageSize));
-                            for (let p = 2; p <= totalPages; p += 5) {
-                                const batch = [];
-                                for (let k = p; k < p + 5 && k <= totalPages; k++) {
-                                    batch.push(readOnlyJsonGet(baseUrl + "&page=" + k));
+                        const rebuildBaseUrl = "https://east-3.calltools.io/api/calls/?live_filter_id=" + encodeURIComponent(fid) + "&start__date_local_today=true&ordering=pk&page_size=1000";
+                        const MAX_PASS_PAGES = 300;
+                        let needFullRebuild = !fCache.complete;
+                        const curCountCheck = fCache.callsById.size;
+                        if (!needFullRebuild && dials > 0 && (curCountCheck === 0 || curCountCheck < (dials - Math.max(2500, Math.ceil(dials * 0.20)))) && (Date.now() - Number(fCache.lastFullRebuildAt || 0)) > 60000) {
+                            needFullRebuild = true;
+                            fCache.callsById.clear();
+                            fCache.maxId = 0;
+                        }
+
+                        if (needFullRebuild) {
+                            fCache.lastFullRebuildAt = Date.now();
+                            fCache.partial = false;
+                            fCache.truncated = false;
+                            fCache.pageFailed = false;
+                            fCache.loopDetected = false;
+                            fCache.errorReason = null;
+                            const visitedPassUrls = new Set();
+                            const resumeStart = Math.max(2, Number(fCache.nextResumePage || 2));
+                            const skipPage1 = Boolean(fCache.callsById.size > 0 && resumeStart > 2);
+                            let firstPage = null;
+                            let p1Rows = [];
+                            let totalCount = dials;
+                            if (!skipPage1) {
+                                const firstPageUrl = rebuildBaseUrl + "&page=1";
+                                visitedPassUrls.add(firstPageUrl);
+                                firstPage = await readOnlyJsonGet(firstPageUrl);
+                                p1Rows = unwrapApiList(firstPage);
+                                totalCount = Number(firstPage && firstPage.count !== undefined && firstPage.count !== null ? firstPage.count : dials);
+                                p1Rows.forEach(c => {
+                                    if (!c || c.id === undefined || c.id === null) return;
+                                    const compact = compactApiCallRecord(c);
+                                    fCache.callsById.set(compact.id, compact);
+                                    if (compact.id > fCache.maxId) fCache.maxId = compact.id;
+                                });
+                            }
+                            let pagesDone = skipPage1 ? Math.max(1, Number(fCache.pagesFetched || 1)) : 1;
+                            let phase2Aborted = false;
+                            let hitCeiling = false;
+                            let loopDetected = false;
+                            let failErrMsg = null;
+
+                            if (skipPage1 || (totalCount > p1Rows.length && firstPage && firstPage.next)) {
+                                const actualPageSize = Math.max(1, p1Rows.length || 1000);
+                                const rawTotalPages = Math.ceil(totalCount / actualPageSize);
+                                const totalPages = Math.min(MAX_PASS_PAGES, rawTotalPages);
+                                const resumeFromPage = Math.max(2, Math.min(totalPages + 1, Number(fCache.nextResumePage || 2)));
+                                const maxPagesThisCycle = MAX_PASS_PAGES;
+                                let pagesFetchedThisCycle = 0;
+                                let lastProgressFlush = resumeFromPage - 1;
+                                let lastPageNext = Boolean(firstPage && firstPage.next);
+                                for (let p = 2; p <= totalPages; p += 2) {
+                                    if ((p + 1) < resumeFromPage) continue;
+                                    const batchPages = (p + 1 <= totalPages) ? [p, p + 1] : [p];
+                                    for (let bi = 0; bi < batchPages.length && !phase2Aborted && !loopDetected; bi++) {
+                                        if (pagesFetchedThisCycle >= maxPagesThisCycle) {
+                                            phase2Aborted = true;
+                                            failErrMsg = "Paced incremental pagination (" + Math.min(totalPages, Number(fCache.nextResumePage || 2) - 1) + "/" + totalPages + " pages)";
+                                            break;
+                                        }
+                                        const pgNum = batchPages[bi];
+                                        if (pgNum < resumeFromPage) continue;
+                                        if (globalCallsRateLimitUntil > Date.now()) {
+                                            phase2Aborted = true;
+                                            failErrMsg = "HTTP 429 rate-limit cooldown active during pagination";
+                                            break;
+                                        }
+                                        let yieldWaits = 0;
+                                        while ((liveCallsOnlyInFlight || agentStatusesOnlyInFlight) && yieldWaits < 4) {
+                                            yieldWaits++;
+                                            await new Promise(r => setTimeout(r, 80));
+                                        }
+                                        const pageUrl = rebuildBaseUrl + "&page=" + pgNum;
+                                        if (visitedPassUrls.has(pageUrl)) {
+                                            loopDetected = true;
+                                            break;
+                                        }
+                                        visitedPassUrls.add(pageUrl);
+                                        try {
+                                            const pageRes = await readOnlyJsonGet(pageUrl);
+                                            if (pageRes) {
+                                                pagesDone++;
+                                                pagesFetchedThisCycle++;
+                                                fCache.nextResumePage = pgNum + 1;
+                                                lastPageNext = Boolean(pageRes.next);
+                                                unwrapApiList(pageRes).forEach(c => {
+                                                    if (!c || c.id === undefined || c.id === null) return;
+                                                    const compact = compactApiCallRecord(c);
+                                                    fCache.callsById.set(compact.id, compact);
+                                                    if (compact.id > fCache.maxId) fCache.maxId = compact.id;
+                                                });
+                                            } else {
+                                                phase2Aborted = true;
+                                                failErrMsg = "Empty response on /api/calls/ page " + pgNum;
+                                                break;
+                                            }
+                                        } catch (pageErr) {
+                                            phase2Aborted = true;
+                                            failErrMsg = pageErr && pageErr.message ? String(pageErr.message) : ("Failed /api/calls/ page " + pgNum);
+                                            break;
+                                        }
+                                    }
+                                    if (phase2Aborted || loopDetected) break;
+                                    if ((p - lastProgressFlush) >= 2) {
+                                        lastProgressFlush = p;
+                                        const progPass = computePassesFromCompactCalls(fCache.callsById);
+                                        fCache.passes = progPass.passes;
+                                        fCache.passMethod = progPass.method;
+                                        fCache.pagesFetched = pagesDone;
+                                        const progSum = summarizeCompactCallCache(fCache, dials, humanConnects, machineConnects, abandoned);
+                                        const midLatest = lftCountsByFilter[fid] || fastObj;
+                                        lftCountsByFilter[fid] = Object.assign({}, midLatest, {
+                                            passes: fCache.passes,
+                                            passSegmentationMethod: fCache.passMethod,
+                                            passesComplete: false,
+                                            passesPartial: true,
+                                            isComplete: false,
+                                            outcomes: {
+                                                total: dials,
+                                                paginatedTotal: progSum.paginatedTotal,
+                                                apiDials: dials,
+                                                human: humanConnects,
+                                                machine: machineConnects,
+                                                otherNoTalk: null,
+                                                abandoned: abandoned,
+                                                unknown: null
+                                            },
+                                            reconciliation: {
+                                                status: "PAGINATING",
+                                                reason: "Paginating " + progSum.paginatedTotal + " of " + totalCount + " calls (" + pagesDone + "/" + totalPages + " pages)",
+                                                paginatedTotal: progSum.paginatedTotal,
+                                                apiDials: dials,
+                                                delta: progSum.paginatedTotal - dials,
+                                                pagesFetched: pagesDone
+                                            }
+                                        });
+                                        persistSalesFeedPayload({
+                                            liveFilterApiTelemetry: lftCountsByFilter[fid],
+                                            liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter)
+                                        }, "api_calls_live_filter_passes_progress");
+                                    }
                                 }
-                                const resBatch = await Promise.allSettled(batch);
-                                resBatch.forEach(rb => {
-                                    if (rb.status === "fulfilled" && rb.value) {
-                                        unwrapApiList(rb.value).forEach(c => {
-                                            if (!c || c.id === undefined) return;
+                                if (rawTotalPages > MAX_PASS_PAGES) hitCeiling = true;
+                                let tailPg = totalPages + 1;
+                                while (lastPageNext && !phase2Aborted && !loopDetected && tailPg <= MAX_PASS_PAGES) {
+                                    if (globalCallsRateLimitUntil > Date.now()) break;
+                                    const tailUrl = rebuildBaseUrl + "&page=" + tailPg;
+                                    if (visitedPassUrls.has(tailUrl)) { loopDetected = true; break; }
+                                    visitedPassUrls.add(tailUrl);
+                                    try {
+                                        const tailRes = await readOnlyJsonGet(tailUrl);
+                                        if (!tailRes) break;
+                                        pagesDone++;
+                                        fCache.nextResumePage = tailPg + 1;
+                                        lastPageNext = Boolean(tailRes.next);
+                                        unwrapApiList(tailRes).forEach(c => {
+                                            if (!c || c.id === undefined || c.id === null) return;
                                             const compact = compactApiCallRecord(c);
                                             fCache.callsById.set(compact.id, compact);
                                             if (compact.id > fCache.maxId) fCache.maxId = compact.id;
                                         });
+                                        tailPg++;
+                                    } catch (_) {
+                                        break;
                                     }
-                                });
+                                }
                             }
-                            fCache.passes = computePassesFromCompactCalls(fCache.callsById);
-                            fCache.complete = totalCount <= 100000;
+                            fCache.pagesFetched = pagesDone;
+                            fCache.pageFailed = phase2Aborted;
+                            if (!phase2Aborted && !loopDetected && !hitCeiling) fCache.nextResumePage = 2;
+                            fCache.loopDetected = loopDetected;
+                            fCache.truncated = hitCeiling;
+                            fCache.errorReason = failErrMsg || (hitCeiling ? ("Page ceiling reached (" + MAX_PASS_PAGES + ")") : (loopDetected ? "Pagination URL loop detected" : null));
+                            fCache.complete = !phase2Aborted && !hitCeiling && !loopDetected;
+                            fCache.partial = !fCache.complete;
                         } else {
-                            let prevMax = fCache.maxId;
-                            for (let p = 1; p <= 10; p++) {
+                            // Incremental sync: fetch newest pages AND refresh down past any non-terminal/recent calls
+                            const preSum = summarizeCompactCallCache(fCache, dials, humanConnects, machineConnects, abandoned);
+                            const recheckFloorId = preSum.minPendingId !== null ? Math.min(fCache.maxId, preSum.minPendingId) : fCache.maxId;
+                            for (let p = 1; p <= 25; p++) {
                                 const pageData = await readOnlyJsonGet(baseUrl + "&page=" + p);
                                 const rows = unwrapApiList(pageData);
                                 if (rows.length === 0) break;
-                                let hitOld = false;
+                                let pageMinId = Infinity;
                                 rows.forEach(c => {
-                                    if (!c || c.id === undefined) return;
+                                    if (!c || c.id === undefined || c.id === null) return;
                                     const compact = compactApiCallRecord(c);
-                                    if (compact.id <= prevMax) hitOld = true;
+                                    if (compact.id < pageMinId) pageMinId = compact.id;
                                     fCache.callsById.set(compact.id, compact);
                                     if (compact.id > fCache.maxId) fCache.maxId = compact.id;
                                 });
-                                if (hitOld || !pageData.next) break;
+                                if ((pageMinId < recheckFloorId && recheckFloorId > 0) || !pageData.next) break;
                             }
-                            fCache.passes = computePassesFromCompactCalls(fCache.callsById);
                         }
+
+                        const passRes = computePassesFromCompactCalls(fCache.callsById);
+                        fCache.passes = passRes.passes;
+                        fCache.passMethod = passRes.method;
+                        const finalSum = summarizeCompactCallCache(fCache, dials, humanConnects, machineConnects, abandoned);
+                        const obsFinalAt = Date.now();
+                        publishLftMemoryCohort(fid, nyDateStr, obsFinalAt, finalSum);
                         const latest = lftCountsByFilter[fid] || fastObj;
                         lftCountsByFilter[fid] = Object.assign({}, latest, {
-                            passes: fCache.passes || [],
-                            passesComplete: Boolean(fCache.complete),
-                            nextBestFilters: cachedNextBestFilters
+                            isComplete: Boolean(finalSum.effectiveComplete || dials === 0),
+                            passesComplete: Boolean(finalSum.effectiveComplete || dials === 0),
+                            passesPartial: !Boolean(finalSum.effectiveComplete || dials === 0),
+                            dials: dials === 0 ? 0 : finalSum.dials,
+                            humanConnects: dials === 0 ? 0 : finalSum.human,
+                            machineConnects: dials === 0 ? 0 : finalSum.machine,
+                            otherNoTalk: dials === 0 ? 0 : finalSum.otherNoTalk,
+                            unknownOutcomes: dials === 0 ? 0 : finalSum.unknown,
+                            connectedTotal: dials === 0 ? 0 : ((finalSum.human || 0) + (finalSum.machine || 0)),
+                            abandoned: dials === 0 ? 0 : finalSum.abandoned,
+                            outcomes: {
+                                total: dials === 0 ? 0 : finalSum.dials,
+                                paginatedTotal: finalSum.paginatedTotal,
+                                apiDials: dials,
+                                human: dials === 0 ? 0 : finalSum.human,
+                                machine: dials === 0 ? 0 : finalSum.machine,
+                                otherNoTalk: dials === 0 ? 0 : finalSum.otherNoTalk,
+                                abandoned: dials === 0 ? 0 : finalSum.abandoned,
+                                unknown: dials === 0 ? 0 : finalSum.unknown,
+                                unknownSlugs: finalSum.unknownSlugs
+                            },
+                            reconciliation: {
+                                status: dials === 0 ? "IN_SYNC" : finalSum.reconStatus,
+                                reason: dials === 0 ? "Matched (0 / 0)" : finalSum.reconReason,
+                                paginatedTotal: finalSum.paginatedTotal,
+                                apiDials: dials,
+                                delta: finalSum.delta,
+                                tolerance: finalSum.tol,
+                                pagesFetched: fCache.pagesFetched || 1
+                            },
+                            cohortStats: {
+                                complete: Boolean(finalSum.effectiveComplete || dials === 0),
+                                totalCallIds: finalSum.callIds.size,
+                                uniqueContacts: finalSum.contactIds.size,
+                                observedAt: obsFinalAt
+                            },
+                            passSegmentationMethod: fCache.passMethod,
+                            passes: fCache.passes,
+                            nextBestFilters: cachedNextBestFilters,
+                            inventoryMeta: cachedInventoryMeta || (latest && latest.inventoryMeta) || null,
+                            observedAt: obsFinalAt
                         });
                         persistSalesFeedPayload({
                             liveFilterApiTelemetry: lftCountsByFilter[fid],
                             liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter)
                         }, "api_calls_live_filter_passes");
-                    } catch (ePg) {} finally {
+                    } catch (ePg) {
+                        const mid = lftCountsByFilter[fid];
+                        if (mid) {
+                            lftCountsByFilter[fid] = Object.assign({}, mid, {
+                                isComplete: false,
+                                passesComplete: false,
+                                passesPartial: true,
+                                reconciliation: {
+                                    status: "PARTIAL",
+                                    reason: String(ePg && ePg.message ? ePg.message : "Per-call pass pagination error"),
+                                    paginatedTotal: fCache.callsById ? fCache.callsById.size : 0,
+                                    apiDials: dials,
+                                    pagesFetched: fCache.pagesFetched || 0
+                                }
+                            });
+                            persistSalesFeedPayload({
+                                liveFilterApiTelemetry: lftCountsByFilter[fid],
+                                liveFilterApiByFilterId: Object.assign({}, lftCountsByFilter)
+                            }, "api_calls_live_filter_passes_error");
+                        }
+                    } finally {
                         lftPagesInFlight = false;
                     }
                 })();
@@ -1898,82 +4652,15 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     }
 
     function ensureRecentCallsSaleMonitor(now) {
-        if (!isTopLevelCampaignsPage() || lfAuthPaused) return;
-        let rcFrame = document.getElementById(SALES_RC_IFRAME_ID);
-        if (!rcFrame) {
-            rcFrame = ensureOffscreenIframe(SALES_RC_IFRAME_ID, "CallTools Today SALE Recent Calls Passive Monitor");
-            try {
-                rcFrame.src = "/manager/recent-calls?" + SALES_MONITOR_PARAM + "=1&ct_ts=" + now;
-                lastRcRequeryAt = now;
-            } catch (e) {}
-            return;
-        }
-        if ((now - lastRcRequeryAt) >= 15000 && rcFrame.contentWindow) {
-            lastRcRequeryAt = now;
-            try {
-                rcFrame.contentWindow.postMessage({ type: "CT_EAST_3_REQUERY_TODAY_SALES", ts: now }, "https://east-3.calltools.io");
-            } catch (e) {}
-        }
+        // API-ONLY ARCHITECTURE: Recent Calls / SALE acquisition uses /api/calls/ only; never open hidden iframes.
+        teardownSalesFeedMonitor();
+        return;
     }
 
     function coordinateSalesFeedMonitor(forceUrgent) {
-        if (!isTopLevelCampaignsPage() || lfAuthPaused) return;
-        const now = Date.now();
-        ensureRecentCallsSaleMonitor(now);
-        if (salesProbeInFlight && (now - salesProbeInFlight.startedAt) < SALES_PROBE_TIMEOUT_MS) {
-            return;
-        }
-        if (salesProbeInFlight && (now - salesProbeInFlight.startedAt) >= SALES_PROBE_TIMEOUT_MS) {
-            const timedOutKind = salesProbeInFlight.kind;
-            updateFeedHealthRecord(timedOutKind, {
-                status: "DEGRADED",
-                lastError: "Background probe timed out after " + SALES_PROBE_TIMEOUT_MS + "ms",
-                lastFailedAt: now,
-                inFlight: false
-            });
-            salesProbeInFlight = null;
-        }
-        if (!forceUrgent && !urgentSalesProbePending && lastSalesProbeAt && (now - lastSalesProbeAt) < SALES_PROBE_INTERVAL_MS) {
-            return;
-        }
-        if (forceUrgent || urgentSalesProbePending) {
-            // Rate-limit urgent re-probes so campaign ticks never thrash iframe navigation
-            if (lastSalesProbeAt && (now - lastSalesProbeAt) < 4000) return;
-        }
-        const stored = readStoredSalesFeed();
-        const larFreshExternal = stored.lastLarAt && !stored.larObservedFromBg && (now - Number(stored.lastLarAt)) < SALES_EXTERNAL_FRESH_MS;
-        const lpcFresh = stored.livePhoneCallsAt && (now - Number(stored.livePhoneCallsAt)) < 15000;
-
-        let chosenKind = (nextSalesRouteKind === "live_phone_calls") ? "live_phone_calls" : "live_agent_report";
-        if (chosenKind === "live_agent_report" && larFreshExternal) {
-            chosenKind = "live_phone_calls";
-        } else if (chosenKind === "live_phone_calls" && lpcFresh) {
-            chosenKind = "live_agent_report";
-        }
-        if (larFreshExternal && lpcFresh && !forceUrgent && !urgentSalesProbePending) {
-            lastSalesProbeAt = now;
-            return;
-        }
-
-        urgentSalesProbePending = false;
-        lastSalesProbeAt = now;
-        salesProbeInFlight = { kind: chosenKind, startedAt: now };
-        updateFeedHealthRecord(chosenKind, {
-            status: "UPDATING",
-            lastAttemptedAt: now,
-            inFlight: true
-        });
-        nextSalesRouteKind = (chosenKind === "live_agent_report") ? "live_phone_calls" : "live_agent_report";
-        const url = (chosenKind === "live_phone_calls")
-            ? "/manager/live-phone-calls?" + SALES_MONITOR_PARAM + "=1&ct_ts=" + now
-            : "/manager/live-agent-report?" + SALES_MONITOR_PARAM + "=1&ct_ts=" + now;
-
-        const frame = ensureOffscreenIframe(SALES_IFRAME_ID, "CallTools Sales Activity Passive Monitor");
-        try {
-            frame.src = url;
-        } catch (e) {
-            salesProbeInFlight = null;
-        }
+        // API-ONLY ARCHITECTURE: Workforce & Sales acquisition use GET APIs only; never open hidden iframes.
+        teardownSalesFeedMonitor();
+        return;
     }
 
     function trackCampaignGoalDeltasForSalesMonitor(campaigns) {
@@ -2038,25 +4725,17 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         };
         // Extension storage is the authoritative cross-tab bridge. localStorage
         // remains only as a compatibility fallback for older installed builds.
-        try {
-            if (chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ [INBOUND_STORAGE_STATUS_KEY]: payload });
-            }
-        } catch (error) {}
+        safeExtStorageSet({ [INBOUND_STORAGE_STATUS_KEY]: payload }, "inbound_status");
         try { localStorage.setItem(INBOUND_STATUS_KEY, JSON.stringify(payload)); } catch (error) {}
     }
 
-    function persistInboundSnapshot(queues, timestamp) {
+    function persistInboundSnapshot(queues, timestamp, sourceLabel) {
         const payload = {
             data: Array.isArray(queues) ? queues : [],
             updatedAt: timestamp || Date.now(),
-            source: "CallTools Queues DOM"
+            source: sourceLabel || "CallTools Queues DOM"
         };
-        try {
-            if (chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ [INBOUND_STORAGE_DATA_KEY]: payload });
-            }
-        } catch (error) {}
+        safeExtStorageSet({ [INBOUND_STORAGE_DATA_KEY]: payload }, "inbound_data");
         try { localStorage.setItem(INBOUND_DATA_KEY, JSON.stringify(payload)); } catch (error) {}
     }
 
@@ -2201,74 +4880,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             }
 
             if (route === "campaigns") {
-                const campaigns = window.CTParser.readCampaigns();
-                const tableNode = window.CTParser.findCampaignTable ? window.CTParser.findCampaignTable() : document.querySelector("table, mat-table");
-                const isPageLoading = (typeof document !== "undefined" && document.readyState && document.readyState !== "complete") || isAppBootstrapping();
-                if (isBackgroundCampaignsFrame()) {
-                    if (tableReady(campaigns) && window.parent && window.parent !== window) {
-                        const sig = snapshotKey(campaigns);
-                        const needNotify = bgCampCompletedEpoch !== bgRouteEpoch || sig !== lastSnapshot;
-                        if (needNotify) {
-                            lastSnapshot = sig;
-                            lastDataChangeAt = now;
-                            bgCampCompletedEpoch = bgRouteEpoch;
-                            try {
-                                window.parent.postMessage({
-                                    type: "CT_EAST_3_BG_CAMPAIGNS_OBSERVED",
-                                    dialer: EDITION,
-                                    campaigns: campaigns,
-                                    observedAt: now,
-                                    count: campaigns.length
-                                }, window.location.origin);
-                            } catch (e) {}
-                        }
-                    }
-                    return;
-                }
-                if (!tableReady(campaigns)) {
-                    const missingNow = !tableNode && !isPageLoading;
-                    tableMissingStreak = missingNow ? (tableMissingStreak + 1) : 0;
-                    const tableMissing = missingNow && tableMissingStreak >= 12;
-                    publishFeedStatus(tableMissing ? "SOURCE_ERROR" : "VERIFYING", {
-                        reason: tableMissing ? "Campaign table not found in DOM" : (isPageLoading ? "CallTools page is loading" : (hasPublishedData ? "CallTools is rebuilding the campaign table" : "Waiting for the CallTools campaign table")),
-                        route: route,
-                        tableMissing: tableMissing,
-                        lastCheckAt: now
-                    });
-                    if (tableMissing) {
-                        publish([], { tableMissing: true, observationAt: now, status: "SOURCE_ERROR" }, []);
-                    }
-                    return;
-                }
-                tableMissingStreak = 0;
-                trackCampaignGoalDeltasForSalesMonitor(campaigns);
-                const nextSnapshot = snapshotKey(campaigns);
-                const changed = nextSnapshot !== lastSnapshot;
-                const unverified = campaigns.filter(function (c) { return c.active !== true && c.active !== false; }).length;
-                if (changed) { lastSnapshot = nextSnapshot; lastDataChangeAt = now; }
-                hasPublishedData = true;
-                if (!changed && !forcePublish && lastCampaignPublishAt && (now - lastCampaignPublishAt) < 2500) {
-                    return;
-                }
-                lastCampaignPublishAt = now;
-
-                // Always publish snapshot to notify dashboard of live observation and update observation timestamp
-                publish(campaigns, {
-                    sourceUpdatedAt: lastDataChangeAt || now,
-                    dataChangedAt: lastDataChangeAt || now,
-                    observationAt: now,
-                    changed: changed,
-                    status: unverified ? "DATA CHECK" : "LIVE",
-                    reason: changed ? (reason || "data-change") : (forcePublish ? (reason || "manual-refresh") : "poll-heartbeat"),
-                    rowCount: campaigns.length,
-                    unverifiedCount: unverified
-                }, []);
-
-                if (unverified) {
-                    publishFeedStatus("DATA CHECK", { reason: unverified + " campaign status" + (unverified === 1 ? " is" : "es are") + " unverified", rowCount: campaigns.length, unverifiedCount: unverified, route: route, lastCheckAt: now });
-                    return;
-                }
-                publishFeedStatus("LIVE", { reason: changed ? "New CallTools campaign data received" : "CallTools checked; feed alive", rowCount: campaigns.length, unverifiedCount: 0, route: route, lastCheckAt: now });
+                // API-ONLY ARCHITECTURE: Primary campaign data is acquired strictly via GET /api/campaignstatuses/ & /api/campaigns/<cid>/.
+                pollReadOnlyWorkforceApi(Boolean(forcePublish)).catch(function () {});
                 return;
             }
 
@@ -2288,7 +4901,17 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             const queues = window.CTParser.readQueues ? window.CTParser.readQueues() : [];
             const queueTableNode = window.CTParser.findQueueTable ? window.CTParser.findQueueTable() : document.querySelector("table, mat-table");
             if (!queueTableReady(queues)) {
-                const tableMissing = !queueTableNode;
+                let apiStorageFresh = false;
+                try {
+                    const rawIb = localStorage.getItem(INBOUND_DATA_KEY);
+                    const parsedIb = rawIb ? JSON.parse(rawIb) : null;
+                    apiStorageFresh = Boolean(parsedIb && parsedIb.source === "API_QUEUESTATUSES" && Array.isArray(parsedIb.data) && parsedIb.data.length > 0 && (now - Number(parsedIb.updatedAt || 0)) < 60000);
+                } catch (_) {}
+                const apiFresh = (lastInboundApiSuccessAt && (now - lastInboundApiSuccessAt) < 30000) || apiStorageFresh;
+                if (apiFresh) return;
+                const missingNow = !queueTableNode;
+                queueTableMissingStreak = missingNow ? (queueTableMissingStreak + 1) : 0;
+                const tableMissing = missingNow && queueTableMissingStreak >= 12;
                 if (now - lastInboundHeartbeatAt >= INBOUND_HEARTBEAT_MS) {
                     lastInboundHeartbeatAt = now;
                     persistInboundFeedStatus(tableMissing ? "SOURCE_ERROR" : "VERIFYING", 0, now);
@@ -2304,6 +4927,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 }
                 return;
             }
+            queueTableMissingStreak = 0;
 
             const nextQueueSnapshot = queueSnapshotKey(queues);
             const queueChanged = nextQueueSnapshot !== lastQueueSnapshot;
@@ -2371,6 +4995,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             observeSalesDomPage();
             return;
         }
+        let ranTopCampaignsWorkforcePoll = false;
         if (isTopLevelCampaignsPage()) {
             if (!isCallToolsLoginPage() && !isAppBootstrapping()) {
                 if (now - lastInboundCoordinationAt >= INBOUND_COORDINATION_MS) {
@@ -2381,10 +5006,14 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 if (now - lastInboundHeartbeatAt >= INBOUND_HEARTBEAT_MS) inspectInboundIframeAuth();
                 coordinateLiveFilterMonitors(false);
                 coordinateSalesFeedMonitor(false);
+                ranTopCampaignsWorkforcePoll = true;
                 pollReadOnlyWorkforceApi(false);
             }
         } else if (isCampaignsPage()) {
             teardownInboundIframe();
+        }
+        if (!ranTopCampaignsWorkforcePoll && window.top === window && !isCallToolsLoginPage() && !isAppRootEmpty()) {
+            pollReadOnlyWorkforceApi(false);
         }
         if (isQueuesPage()) {
             teardownInboundIframe();
@@ -2486,17 +5115,24 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     function installObserver() {
         if (observer) observer.disconnect();
         const target = document.body;
+        let lastObserverWfPollAt = 0;
         observer = new MutationObserver(function (mutations) {
+            if (extContextInvalidated || extBuildMismatchInfo || !isExtCtxValid()) return;
             if (!isMonitorPage()) return;
+            if (Array.isArray(mutations) && mutations.length > 0 && mutations.every(function (m) {
+                return m && m.target && m.target.closest && m.target.closest("#ct-operations-dashboard-east3");
+            })) {
+                return;
+            }
             if (isCampaignEditPage()) {
                 if (!observer._editT) {
-                    observer._editT = window.setTimeout(function () { observer._editT = 0; observeCampaignEditForm(); }, 120);
+                    observer._editT = window.setTimeout(function () { observer._editT = 0; if (!extContextInvalidated && isExtCtxValid()) observeCampaignEditForm(); }, 120);
                 }
                 return;
             }
             if (isLiveFiltersPage()) {
                 if (!observer._lfT) {
-                    observer._lfT = window.setTimeout(function () { observer._lfT = 0; observeLiveFiltersPage(); }, 120);
+                    observer._lfT = window.setTimeout(function () { observer._lfT = 0; if (!extContextInvalidated && isExtCtxValid()) observeLiveFiltersPage(); }, 120);
                 }
                 return;
             }
@@ -2504,7 +5140,12 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 scheduleSalesDomObserve();
                 return;
             }
-            if (isQueuesPage()) {
+            const obsNow = Date.now();
+            if (window.top === window && !isCallToolsLoginPage() && !isAppBootstrapping() && (obsNow - lastObserverWfPollAt) >= 2500) {
+                lastObserverWfPollAt = obsNow;
+                pollReadOnlyWorkforceApi(false);
+            }
+        if (isQueuesPage()) {
                 if (mutations.some(mutationTouchesQueueTable)) scheduleDomRead();
                 return;
             }
@@ -2521,7 +5162,12 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         let ticks = 0;
         const epoch = bgRouteEpoch;
         if (fastBgRetryTimer) window.clearInterval(fastBgRetryTimer);
+        const _hadFastCtx = isExtCtxValid();
         fastBgRetryTimer = window.setInterval(function () {
+            if (_hadFastCtx && !isExtCtxValid()) {
+                handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated during fast background retry");
+                return;
+            }
             ticks++;
             if (epoch !== bgRouteEpoch) {
                 window.clearInterval(fastBgRetryTimer);
@@ -2572,8 +5218,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         if (observer) observer.disconnect();
         if (visibilityListener) document.removeEventListener("visibilitychange", visibilityListener);
         if (windowStorageListener) window.removeEventListener("storage", windowStorageListener);
-        if (chromeStorageListener && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
-            chrome.storage.onChanged.removeListener(chromeStorageListener);
+        if (observer && observer._editT) { window.clearTimeout(observer._editT); observer._editT = 0; }
+        if (observer && observer._lfT) { window.clearTimeout(observer._lfT); observer._lfT = 0; }
+        if (chromeStorageListener && isExtCtxValid() && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+            try { chrome.storage.onChanged.removeListener(chromeStorageListener); } catch (_) {}
         }
         intervalId = null;
         observerTimer = null;
@@ -2598,9 +5246,11 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             window.__CT_EDIT_EVENTS_ATTACHED_EAST3 = true;
             ['change', 'input', 'click', 'blur'].forEach(function(evType) {
                 document.addEventListener(evType, function() {
-                    if (!isCampaignEditPage()) return;
+                    if (extContextInvalidated || !isExtCtxValid() || !isCampaignEditPage()) return;
                     [20, 80, 200, 450, 900].forEach(function(delay) {
-                        window.setTimeout(observeCampaignEditForm, delay);
+                        window.setTimeout(function () {
+                            if (!extContextInvalidated && isExtCtxValid()) observeCampaignEditForm();
+                        }, delay);
                     });
                 }, true);
             });
@@ -2610,8 +5260,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             lastInboundCoordinationAt = Date.now();
             if (!isCallToolsLoginPage() && !isAppBootstrapping()) {
                 ensureInboundFeedMonitor();
+                window.setTimeout(function () { if (!isCallToolsLoginPage() && !lastCampaignStatusesApiAt) { coordinateLiveFilterMonitors(false); pollReadOnlyWorkforceApi(false); } }, 150);
                 window.setTimeout(function () { if (!isCallToolsLoginPage()) coordinateLiveFilterMonitors(false); }, 600);
-                window.setTimeout(function () { if (!isCallToolsLoginPage()) { coordinateSalesFeedMonitor(false); pollReadOnlyWorkforceApi(false); } }, 2500);
+                window.setTimeout(function () { if (!isCallToolsLoginPage()) { coordinateSalesFeedMonitor(false); pollReadOnlyWorkforceApi(false); } }, 1500);
             }
         } else if (isQueuesPage()) {
             teardownInboundIframe();
@@ -2636,17 +5287,6 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 readAndPublish("mount-settle-" + delay);
             }, delay);
         });
-        visibilityListener = function () {
-            if (document.visibilityState === "visible") {
-                if (isCampaignEditPage()) {
-                    observeCampaignEditForm();
-                } else if (isCampaignsPage()) {
-                    readAndPublish("tab-visibility-recovery", true);
-                }
-            }
-        };
-        document.addEventListener("visibilitychange", visibilityListener);
-
         // Intercept Angular SPA Navigation
         (function interceptSpa() {
             if (window.__CT_SPA_INTERCEPTED_EAST3) return;
@@ -2698,34 +5338,75 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             if ((e.key === VERIFIED_FILTERS_KEY || e.key === LIVE_FILTERS_INVENTORY_KEY) && isCampaignsPage()) {
                 readAndPublish("storage-sync-verified-filter", true);
             }
-            if ((e.key === SALES_DOM_FEED_KEY || e.key === CONTACT_TAGS_CACHE_KEY) && isTopLevelCampaignsPage()) {
+            if ((e.key === SALES_DOM_FEED_KEY || e.key === CONTACT_TAGS_CACHE_KEY) && window.top === window && !isCallToolsLoginPage()) {
                 window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "storage-sync", observedAt: Date.now() } }));
             }
         };
         window.addEventListener("storage", windowStorageListener);
-        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
+        if (isExtCtxValid() && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
             chromeStorageListener = function (changes) {
+                if (!isExtCtxValid()) {
+                    handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated on storage change");
+                    return;
+                }
                 if (changes && (changes[VERIFIED_FILTERS_KEY] || changes[LIVE_FILTERS_INVENTORY_KEY]) && isCampaignsPage()) {
                     readAndPublish("chrome-storage-verified-filter", true);
                 }
-                if (changes && (changes[SALES_DOM_FEED_KEY] || changes[CONTACT_TAGS_CACHE_KEY]) && isTopLevelCampaignsPage()) {
+                if (changes && (changes[SALES_DOM_FEED_KEY] || changes[CONTACT_TAGS_CACHE_KEY]) && window.top === window && !isCallToolsLoginPage()) {
                     window.dispatchEvent(new CustomEvent("CT_EAST_3_SALES_FEED_UPDATED", { detail: { route: "chrome-storage-sync", observedAt: Date.now() } }));
                 }
             };
             chrome.storage.onChanged.addListener(chromeStorageListener);
         }
-        intervalId = window.setInterval(poll, POLL_MS);
+        const _hadExtRuntime = isExtCtxValid();
+        checkBuildAndContextIntegrity(true);
+        intervalId = window.setInterval(function () {
+            if (_hadExtRuntime && !isExtCtxValid()) {
+                handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension reloaded or unloaded — refresh page");
+                return;
+            }
+            if (!checkBuildAndContextIntegrity(false)) return;
+            poll();
+        }, POLL_MS);
         if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-            document.addEventListener("visibilitychange", function () {
-                if (!document.hidden) {
-                    poll(); // Immediate wake-up poll upon returning to foreground
+            visibilityListener = function () {
+                if (document.visibilityState === "visible" && !document.hidden && !extContextInvalidated && !extBuildMismatchInfo) {
+                    if (_hadExtRuntime && !isExtCtxValid()) {
+                        handleRuntimeDegradation("CONTEXT_INVALIDATED", "Extension context invalidated on tab focus");
+                        return;
+                    }
+                    checkBuildAndContextIntegrity(true);
+                    if (isCampaignEditPage()) {
+                        observeCampaignEditForm();
+                    } else if (isCampaignsPage()) {
+                        readAndPublish("tab-visibility-recovery", true);
+                    }
+                    poll();
+                    if (window.top === window && !isCallToolsLoginPage()) {
+                        pollReadOnlyWorkforceApi(true).catch(function () {});
+                    }
                 }
-            });
+            };
+            document.addEventListener("visibilitychange", visibilityListener);
         }
     }
 
-    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    if (isExtCtxValid() && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
         chrome.runtime.onMessage.addListener(function (message) {
+            if (!isExtCtxValid()) return;
+            if (message && message.type === "CT_EAST_3_BG_BUILD_INFO") {
+                if (message.buildId && message.buildId !== CT_EAST3_BUILD_ID) {
+                    handleRuntimeDegradation("BUILD_MISMATCH", "Extension updated to build " + message.buildId + " (tab running " + CT_EAST3_BUILD_ID + ") — refresh tab", { bgBuildId: message.buildId, version: message.version });
+                }
+                return;
+            }
+            if (extContextInvalidated || extBuildMismatchInfo) return;
+            if (message && message.type === "CT_EAST_3_BG_WAKE_POLL") {
+                if (window.top === window && !isCallToolsLoginPage() && !isAppRootEmpty()) {
+                    pollReadOnlyWorkforceApi(false).catch(function () {});
+                }
+                return;
+            }
             if (!message || message.type !== "CT_EAST_3_REFRESH_INBOUND_FEED" || !isQueuesPage()) return;
             lastSourceRefreshAt = Date.now();
             publishFeedStatus("VERIFYING", { reason: "Inbound feed re-check requested from Operations Monitor", route: "queues" });
@@ -2967,6 +5648,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     });
 
     document.addEventListener("CT_EAST_3_REQUEST_INBOUND_REFRESH", function (ev) {
+        if (window.top === window && !isCallToolsLoginPage() && !isAppBootstrapping()) {
+            pollReadOnlyWorkforceApi(false);
+        }
         if (isQueuesPage()) {
             lastSourceRefreshAt = Date.now();
             publishFeedStatus("VERIFYING", { reason: "Manual inbound feed re-check requested", route: "queues" });
@@ -3039,7 +5723,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         const sourceDetails = {};
         if (route === "campaigns") {
             readAndPublish("manual-campaign-refresh", true);
-            const campaigns = window.CTParser && window.CTParser.readCampaigns ? window.CTParser.readCampaigns() : [];
+            const campaigns = Array.isArray(lastPublishedCampaigns) ? lastPublishedCampaigns : [];
             recordsRead = campaigns.length;
             sourceDetails.campaigns = { status: campaigns.length > 0 ? "SUCCESS" : "EMPTY", count: campaigns.length, timestamp: now };
         } else if (route === "live_filters") {

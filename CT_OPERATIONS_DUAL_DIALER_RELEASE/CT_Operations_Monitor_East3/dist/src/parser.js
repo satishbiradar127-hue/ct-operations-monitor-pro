@@ -1,9 +1,13 @@
 console.log("CT Operations Monitor parser loaded (" + ("EAST-3") + ") — v11.5.0"); // compat v11.3.8
 
-const CT_ACTIVE_IMAGE_STATE_CACHE = new Map();
+var CT_ACTIVE_IMAGE_STATE_CACHE = typeof CT_ACTIVE_IMAGE_STATE_CACHE !== "undefined" ? CT_ACTIVE_IMAGE_STATE_CACHE : new Map();
+
+var CT_EAST3_BUILD_ID = "east3-11.5.0-20261207-final";
 
 window.CTParser = {
 
+    BUILD_ID: "east3-11.5.0-20261207-final",
+    CT_EAST3_BUILD_ID: "east3-11.5.0-20261207-final",
     TARGET_HOST: "east-3.calltools.io",
     DIALER: "EAST-3",
 
