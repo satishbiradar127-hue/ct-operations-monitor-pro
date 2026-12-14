@@ -12,6 +12,7 @@
     }
 }(typeof self !== "undefined" ? self : this, function () {
     "use strict";
+    const CT_EAST2_BUILD_ID = "east2-11.5.0-20261207-final";
 
     /**
      * Default Metric Threshold Profiles
@@ -218,6 +219,24 @@
             this.PENDING_KEY = this.prefix + "intelligence_pending_v1";
             this.ALERTS_KEY = this.prefix + "intelligence_alerts_v1";
             this.HISTORY_KEY = this.prefix + "intelligence_history_v1";
+            this.BUILD_ID = CT_EAST2_BUILD_ID;
+            this.MAX_HOT_HISTORY = 500;
+            this.MAX_ARCHIVE_RECORDS = 1500;
+            this.INCIDENT_REGISTRY_KEY = this.prefix + "incident_registry_v2";
+            this.INCIDENT_ARCHIVE_KEY = this.prefix + "incident_archive_v2";
+            this.ALERT_LIFECYCLE_LOG_KEY = this.prefix + "alert_lifecycle_log_v1";
+            this.MIGRATION_BACKUP_KEY = this.prefix + "migration_backup_v1";
+            this.MIGRATION_STATE_KEY = this.prefix + "migration_state_v1";
+            this.incidentRegistry = {
+                schemaVersion: 2,
+                active: [],
+                history: [],
+                archive: [],
+                archiveOverflowWarning: false,
+                archiveDegraded: false,
+                archiveMeta: { count: 0, spilledCount: 0, droppedCount: 0, degraded: false, reason: null, lastSpillAt: null, coldPersistedOk: true }
+            };
+            this._lifecycleSeq = 0;
             this.FILTER_BASELINES_KEY = this.prefix + "intelligence_filter_baselines_v1";
             this.LIVE_FILTERS_INVENTORY_KEY = this.prefix + "live_filters_inventory_v1";
             this.VERIFIED_FILTERS_KEY = this.prefix + "verified_campaign_filters_v1";
@@ -243,9 +262,12 @@
             this.pendingConfirmations = {}; // targetKey -> { count, firstDetectedAt, value, ... }
             this.activeAlerts = [];
             this.history = [];
+            this.alertLifecycleLog = [];
             this.liveFilterChangeHistory = [];
             this.dailyLedger = this.createEmptyDailyLedger();
             this._lastSavedLedgerSig = "";
+            this._saveBatchDepth = 0;
+            this._saveBatchPending = false;
             this.alertRules = [];
             this.lastEvaluationTimestamp = Date.now();
             this.lastOutboundPoll = Date.now();
@@ -436,11 +458,41 @@
         }
 
         resolveAlertsByStatus(statuses) {
-            const set = new Set(Array.isArray(statuses) ? statuses : [statuses]);
-            if (!Array.isArray(this.activeAlerts) || !this.activeAlerts.length) return false;
-            const before = this.activeAlerts.length;
-            this.activeAlerts = this.activeAlerts.filter(a => a && !set.has(a.status));
-            return this.activeAlerts.length !== before;
+            const list = (Array.isArray(statuses) ? statuses : [statuses]).filter(Boolean);
+            const set = new Set(list);
+            if (!set.size) return false;
+            const before = Array.isArray(this.activeAlerts) ? this.activeAlerts.length : 0;
+            if (Array.isArray(this.activeAlerts) && this.activeAlerts.length) {
+                this.activeAlerts = this.activeAlerts.filter(a => a && !set.has(a.status));
+            }
+            let resolvedReg = false;
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active) && this.incidentRegistry.active.length) {
+                const matchingKeys = [];
+                this.incidentRegistry.active.forEach(inc => {
+                    if (!inc || inc.state === "RESOLVED") return;
+                    const incSt = String(inc.label || inc.status || (inc.extraFields && inc.extraFields.status) || "").trim();
+                    const incKey = String(inc.conditionKey || "");
+                    const matchedByStatus = set.has(incSt) || list.some(s => incKey === s || incKey.includes("_" + s + "_"));
+                    if (matchedByStatus) {
+                        matchingKeys.push(inc.incidentId || inc.conditionKey);
+                    }
+                });
+                if (matchingKeys.length) {
+                    const reasonText = "Integrity condition cleared (" + list.join(", ") + ")";
+                    matchingKeys.forEach(k => {
+                        if (this.resolveIncident(k, {
+                            evidenceStatus: "VERIFIED",
+                            completeness: "COMPLETE",
+                            allowPartialTargetRecovery: true,
+                            now: Date.now(),
+                            reason: reasonText
+                        })) {
+                            resolvedReg = true;
+                        }
+                    });
+                }
+            }
+            return resolvedReg || ((Array.isArray(this.activeAlerts) ? this.activeAlerts.length : 0) !== before);
         }
 
         loadState() {
@@ -489,6 +541,12 @@
                         return true;
                     });
                     this.history = (JSON.parse(this.storage.getItem(this.HISTORY_KEY) || "[]") || []).filter(isValidHistory);
+                    try {
+                        const rawLog = JSON.parse(this.storage.getItem(this.ALERT_LIFECYCLE_LOG_KEY) || "[]");
+                        this.alertLifecycleLog = Array.isArray(rawLog) ? rawLog.filter(e => e && (!e.dialer || e.dialer === this.dialer)) : [];
+                    } catch (eLog) {
+                        this.alertLifecycleLog = [];
+                    }
                     this.liveFilterChangeHistory = (JSON.parse(this.storage.getItem(this.CHANGE_HISTORY_KEY) || "[]") || []).filter(h => h && !sameCanonicalFilter(h.previousFilter, h.currentFilter));
                     const rawLedger = this.storage.getItem(this.DAILY_LEDGER_KEY);
                     if (rawLedger) {
@@ -499,13 +557,43 @@
                         if (rawRules) {
                             const parsedRules = JSON.parse(rawRules);
                             if (Array.isArray(parsedRules) && parsedRules.length > 0) {
-                                this.alertRules = parsedRules;
+                                this.alertRules = parsedRules.map(r => this._normalizeAlertRule(r));
                             }
                         }
                     } catch (eRules) { }
                     if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) {
                         this.alertRules = this.getDefaultAlertRules();
+                    } else {
+                        this.alertRules = this.alertRules.map(r => this._normalizeAlertRule(r));
                     }
+                    const rawReg = this.storage.getItem(this.INCIDENT_REGISTRY_KEY);
+                    if (rawReg) {
+                        const parsedReg = JSON.parse(rawReg);
+                        if (parsedReg && parsedReg.schemaVersion === 2 && Array.isArray(parsedReg.active)) {
+                            this.incidentRegistry = Object.assign({
+                                schemaVersion: 2, active: [], history: [], archive: [],
+                                archiveOverflowWarning: false, archiveDegraded: false,
+                                archiveMeta: { count: 0, spilledCount: 0, droppedCount: 0, degraded: false, reason: null, lastSpillAt: null, coldPersistedOk: true }
+                            }, parsedReg);
+                        }
+                    }
+                    try {
+                        const rawArch = this.storage.getItem(this.INCIDENT_ARCHIVE_KEY);
+                        if (rawArch) {
+                            const parsedArch = JSON.parse(rawArch);
+                            if (Array.isArray(parsedArch) && parsedArch.length > 0) {
+                                this.spillToIncidentArchive(parsedArch, "load_local_archive");
+                            }
+                        }
+                    } catch (eArch) {
+                        if (/invalidated/i.test(String(eArch && eArch.message))) {
+                            this._contextInvalidated = true;
+                        } else {
+                            console.warn("CTDataIntelligence failed reading local INCIDENT_ARCHIVE_KEY:", eArch && eArch.message ? eArch.message : eArch);
+                        }
+                    }
+                    this.migrateToIncidentRegistryV2();
+                    this.reconcileLeadAlertsWithRules(Date.now(), { skipSave: true });
                 } catch (e) {
                     console.error("CTDataIntelligence failed to load state from storage:", e);
                     this.baselines = {};
@@ -513,13 +601,15 @@
                     this.pendingConfirmations = {};
                     this.activeAlerts = [];
                     this.history = [];
+                    this.alertLifecycleLog = [];
                     this.liveFilterChangeHistory = [];
                     this.dailyLedger = this.createEmptyDailyLedger();
                 }
             }
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+            if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
                 try {
-                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.CHANGE_HISTORY_KEY, this.DAILY_LEDGER_KEY, this.ALERT_RULES_KEY], (items) => {
+                    chrome.storage.local.get([this.BASELINES_KEY, this.FILTER_BASELINES_KEY, this.PENDING_KEY, this.ALERTS_KEY, this.HISTORY_KEY, this.ALERT_LIFECYCLE_LOG_KEY, this.CHANGE_HISTORY_KEY, this.DAILY_LEDGER_KEY, this.ALERT_RULES_KEY, this.INCIDENT_REGISTRY_KEY, this.INCIDENT_ARCHIVE_KEY], (items) => {
+                        if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id || chrome.runtime.lastError) return;
                         if (items) {
                             if (Array.isArray(items[this.ALERT_RULES_KEY]) && items[this.ALERT_RULES_KEY].length > 0) {
                                 // Only hydrate from chrome.storage.local if localStorage did not already have a saved rule set
@@ -528,7 +618,8 @@
                                 if (!hasLocalRules) {
                                     const defaults = this.getDefaultAlertRules();
                                     const byId = new Map(items[this.ALERT_RULES_KEY].filter(r => r && r.id).map(r => [r.id, r]));
-                                    this.alertRules = defaults.map(d => byId.has(d.id) ? Object.assign({}, d, byId.get(d.id)) : d);
+                                    this.alertRules = defaults.map(d => this._normalizeAlertRule(byId.has(d.id) ? Object.assign({}, d, byId.get(d.id)) : d));
+                                    this.reconcileLeadAlertsWithRules(Date.now(), { skipSave: true });
                                 }
                             }
                             if (items[this.BASELINES_KEY]) this.baselines = Object.assign(this.baselines, items[this.BASELINES_KEY]);
@@ -537,16 +628,44 @@
                             if (Array.isArray(items[this.CHANGE_HISTORY_KEY])) {
                                 this.liveFilterChangeHistory = items[this.CHANGE_HISTORY_KEY].filter(h => h && !sameCanonicalFilter(h.previousFilter, h.currentFilter));
                             }
+                            if (Array.isArray(items[this.ALERT_LIFECYCLE_LOG_KEY]) && items[this.ALERT_LIFECYCLE_LOG_KEY].length > 0) {
+                                const seenEvt = new Set((this.alertLifecycleLog || []).map(e => e && e.eventId).filter(Boolean));
+                                items[this.ALERT_LIFECYCLE_LOG_KEY].forEach(e => {
+                                    if (e && e.eventId && !seenEvt.has(e.eventId) && (!e.dialer || e.dialer === this.dialer)) {
+                                        this.alertLifecycleLog.push(e);
+                                        seenEvt.add(e.eventId);
+                                    }
+                                });
+                            }
                             if (items[this.DAILY_LEDGER_KEY]) {
                                 this.dailyLedger = this.mergeDailyLedgers(this.dailyLedger, items[this.DAILY_LEDGER_KEY]);
                             }
+                            if (items[this.INCIDENT_REGISTRY_KEY] && items[this.INCIDENT_REGISTRY_KEY].schemaVersion === 2) {
+                                const cReg = items[this.INCIDENT_REGISTRY_KEY];
+                                if (Array.isArray(cReg.history) && cReg.history.length > (this.incidentRegistry.history || []).length) {
+                                    const seenH = new Set((this.incidentRegistry.history || []).map(x => x && (x.incidentId || x.id)));
+                                    cReg.history.forEach(x => {
+                                        const k = x && (x.incidentId || x.id);
+                                        if (k && !seenH.has(k)) { this.incidentRegistry.history.push(x); seenH.add(k); }
+                                    });
+                                }
+                            }
+                            if (Array.isArray(items[this.INCIDENT_ARCHIVE_KEY]) && items[this.INCIDENT_ARCHIVE_KEY].length > 0) {
+                                this.spillToIncidentArchive(items[this.INCIDENT_ARCHIVE_KEY], "chrome_cold_archive_hydrate");
+                            }
                             if (Array.isArray(items[this.ALERTS_KEY]) && items[this.ALERTS_KEY].length) {
+                                const todayKey = this.getOperationalDateKey(Date.now(), this.EAST2_TIMEZONE || "America/New_York");
                                 const currentIds = new Set(this.activeAlerts.map(a => a.id));
+                                const resolvedIds = new Set((this.history || []).filter(h => h && (h.resolved || h.incidentState === "RESOLVED" || h.incidentState === "DISMISSED")).map(h => h.id));
                                 items[this.ALERTS_KEY].forEach(a => {
-                                    if (isValidAlert(a) && a.id && !currentIds.has(a.id) && !a.acknowledged) {
-                                        this.activeAlerts.push(a);
-                                    }
+                                    if (!isValidAlert(a) || !a.id || currentIds.has(a.id) || a.acknowledged) return;
+                                    if (a.incidentState === "RESOLVED" || a.incidentState === "DISMISSED" || resolvedIds.has(a.id)) return;
+                                    const aDate = a.dateKey || (a.timestamp ? this.getOperationalDateKey(a.timestamp, this.EAST2_TIMEZONE || "America/New_York") : null);
+                                    if (aDate && aDate !== todayKey && (a.category === "SALES_GOAL" || a.category === "SUDDEN_INCREASE" || a.category === "SUDDEN_DECREASE")) return;
+                                    this.activeAlerts.push(a);
                                 });
+                                this.migrateToIncidentRegistryV2();
+                    this.reconcileLeadAlertsWithRules(Date.now(), { skipSave: true });
                             }
                         }
                     });
@@ -554,57 +673,553 @@
             }
         }
 
+        compactArchiveRecord(item) {
+            if (!item || typeof item !== "object") return null;
+            const id = item.incidentId || item.id;
+            if (!id) return null;
+            return {
+                id: item.id || id,
+                incidentId: item.incidentId || id,
+                conditionKey: item.conditionKey || null,
+                dialer: item.dialer || this.dialer,
+                direction: item.direction || null,
+                category: item.category || null,
+                severity: item.severity || "info",
+                state: item.state || item.incidentState || "RESOLVED",
+                incidentState: item.incidentState || item.state || "RESOLVED",
+                campaignId: item.campaignId || null,
+                campaignName: item.campaignName || item.targetName || item.name || null,
+                targetName: item.targetName || item.campaignName || null,
+                metric: item.metric || null,
+                label: item.label || item.status || null,
+                previous: item.previous !== undefined ? item.previous : null,
+                current: item.current !== undefined ? item.current : null,
+                message: String(item.message || "").slice(0, 320),
+                occurrenceCount: Number(item.occurrenceCount || item.incidentCount || 1) || 1,
+                reopenCount: Number(item.reopenCount || 0) || 0,
+                timestamp: Number(item.timestamp || item.firstSeenAt || 0) || Date.now(),
+                firstDetectedAt: item.firstDetectedAt || null,
+                lastObservedTimestamp: Number(item.lastObservedTimestamp || item.lastSeenAt || item.timestamp || 0) || null,
+                resolved: Boolean(item.resolved || item.state === "RESOLVED" || item.incidentState === "RESOLVED"),
+                resolvedAt: item.resolvedAt || null,
+                resolvedTimestamp: Number(item.resolvedTimestamp || 0) || null,
+                resolutionMode: item.resolutionMode || null,
+                resolutionCondition: item.resolutionCondition || null,
+                ruleOwner: item.ruleOwner || null,
+                evidenceStatus: item.evidenceStatus || "VERIFIED",
+                completeness: item.completeness || "COMPLETE",
+                evidence: Array.isArray(item.evidence) ? item.evidence.slice(-2) : (item.evidence || null),
+                resolutionEvidence: item.resolutionEvidence || null
+            };
+        }
+
+        spillToIncidentArchive(records, reason = "hot_history_spill") {
+            if (!this.incidentRegistry || typeof this.incidentRegistry !== "object") {
+                this.incidentRegistry = { schemaVersion: 2, active: [], history: [], archive: [], archiveOverflowWarning: false, archiveDegraded: false, archiveMeta: {} };
+            }
+            if (!Array.isArray(this.incidentRegistry.archive)) this.incidentRegistry.archive = [];
+            if (!this.incidentRegistry.archiveMeta || typeof this.incidentRegistry.archiveMeta !== "object") {
+                this.incidentRegistry.archiveMeta = { count: 0, spilledCount: 0, droppedCount: 0, degraded: false, reason: null, lastSpillAt: null, coldPersistedOk: true };
+            }
+            const list = Array.isArray(records) ? records : [records];
+            const byId = new Map();
+            this.incidentRegistry.archive.forEach(rec => {
+                const c = this.compactArchiveRecord(rec);
+                if (c) byId.set(c.incidentId || c.id, c);
+            });
+            let added = 0;
+            list.forEach(rec => {
+                const c = this.compactArchiveRecord(rec);
+                if (!c) return;
+                const k = c.incidentId || c.id;
+                if (!byId.has(k)) added++;
+                const prev = byId.get(k);
+                if (!prev || Number(c.resolvedTimestamp || c.lastObservedTimestamp || c.timestamp || 0) >= Number(prev.resolvedTimestamp || prev.lastObservedTimestamp || prev.timestamp || 0)) {
+                    byId.set(k, c);
+                }
+            });
+            const merged = Array.from(byId.values()).sort((a, b) => Number(b.resolvedTimestamp || b.timestamp || 0) - Number(a.resolvedTimestamp || a.timestamp || 0));
+            const maxCap = Number(this.MAX_ARCHIVE_RECORDS || 1500);
+            if (merged.length > maxCap) {
+                const dropped = merged.length - maxCap;
+                this.incidentRegistry.archive = merged.slice(0, maxCap);
+                this.incidentRegistry.archiveMeta.droppedCount = Number(this.incidentRegistry.archiveMeta.droppedCount || 0) + dropped;
+                this.incidentRegistry.archiveDegraded = true;
+                this.incidentRegistry.archiveOverflowWarning = true;
+                this.incidentRegistry.archiveMeta.degraded = true;
+                this.incidentRegistry.archiveMeta.reason = "Archive cold store capacity (" + maxCap + ") exceeded; " + this.incidentRegistry.archiveMeta.droppedCount + " oldest archived item(s) dropped";
+            } else {
+                this.incidentRegistry.archive = merged;
+            }
+            this.incidentRegistry.archiveMeta.count = this.incidentRegistry.archive.length;
+            this.incidentRegistry.archiveMeta.spilledCount = Number(this.incidentRegistry.archiveMeta.spilledCount || 0) + added;
+            if (added > 0) this.incidentRegistry.archiveMeta.lastSpillAt = Date.now();
+            return { added, totalArchived: this.incidentRegistry.archive.length, reason };
+        }
+
+        beginSaveBatch() {
+            this._saveBatchDepth = Number(this._saveBatchDepth || 0) + 1;
+        }
+
+        endSaveBatch() {
+            if (this._saveBatchDepth > 0) {
+                this._saveBatchDepth -= 1;
+            }
+            if (this._saveBatchDepth <= 0 && this._saveBatchPending) {
+                this._saveBatchDepth = 0;
+                this._saveBatchPending = false;
+                this.saveState();
+            }
+        }
+
         saveState() {
+            if (this._saveBatchDepth > 0) {
+                this._saveBatchPending = true;
+                return;
+            }
             const allDates = Object.keys(this.dailyLedger.days || {}).sort();
             if (allDates.length > 7) {
                 allDates.slice(0, allDates.length - 7).forEach(k => delete this.dailyLedger.days[k]);
             }
             const ledgerJson = JSON.stringify(this.dailyLedger);
             const ledgerChanged = ledgerJson !== this._lastSavedLedgerSig;
+            const alertsJson = JSON.stringify(this.activeAlerts);
+            const alertsChanged = alertsJson !== this._lastSavedAlertsSig;
+            if (this.history.length > 500) {
+                const overflow = this.history.slice(500);
+                this.history = this.history.slice(0, 500);
+                this.spillToIncidentArchive(overflow, "hot_history_cap_500");
+            }
+            const historySlice = this.history.slice(0, 500);
+            const historyJson = JSON.stringify(historySlice);
+            const historyChanged = historyJson !== this._lastSavedHistorySig;
+            const lifecycleSlice = (this.alertLifecycleLog || []).slice(-1500);
+            const lifecycleJson = JSON.stringify(lifecycleSlice);
+            const lifecycleChanged = lifecycleJson !== this._lastSavedLifecycleSig;
+            const rulesJson = JSON.stringify(this.alertRules || []);
+            const rulesChanged = rulesJson !== this._lastSavedRulesSig;
+            const metaJson = JSON.stringify([this.baselines, this.filterBaselines, this.pendingConfirmations, this.liveFilterChangeHistory.slice(0, 100)]);
+            const metaChanged = metaJson !== this._lastSavedMetaSig;
+
+            if (!ledgerChanged && !alertsChanged && !historyChanged && !lifecycleChanged && !rulesChanged && !metaChanged) {
+                this._saveWritesSkipped = (this._saveWritesSkipped || 0) + 1;
+                return;
+            }
+            this._saveWritesExecuted = (this._saveWritesExecuted || 0) + 1;
+
+            let metaOk = !metaChanged;
+            let alertsOk = !alertsChanged;
+            let historyOk = !historyChanged;
+            let lifecycleOk = !lifecycleChanged;
+            let ledgerOk = !ledgerChanged;
+            let rulesOk = !rulesChanged;
+            const failedKeys = [];
+            const persistenceErrors = [];
+
+            const safeSet = (key, value, compactors) => {
+                try {
+                    this.storage.setItem(key, value);
+                    return true;
+                } catch (err) {
+                    let lastErr = err;
+                    const list = Array.isArray(compactors) ? compactors : (typeof compactors === "function" ? [compactors] : []);
+                    for (let i = 0; i < list.length; i++) {
+                        try {
+                            const compacted = list[i]();
+                            if (compacted !== null && compacted !== undefined) {
+                                this.storage.setItem(key, compacted);
+                                return true;
+                            }
+                        } catch (cErr) {
+                            lastErr = cErr;
+                        }
+                    }
+                    failedKeys.push(key);
+                    persistenceErrors.push({ key, error: (lastErr && lastErr.message) ? lastErr.message : String(lastErr), chars: String(value).length });
+                    console.error(`CTDataIntelligence failed to persist state [${key}] (${String(value).length} chars):`, lastErr);
+                    return false;
+                }
+            };
+
+            const compactHistItem = (h) => h ? Object.assign({}, h, {
+                extraFields: undefined, evidence: undefined, history: undefined,
+                auditTrail: undefined, originalTrigger: undefined, priorOriginalTrigger: undefined,
+                resolutionEvidence: undefined, observations: undefined
+            }) : h;
+
+            const compactActiveIncident = (inc) => {
+                if (!inc || typeof inc !== "object") return inc;
+                return {
+                    incidentId: inc.incidentId,
+                    triggerEventId: inc.triggerEventId,
+                    originalTrigger: inc.originalTrigger ? {
+                        triggerEventId: inc.originalTrigger.triggerEventId,
+                        incidentId: inc.originalTrigger.incidentId,
+                        triggeredAt: inc.originalTrigger.triggeredAt,
+                        conditionKey: inc.originalTrigger.conditionKey,
+                        severity: inc.originalTrigger.severity
+                    } : null,
+                    schemaVersion: inc.schemaVersion || 2,
+                    fingerprint: inc.fingerprint,
+                    fingerprintAliases: Array.isArray(inc.fingerprintAliases) ? inc.fingerprintAliases.slice(0, 6) : [],
+                    conditionKey: inc.conditionKey,
+                    dialer: inc.dialer,
+                    ruleId: inc.ruleId,
+                    ruleOwner: inc.ruleOwner,
+                    resourceType: inc.resourceType,
+                    canonicalResourceKey: inc.canonicalResourceKey,
+                    identityConfidence: inc.identityConfidence,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName,
+                    targetId: inc.targetId,
+                    targetName: inc.targetName,
+                    name: inc.name,
+                    category: inc.category,
+                    metric: inc.metric,
+                    label: inc.label,
+                    eventTitle: inc.eventTitle,
+                    message: String(inc.message || "").slice(0, 400),
+                    recommendedAction: String(inc.recommendedAction || inc.action || "").slice(0, 300),
+                    severity: inc.severity,
+                    state: inc.state,
+                    evidenceStatus: inc.evidenceStatus,
+                    deliveredToAlertCenter: Boolean(inc.deliveredToAlertCenter),
+                    deliveryStatus: inc.deliveryStatus,
+                    deliveryFailureReason: inc.deliveryFailureReason || null,
+                    firstSeenAt: inc.firstSeenAt,
+                    lastSeenAt: inc.lastSeenAt,
+                    lastVerifiedAt: inc.lastVerifiedAt,
+                    resolvedAt: inc.resolvedAt,
+                    reopenedAt: inc.reopenedAt,
+                    acknowledgedAt: inc.acknowledgedAt,
+                    dismissedAt: inc.dismissedAt,
+                    escalatedAt: inc.escalatedAt,
+                    acknowledged: Boolean(inc.acknowledged),
+                    occurrenceCount: inc.occurrenceCount || 1,
+                    parentIncidentId: inc.parentIncidentId || null,
+                    recurrenceSequence: inc.recurrenceSequence || 0,
+                    current: inc.current,
+                    previous: inc.previous,
+                    availableLeads: inc.availableLeads,
+                    threshold: inc.threshold,
+                    signature: inc.signature || null,
+                    dateKey: inc.dateKey || null,
+                    history: Array.isArray(inc.history) ? inc.history.slice(-10) : [],
+                    evidence: Array.isArray(inc.evidence) ? inc.evidence.slice(-3) : []
+                };
+            };
+
+            const compactMinimalAlert = (a) => a ? {
+                id: a.id,
+                incidentId: a.incidentId,
+                conditionKey: a.conditionKey,
+                campaignId: a.campaignId,
+                campaignName: a.campaignName || a.targetName || a.name,
+                category: a.category,
+                metric: a.metric,
+                severity: a.severity,
+                label: a.label || a.status,
+                message: String(a.message || "").slice(0, 240),
+                signature: a.signature,
+                state: a.state || a.incidentState,
+                acknowledged: Boolean(a.acknowledged),
+                createdAt: a.createdAt || a.timestamp
+            } : a;
 
             if (this.storage) {
-                // Persist authoritative Alert Rules FIRST in an isolated try/catch so large ledger/history keys cannot block rule writes via QuotaExceededError
-                if (Array.isArray(this.alertRules) && this.alertRules.length > 0) {
-                    try {
-                        this.storage.setItem(this.ALERT_RULES_KEY, JSON.stringify(this.alertRules));
-                    } catch (eRulesSave) {
-                        console.error("CTDataIntelligence failed to persist alertRules:", eRulesSave);
+                if (rulesChanged && Array.isArray(this.alertRules) && this.alertRules.length > 0) {
+                    rulesOk = safeSet(this.ALERT_RULES_KEY, rulesJson);
+                }
+                if (metaChanged) {
+                    const m1 = safeSet(this.BASELINES_KEY, JSON.stringify(this.baselines));
+                    const m2 = safeSet(this.FILTER_BASELINES_KEY, JSON.stringify(this.filterBaselines));
+                    const m3 = safeSet(this.PENDING_KEY, JSON.stringify(this.pendingConfirmations));
+                    const m4 = safeSet(this.CHANGE_HISTORY_KEY, JSON.stringify(this.liveFilterChangeHistory.slice(0, 100)), () => JSON.stringify(this.liveFilterChangeHistory.slice(0, 25)));
+                    metaOk = m1 && m2 && m3 && m4;
+                }
+                if (alertsChanged) {
+                    const unackAlerts = (this.activeAlerts || []).filter(a => a && !a.acknowledged && a.state !== "DISMISSED" && a.incidentState !== "DISMISSED");
+                    const a1 = safeSet(this.ALERTS_KEY, alertsJson, [
+                        () => JSON.stringify((this.activeAlerts || []).slice(0, 150).map(compactHistItem)),
+                        () => JSON.stringify(unackAlerts.slice(0, 60).map(compactHistItem)),
+                        () => JSON.stringify(unackAlerts.slice(0, 20).map(compactMinimalAlert)),
+                        () => JSON.stringify(unackAlerts.slice(0, 5).map(compactMinimalAlert))
+                    ]);
+                    const regHistFull = Array.isArray(this.incidentRegistry.history) ? this.incidentRegistry.history : [];
+                    if (regHistFull.length > 500) {
+                        this.spillToIncidentArchive(regHistFull.slice(500), "registry_hot_cap_500");
+                        this.incidentRegistry.history = regHistFull.slice(0, 500);
+                    }
+                    const prevDropped = Number(this.incidentRegistry.archiveMeta && this.incidentRegistry.archiveMeta.droppedCount || 0);
+                    let hotCompacted = false;
+            const activeListRaw = Array.isArray(this.incidentRegistry.active) ? this.incidentRegistry.active : [];
+            const nowSaveTs = Date.now();
+            if (activeListRaw.length > 0) {
+                const keepActive = [];
+                const settleOldDismissed = [];
+                const recentDismissed = [];
+                activeListRaw.forEach(inc => {
+                    if (!inc) return;
+                    if (inc.state === "DISMISSED") {
+                        const refDismissTs = Number(inc.dismissedAt || inc.lastSeenAt || inc.firstSeenAt || 0);
+                        const ageMs = refDismissTs > 0 ? Math.max(0, nowSaveTs - refDismissTs) : 0;
+                        if (ageMs > 12 * 60 * 60 * 1000 && refDismissTs > 1750000000000) {
+                            settleOldDismissed.push(inc);
+                        } else {
+                            recentDismissed.push(inc);
+                        }
+                    } else {
+                        keepActive.push(inc);
+                    }
+                });
+                recentDismissed.sort((a, b) => Number(b.firstSeenAt || b.dismissedAt || 0) - Number(a.firstSeenAt || a.dismissedAt || 0));
+                if (recentDismissed.length > 25) {
+                    settleOldDismissed.push(...recentDismissed.slice(25));
+                }
+                const retainedDismissed = recentDismissed.slice(0, 25);
+                if (settleOldDismissed.length > 0 || retainedDismissed.length !== activeListRaw.filter(i => i && i.state === "DISMISSED").length) {
+                    this.incidentRegistry.active = keepActive.concat(retainedDismissed);
+                    if (settleOldDismissed.length > 0) {
+                        this.spillToIncidentArchive(settleOldDismissed, "dismissed_12h_archive");
                     }
                 }
-                try {
-                    this.storage.setItem(this.BASELINES_KEY, JSON.stringify(this.baselines));
-                    this.storage.setItem(this.FILTER_BASELINES_KEY, JSON.stringify(this.filterBaselines));
-                    this.storage.setItem(this.PENDING_KEY, JSON.stringify(this.pendingConfirmations));
-                    this.storage.setItem(this.ALERTS_KEY, JSON.stringify(this.activeAlerts));
-                    this.storage.setItem(this.HISTORY_KEY, JSON.stringify(this.history.slice(0, 500))); // Keep newest 500 unshifted events
-                    this.storage.setItem(this.CHANGE_HISTORY_KEY, JSON.stringify(this.liveFilterChangeHistory.slice(0, 100)));
-                    if (ledgerChanged) {
-                        this.storage.setItem(this.DAILY_LEDGER_KEY, ledgerJson);
+            }
+            const activeOrdered = (this.incidentRegistry.active || []).slice().sort((a, b) => {
+                const rank = (inc) => (!inc ? 9 : (inc.state === "DISMISSED" ? 3 : (inc.acknowledged || inc.state === "ACKNOWLEDGED" ? 2 : 1)));
+                const rd = rank(a) - rank(b);
+                if (rd !== 0) return rd;
+                return Number(b.lastSeenAt || b.firstSeenAt || 0) - Number(a.lastSeenAt || a.firstSeenAt || 0);
+            });
+            const activeAll = activeOrdered;
+                    const activeUnack = activeAll.filter(i => i && !i.acknowledged && i.state !== "DISMISSED");
+                    const regFullJson = JSON.stringify({
+                        schemaVersion: 2,
+                        active: activeAll.slice(0, 150).map(compactActiveIncident),
+                        history: this.incidentRegistry.history.slice(0, 500),
+                        archiveOverflowWarning: Boolean(prevDropped > 0),
+                        archiveDegraded: Boolean(prevDropped > 0),
+                        archiveMeta: this.incidentRegistry.archiveMeta || null
+                    });
+                    const regMirrorPayload = regFullJson.length > 260000
+                        ? JSON.stringify({
+                            schemaVersion: 2,
+                            active: activeAll.slice(0, 80).map(compactActiveIncident),
+                            history: this.incidentRegistry.history.slice(0, 60).map(compactHistItem),
+                            archiveOverflowWarning: Boolean(prevDropped > 0),
+                            archiveDegraded: Boolean(prevDropped > 0),
+                            archiveMeta: this.incidentRegistry.archiveMeta || null
+                        })
+                        : regFullJson;
+                    if (regFullJson.length > 260000 && this.incidentRegistry.history.length > 60) {
+                        this.spillToIncidentArchive(this.incidentRegistry.history.slice(60), "proactive_local_quota_spill");
                     }
-                } catch (e) {
-                    console.error("CTDataIntelligence failed to persist state:", e);
+                    const a2 = safeSet(this.INCIDENT_REGISTRY_KEY, regMirrorPayload, [
+                        () => {
+                            hotCompacted = true;
+                            if (this.incidentRegistry.history.length > 50) {
+                                this.spillToIncidentArchive(this.incidentRegistry.history.slice(50), "tier2_hot_compaction");
+                            }
+                            const archMeta = Object.assign({}, this.incidentRegistry.archiveMeta || {}, { count: (this.incidentRegistry.archive || []).length });
+                            return JSON.stringify({
+                                schemaVersion: 2,
+                                active: activeAll.slice(0, 80).map(compactActiveIncident),
+                                history: this.incidentRegistry.history.slice(0, 50).map(compactHistItem),
+                                archiveOverflowWarning: Boolean(prevDropped > 0),
+                                archiveDegraded: Boolean(prevDropped > 0),
+                                archiveMeta: archMeta
+                            });
+                        },
+                        () => {
+                            hotCompacted = true;
+                            if (this.incidentRegistry.history.length > 10) {
+                                this.spillToIncidentArchive(this.incidentRegistry.history.slice(10), "tier3_hot_compaction");
+                            }
+                            return JSON.stringify({
+                                schemaVersion: 2,
+                                active: activeUnack.slice(0, 30).map(compactActiveIncident),
+                                history: this.incidentRegistry.history.slice(0, 10).map(compactHistItem),
+                                archiveOverflowWarning: Boolean(prevDropped > 0),
+                                archiveDegraded: Boolean(prevDropped > 0),
+                                archiveMeta: this.incidentRegistry.archiveMeta || null
+                            });
+                        },
+                        () => {
+                            hotCompacted = true;
+                            if (this.incidentRegistry.history.length > 0) {
+                                this.spillToIncidentArchive(this.incidentRegistry.history, "tier4_emergency_spill");
+                            }
+                            return JSON.stringify({
+                                schemaVersion: 2,
+                                active: activeUnack.slice(0, 10).map(compactMinimalAlert),
+                                history: [],
+                                archiveOverflowWarning: true,
+                                archiveDegraded: true,
+                                archiveMeta: Object.assign({}, this.incidentRegistry.archiveMeta || {}, { degraded: true, reason: "Emergency hot registry compaction active" })
+                            });
+                        }
+                    ]);
+                    // Best-effort cold archive backup to localStorage (only when hot storage isn't full) + chrome.storage.local always receives full cold archive
+                    let localArchOk = true;
+                    if (Array.isArray(this.incidentRegistry.archive) && this.incidentRegistry.archive.length > 0) {
+                        if (!hotCompacted) {
+                            localArchOk = safeSet(this.INCIDENT_ARCHIVE_KEY, JSON.stringify(this.incidentRegistry.archive.slice(0, 250)), [
+                                () => JSON.stringify(this.incidentRegistry.archive.slice(0, 60)),
+                                () => "[]"
+                            ]);
+                        } else {
+                            localArchOk = false;
+                        }
+                    }
+                    alertsOk = a1 && a2;
+                }
+                if (historyChanged) {
+                    const historyLocalVal = historyJson.length > 260000
+                        ? JSON.stringify(historySlice.slice(0, 150).map(compactHistItem))
+                        : historyJson;
+                    historyOk = safeSet(this.HISTORY_KEY, historyLocalVal, [
+                        () => JSON.stringify(historySlice.slice(0, 50).map(compactHistItem)),
+                        () => JSON.stringify(historySlice.slice(0, 15).map(compactHistItem))
+                    ]);
+                }
+                if (lifecycleChanged) {
+                    const lifecycleLocalVal = lifecycleJson.length > 260000
+                        ? JSON.stringify(lifecycleSlice.slice(-200).map(e => Object.assign({}, e, { evidence: undefined, resolutionEvidence: undefined })))
+                        : lifecycleJson;
+                    lifecycleOk = safeSet(this.ALERT_LIFECYCLE_LOG_KEY, lifecycleLocalVal, [
+                        () => JSON.stringify(lifecycleSlice.slice(-120).map(e => Object.assign({}, e, { evidence: undefined, resolutionEvidence: undefined }))),
+                        () => JSON.stringify(lifecycleSlice.slice(-40).map(e => Object.assign({}, e, { evidence: undefined, resolutionEvidence: undefined })))
+                    ]);
+                }
+                if (ledgerChanged) {
+                    ledgerOk = safeSet(this.DAILY_LEDGER_KEY, ledgerJson);
+                }
+            } else {
+                if (rulesChanged) rulesOk = false;
+                if (metaChanged) metaOk = false;
+                if (alertsChanged) alertsOk = false;
+                if (historyChanged) historyOk = false;
+                if (lifecycleChanged) lifecycleOk = false;
+                if (ledgerChanged) ledgerOk = false;
+            }
+            let chromeQueued = false;
+            let contextInvalidated = false;
+            const hasValidExtCtx = (() => {
+                try {
+                    return !this._contextInvalidated && typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id) && Boolean(chrome.storage && chrome.storage.local);
+                } catch (_) {
+                    return false;
+                }
+            })();
+            if (hasValidExtCtx) {
+                try {
+                    const payload = {};
+                    if (metaChanged) {
+                        payload[this.BASELINES_KEY] = this.baselines;
+                        payload[this.FILTER_BASELINES_KEY] = this.filterBaselines;
+                        payload[this.PENDING_KEY] = this.pendingConfirmations;
+                        payload[this.CHANGE_HISTORY_KEY] = this.liveFilterChangeHistory.slice(0, 100);
+                    }
+                    if (alertsChanged) {
+                        payload[this.ALERTS_KEY] = this.activeAlerts;
+                        payload[this.INCIDENT_REGISTRY_KEY] = {
+                            schemaVersion: 2,
+                            active: this.incidentRegistry.active,
+                            history: this.incidentRegistry.history.slice(0, 500),
+                            archiveOverflowWarning: Boolean(this.incidentRegistry.archiveOverflowWarning)
+                        };
+                        if (Array.isArray(this.incidentRegistry.archive) && this.incidentRegistry.archive.length > 0) {
+                            payload[this.INCIDENT_ARCHIVE_KEY] = this.incidentRegistry.archive;
+                        }
+                    }
+                    if (historyChanged) payload[this.HISTORY_KEY] = historySlice;
+                    if (lifecycleChanged) payload[this.ALERT_LIFECYCLE_LOG_KEY] = lifecycleSlice;
+                    if (rulesChanged) payload[this.ALERT_RULES_KEY] = this.alertRules;
+                    if (ledgerChanged) payload[this.DAILY_LEDGER_KEY] = this.dailyLedger;
+                    if (Object.keys(payload).length > 0) {
+                        chromeQueued = true;
+                        if (Array.isArray(this.incidentRegistry.archive) && this.incidentRegistry.archive.length > 0) {
+                            payload[this.INCIDENT_ARCHIVE_KEY] = this.incidentRegistry.archive.slice(0, Number(this.MAX_ARCHIVE_RECORDS || 1500));
+                        }
+                        chrome.storage.local.set(payload, () => {
+                            try {
+                                if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id) return;
+                                if (chrome.runtime.lastError) {
+                                    const errMsg = chrome.runtime.lastError.message || "chrome.storage.local write failed";
+                                    console.error("CTDataIntelligence chrome.storage.local persistence error:", errMsg);
+                                    if (this._lastPersistenceStatus) {
+                                        this._lastPersistenceStatus.chromeStorageError = errMsg;
+                                    }
+                                    if (this.incidentRegistry && this.incidentRegistry.archive && this.incidentRegistry.archive.length > 0) {
+                                        this.incidentRegistry.archiveDegraded = true;
+                                        this.incidentRegistry.archiveOverflowWarning = true;
+                                        if (this.incidentRegistry.archiveMeta) {
+                                            this.incidentRegistry.archiveMeta.degraded = true;
+                                            this.incidentRegistry.archiveMeta.coldPersistedOk = false;
+                                            this.incidentRegistry.archiveMeta.reason = errMsg;
+                                        }
+                                    }
+                                } else if (this.incidentRegistry && this.incidentRegistry.archiveMeta) {
+                                    this.incidentRegistry.archiveMeta.coldPersistedOk = true;
+                                }
+                            } catch (cbErr) {
+                                console.warn("CTDataIntelligence chrome.storage callback warning:", cbErr && cbErr.message ? cbErr.message : cbErr);
+                            }
+                        });
+                    }
+                } catch (chromeErr) {
+                    chromeQueued = false;
+                    const errMsg = chromeErr && chromeErr.message ? chromeErr.message : String(chromeErr);
+                    if (/extension context invalidated/i.test(errMsg)) {
+                        contextInvalidated = true;
+                        this._contextInvalidated = true;
+                        persistenceErrors.push({ key: "chrome.storage.local", error: "EXTENSION_CONTEXT_INVALIDATED" });
+                    } else {
+                        persistenceErrors.push({ key: "chrome.storage.local", error: errMsg });
+                        console.error("CTDataIntelligence chrome.storage.local threw during saveState:", chromeErr);
+                    }
+                }
+            } else if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+                contextInvalidated = true;
+                this._contextInvalidated = true;
+                persistenceErrors.push({ key: "chrome.storage.local", error: "EXTENSION_CONTEXT_INVALIDATED" });
+            }
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.archive) && this.incidentRegistry.archive.length > 0) {
+                const droppedCnt = Number(this.incidentRegistry.archiveMeta && this.incidentRegistry.archiveMeta.droppedCount || 0);
+                let localArchPresent = false;
+                try { localArchPresent = Boolean(this.storage && this.storage.getItem(this.INCIDENT_ARCHIVE_KEY)); } catch (_) { localArchPresent = false; }
+                const coldReachable = Boolean(hasValidExtCtx && !contextInvalidated) || localArchPresent;
+                const deg = droppedCnt > 0 || !coldReachable;
+                this.incidentRegistry.archiveDegraded = deg;
+                this.incidentRegistry.archiveOverflowWarning = deg;
+                if (this.incidentRegistry.archiveMeta) {
+                    this.incidentRegistry.archiveMeta.count = this.incidentRegistry.archive.length;
+                    this.incidentRegistry.archiveMeta.degraded = deg;
+                    this.incidentRegistry.archiveMeta.coldPersistedOk = coldReachable;
+                    if (deg && !this.incidentRegistry.archiveMeta.reason) {
+                        this.incidentRegistry.archiveMeta.reason = droppedCnt > 0
+                            ? ("Archive capacity exceeded (" + droppedCnt + " dropped)")
+                            : "Cold archive storage unreachable (extension context unavailable and local quota exhausted)";
+                    } else if (!deg) {
+                        this.incidentRegistry.archiveMeta.reason = null;
+                    }
                 }
             }
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                try {
-                    const payload = {
-                        [this.BASELINES_KEY]: this.baselines,
-                        [this.FILTER_BASELINES_KEY]: this.filterBaselines,
-                        [this.PENDING_KEY]: this.pendingConfirmations,
-                        [this.ALERTS_KEY]: this.activeAlerts,
-                        [this.HISTORY_KEY]: this.history.slice(-500),
-                        [this.CHANGE_HISTORY_KEY]: this.liveFilterChangeHistory.slice(0, 100),
-                        [this.ALERT_RULES_KEY]: this.alertRules
-                    };
-                    if (ledgerChanged) {
-                        payload[this.DAILY_LEDGER_KEY] = this.dailyLedger;
-                    }
-                    chrome.storage.local.set(payload);
-                } catch (e) { }
-            }
-            if (ledgerChanged) {
-                this._lastSavedLedgerSig = ledgerJson;
-            }
+            const allOk = Boolean(ledgerOk && alertsOk && historyOk && lifecycleOk && rulesOk && metaOk);
+            this._lastPersistenceStatus = {
+                ok: Boolean(allOk || chromeQueued),
+                localStorageOk: allOk,
+                chromeStorageQueued: chromeQueued,
+                contextInvalidated: contextInvalidated,
+                failedKeys: failedKeys,
+                errors: persistenceErrors,
+                at: Date.now()
+            };
+            if (ledgerChanged && ledgerOk) this._lastSavedLedgerSig = ledgerJson;
+            if (alertsChanged && alertsOk) this._lastSavedAlertsSig = alertsJson;
+            if (historyChanged && historyOk) this._lastSavedHistorySig = historyJson;
+            if (lifecycleChanged && lifecycleOk) this._lastSavedLifecycleSig = lifecycleJson;
+            if (rulesChanged && rulesOk) this._lastSavedRulesSig = rulesJson;
+            if (metaChanged && metaOk) this._lastSavedMetaSig = metaJson;
         }
 
         updateVerifiedCampaignFilter(campaignId, campaignName, filterName, source = "CAMPAIGN_EDIT_DOM", timestamp = Date.now(), filterCount = null) {
@@ -633,11 +1248,15 @@
                 if (this.storage) {
                     this.storage.setItem(this.VERIFIED_FILTERS_KEY, JSON.stringify(registry));
                 }
-                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                    chrome.storage.local.set({ [this.VERIFIED_FILTERS_KEY]: registry });
+                if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.set({ [this.VERIFIED_FILTERS_KEY]: registry }, () => { void (chrome.runtime && chrome.runtime.lastError); });
                 }
             } catch (e) {
-                console.error("Failed to update verified campaign filter:", e);
+                if (/invalidated/i.test(String(e && e.message))) {
+                    this._contextInvalidated = true;
+                } else {
+                    console.error("Failed to update verified campaign filter:", e);
+                }
             }
         }
 
@@ -678,6 +1297,9 @@
             const isAuthLost = Boolean(snapshot.authLost);
             const isInboundAuthLost = Boolean(snapshot.inboundAuthLost);
             const isStale = Boolean(snapshot.isStale);
+
+            this.beginSaveBatch();
+            try {
 
             // ENGINE D: Data Integrity - Auth Loss
             if (isAuthLost) {
@@ -772,6 +1394,9 @@
 
             this.saveState();
             return this.activeAlerts;
+            } finally {
+                this.endSaveBatch();
+            }
         }
 
         _extractStrictMetric(c, key) {
@@ -861,6 +1486,28 @@
             const FRESHNESS_WINDOW_MS = 120 * 1000;
             const MAX_BLIND_GAP_MS = 3 * 60 * 1000;
             const dateKey = this.getOperationalDateKey(now);
+
+            // Archive prior-day transient incidents on NY midnight rollover
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active) && this.incidentRegistry._lastRolloverDateKey !== dateKey) {
+                const keptActive = [];
+                const rolledOver = [];
+                this.incidentRegistry.active.forEach(inc => {
+                    if (inc && inc.dateKey && inc.dateKey !== dateKey) {
+                        inc.state = "EXPIRED_ROLLOVER";
+                        inc.resolvedAt = now;
+                        inc.history = inc.history || [];
+                        inc.history.push({ event: "EXPIRED_ROLLOVER", at: new Date(now).toISOString(), timestamp: now, reason: "Operational day rollover to " + dateKey });
+                        rolledOver.push(inc);
+                    } else if (inc) {
+                        keptActive.push(inc);
+                    }
+                });
+                if (rolledOver.length > 0) {
+                    this.incidentRegistry.active = keptActive;
+                    this.incidentRegistry.history = (this.incidentRegistry.history || []).concat(rolledOver).slice(-500);
+                }
+                this.incidentRegistry._lastRolloverDateKey = dateKey;
+            }
 
             // Close any lingering OPEN episodes on previous operational days on day rollover
             Object.keys(this.dailyLedger.days || {}).forEach(prevKey => {
@@ -1523,33 +2170,78 @@
                     timeStr
                 });
 
-                // Per-campaign aggregations and live lead inventory tracking
-                const leads = Number(c.contacts ?? c.__contacts ?? 0);
-                if (Number.isFinite(leads)) {
-                    totalLeads += leads;
-                    const isActive = c.active !== false && c.__active !== false;
-                    if (isActive) {
-                        this.checkCampaignLeadInventory({
-                            cid,
-                            cName: c.name || `Campaign ${cid}`,
-                            contactsVal: leads,
-                            now,
-                            timeStr
-                        });
-                    }
-                }
+                // STAGE 3: Live Filter Change Intelligence (run BEFORE lead inventory check so filter switches re-baseline cleanly)
+                const currFilterId = (c.liveFilterId !== undefined && c.liveFilterId !== null && String(c.liveFilterId).trim() !== "")
+                    ? String(c.liveFilterId).trim()
+                    : null;
+                const currFilterName = (c.liveFilter !== undefined && c.liveFilter !== null && String(c.liveFilter).trim() !== "")
+                    ? String(c.liveFilter).trim()
+                    : null;
+                const explicitCallable = (c.callableLeads !== undefined && c.callableLeads !== null && String(c.callableLeads).trim() !== "" && Number.isFinite(Number(c.callableLeads)))
+                    ? Math.max(0, Number(c.callableLeads))
+                    : null;
+                const lfCount = (c.liveFilterCount !== undefined && c.liveFilterCount !== null && String(c.liveFilterCount).trim() !== "" && Number.isFinite(Number(c.liveFilterCount)))
+                    ? Math.max(0, Number(c.liveFilterCount))
+                    : null;
+                const lfTs = c.liveFilterTimestamp ? Number(c.liveFilterTimestamp) : null;
+                const evalNow = now || Date.now();
+                const lfStale = Boolean(lfTs && Number.isFinite(lfTs) && (evalNow - lfTs) > 180000);
+                const lfVerifiedFresh = Boolean(
+                    lfCount !== null &&
+                    c.liveFilterConfidence === "VERIFIED" &&
+                    currFilterId &&
+                    !c.liveFilterFilterIdMismatch &&
+                    !lfStale
+                );
+                const rawContactsField = c.contacts !== undefined ? c.contacts : c.__contacts;
+                const rawContactsNum = (rawContactsField !== undefined && rawContactsField !== null && String(rawContactsField).trim() !== "" && Number.isFinite(Number(rawContactsField)))
+                    ? Math.max(0, Number(rawContactsField))
+                    : null;
+                const isApiCamp = String(c.source || "") === "API_CAMPAIGNSTATUSES";
+                const verifiedCallableLeads = explicitCallable !== null
+                    ? explicitCallable
+                    : (lfVerifiedFresh
+                        ? lfCount
+                        : ((!isApiCamp && !currFilterId && rawContactsNum !== null && c.__contactsAvailable !== false && !c.__feedStale) ? rawContactsNum : null));
 
-                // STAGE 3: Live Filter Change Intelligence
                 this.checkCampaignLiveFilter({
                     cid,
                     cName: c.name || `Campaign ${cid}`,
+                    filterId: currFilterId,
                     filterVal: c.liveFilter,
+                    filterCount: verifiedCallableLeads,
                     status: c.liveFilterStatus || (c.liveFilter ? "OBSERVED" : "FILTER SOURCE UNAVAILABLE"),
                     source: c.liveFilterSource || "TABLE_COLUMN",
                     confidence: c.liveFilterConfidence || (c.liveFilter ? "VERIFIED" : "UNAVAILABLE"),
-                    now,
+                    snapshotSeq: c.liveFilterSnapshotSeq || c.snapshotSeq || null,
+                    now: evalNow,
                     timeStr
                 });
+
+                // Per-campaign aggregations and live callable lead inventory tracking
+                const metricLeads = verifiedCallableLeads !== null ? verifiedCallableLeads : rawContactsNum;
+                if (metricLeads !== null && Number.isFinite(metricLeads)) {
+                    totalLeads += metricLeads;
+                }
+                const isActive = c.active !== false && c.__active !== false;
+                if (isActive) {
+                    this.checkCampaignLeadInventory({
+                        cid,
+                        cName: c.name || `Campaign ${cid}`,
+                        contactsVal: verifiedCallableLeads,
+                        callableVal: verifiedCallableLeads,
+                        totalContactsVal: rawContactsNum,
+                        filterId: currFilterId,
+                        filterName: currFilterName,
+                        inventorySource: explicitCallable !== null
+                            ? (c.callableSource || "VERIFIED_CALLABLE")
+                            : (lfVerifiedFresh ? (c.liveFilterSource || "API_LIVEFILTERS") : (isApiCamp ? "UNVERIFIED_TOTAL_ONLY" : "LEGACY_CONTACTS")),
+                        verified: verifiedCallableLeads !== null && !c.__feedStale && !c.liveFilterFilterIdMismatch,
+                        isStale: Boolean(c.__feedStale || (explicitCallable === null && lfStale)),
+                        now: evalNow,
+                        timeStr
+                    });
+                }
 
                 const rawAbndField = c.__abandoned !== undefined ? c.__abandoned : c.abandoned;
                 const abndIsExplicit = rawAbndField !== undefined && rawAbndField !== null && String(rawAbndField).trim() !== "" && String(rawAbndField).trim() !== "—" && (!c._metrics || !c._metrics.abandoned || c._metrics.abandoned.isValid !== false);
@@ -1667,8 +2359,15 @@
             }
 
             // Check Monitored Outbound Operational Aggregates + Per-Campaign Attributed Wait Time
+            // Note: Per-campaign verified callable lead monitoring is handled exclusively by checkCampaignLeadInventory() + Low Lead Runway (<2,000);
+            // remove/resolve any stale global aggregate Lead Inventory DECREASE artifact so filter switches or >=2,000 pools never fire false AL-xxxx incidents.
             this.evaluateOperationalMetric("outbound_campaigns_count", activeCampaigns.length, "OUTBOUND", "ALL", "Active Campaigns", now, timeStr);
-            this.evaluateOperationalMetric("outbound_leads_inventory", totalLeads, "OUTBOUND", "ALL", "Lead Inventory", now, timeStr);
+            if (this.pendingConfirmations["metric_outbound_leads_inventory_decrease_ALL"]) {
+                delete this.pendingConfirmations["metric_outbound_leads_inventory_decrease_ALL"];
+            }
+            if (Array.isArray(this.activeAlerts)) {
+                this.activeAlerts = this.activeAlerts.filter(a => !(a && String(a.id || "").includes("outbound_leads_inventory_decrease_ALL")));
+            }
             const abndBaseline = this.baselines["metric_outbound_abandoned_ALL"];
             const prevTotalOutbound = (abndBaseline && Number.isFinite(Number(abndBaseline.lastTotalOutbound))) ? Number(abndBaseline.lastTotalOutbound) : 0;
             const looksLikeTransientTableRebuild = totalAbandoned === 0 && (
@@ -1777,6 +2476,9 @@
             } else if (Array.isArray(this.activeAlerts)) {
                 // All current rows are verified by numeric ID — resolve any lingering unattributed wait alert
                 this.activeAlerts = this.activeAlerts.filter(a => !(a && !a.acknowledged && a.dialer === this.dialer && a.targetId === "GLOBAL_UNATTRIBUTED" && a.metric === "Agent Wait Time (Now)"));
+                if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                    this.incidentRegistry.active = this.incidentRegistry.active.filter(inc => !(inc && !inc.acknowledged && inc.dialer === this.dialer && inc.targetId === "GLOBAL_UNATTRIBUTED" && inc.metric === "Agent Wait Time (Now)"));
+                }
             }
         }
 
@@ -2014,7 +2716,10 @@
                     return;
                 }
                 this.recordRuleEvaluation("rule_system_integrity", "OK", now);
-                if (this.isMidnightResetWindow()) {
+                const tzReset = this.timezone || "America/New_York";
+                const baseTs = Number(baseline.updatedAt || baseline.lastObservedAt || 0);
+                const isCrossDayRollover = baseTs > 0 && typeof this.getOperationalDateKey === "function" && this.getOperationalDateKey(baseTs, tzReset) !== this.getOperationalDateKey(now, tzReset);
+                if (this.isMidnightResetWindow() || isCrossDayRollover) {
                     baseline.val = currentValue;
                     baseline.updatedAt = now;
                     return;
@@ -2226,79 +2931,216 @@
          * 2. LARGE LEAD INVENTORY REDUCTION (>= 500 drop or >= 10% drop, debounced over 2 observations)
          * 3. OUT OF LEADS (contacts drops to 0, confirmed over 2 observations)
          */
-        checkCampaignLeadInventory({ cid, cName, contactsVal, now, timeStr }) {
+        checkCampaignLeadInventory({ cid, cName, contactsVal, callableVal, totalContactsVal, filterId, filterName, inventorySource, verified, isStale, now, timeStr }) {
+            const pKeyReduction = `lead_reduction_${cid}`;
+            const pKeyZero = `lead_zero_${cid}`;
+            const clearPending = () => {
+                if (this.pendingConfirmations[pKeyReduction]) delete this.pendingConfirmations[pKeyReduction];
+                if (this.pendingConfirmations[pKeyZero]) delete this.pendingConfirmations[pKeyZero];
+            };
+
+            const rawCandidate = callableVal !== undefined ? callableVal : contactsVal;
+            if (verified === false || isStale === true || rawCandidate === null || rawCandidate === undefined || String(rawCandidate).trim() === "" || !Number.isFinite(Number(rawCandidate))) {
+                clearPending();
+                return null;
+            }
+            const currVal = Math.max(0, Number(rawCandidate));
+            const threshold = Math.max(0, Number(this.getRuleThreshold("rule_lead_inventory_exhaustion", 2000)));
+            const cleanFid = (filterId !== undefined && filterId !== null && String(filterId).trim() !== "") ? String(filterId).trim() : null;
+            const cleanFname = (filterName !== undefined && filterName !== null && String(filterName).trim() !== "") ? String(filterName).trim() : null;
             const bKey = `campaign_leads_${cid}`;
             const baseline = this.baselines[bKey];
 
+            const sameFilterNames = (a, b) => {
+                const canon = (s) => String(s || "")
+                    .replace(/\s*[\(\[]\s*(?:Count|Contacts)\s*:?\s*[0-9,]+\s*[\)\]]/gi, "")
+                    .replace(/\s*\(\s*Not\s+Active\s*\)\s*/gi, "")
+                    .replace(/\s*\(\s*\d{2,6}\s*\)\s*/g, " ")
+                    .replace(/\s+/g, " ")
+                    .trim().toLowerCase();
+                const ca = canon(a), cb = canon(b);
+                return Boolean(ca && cb && ca === cb);
+            };
+
+            const resolveMatchingLeadAlerts = (keysToResolve, reasonText) => {
+                const keySet = new Set(keysToResolve);
+                if (Array.isArray(this.activeAlerts)) {
+                    this.activeAlerts = this.activeAlerts.filter(a => {
+                        if (!a) return false;
+                        if (a.conditionKey && keySet.has(a.conditionKey)) return false;
+                        const aCid = String(a.targetId || a.campaignId || "");
+                        if (aCid === String(cid) && (keySet.has(`lead_zero_${cid}`) && a.status === "OUT OF LEADS" || keySet.has(`lead_reduction_${cid}`) && a.status === "LARGE LEAD INVENTORY REDUCTION")) {
+                            return false;
+                        }
+                        return true;
+                    });
+                }
+                if (typeof this.resolveIncident === "function") {
+                    keysToResolve.forEach(k => {
+                        this.resolveIncident(k, {
+                            allowPartialTargetRecovery: true,
+                            now: now,
+                            reason: reasonText
+                        });
+                    });
+                }
+            };
+
+            // Detect Live Filter switch relative to stored lead baseline so filter switches are never mistaken for depletion
+            let filterSwitched = false;
+            if (baseline) {
+                if (baseline.filterId && cleanFid) {
+                    filterSwitched = String(baseline.filterId) !== cleanFid;
+                } else if (baseline.filterName && cleanFname) {
+                    filterSwitched = !sameFilterNames(baseline.filterName, cleanFname);
+                } else {
+                    const recentTrans = (this.liveFilterChangeHistory || []).find(h => h && String(h.campaignId || "") === String(cid) && Number(h.timestamp || 0) > Number(baseline.updatedAt || 0));
+                    if (recentTrans) filterSwitched = true;
+                }
+            }
+
+            if (filterSwitched) {
+                clearPending();
+                this.baselines[bKey] = {
+                    val: currVal,
+                    filterId: cleanFid,
+                    filterName: cleanFname,
+                    totalContacts: totalContactsVal !== undefined ? totalContactsVal : null,
+                    source: inventorySource || "LIVE_FILTER",
+                    updatedAt: now
+                };
+                if (currVal >= threshold) {
+                    resolveMatchingLeadAlerts(
+                        [pKeyZero, pKeyReduction, `${cid}:LOW_LEADS`, `${cid}:OUT_OF_LEADS`, `RUNWAY:${cid}`],
+                        `Verified Live Filter switch established ${currVal.toLocaleString()} callable leads (above ${threshold.toLocaleString()}).`
+                    );
+                }
+                this.saveState();
+                return null;
+            }
+
             // Cold start: establish baseline without false alerts
             if (!baseline) {
-                this.baselines[bKey] = { val: contactsVal, updatedAt: now };
+                this.baselines[bKey] = {
+                    val: currVal,
+                    filterId: cleanFid,
+                    filterName: cleanFname,
+                    totalContacts: totalContactsVal !== undefined ? totalContactsVal : null,
+                    source: inventorySource || "LIVE_FILTER",
+                    updatedAt: now
+                };
+                if (currVal >= threshold) {
+                    resolveMatchingLeadAlerts(
+                        [pKeyZero, pKeyReduction, `${cid}:LOW_LEADS`, `${cid}:OUT_OF_LEADS`, `RUNWAY:${cid}`],
+                        `Verified baseline confirmed ${currVal.toLocaleString()} callable leads (above ${threshold.toLocaleString()}).`
+                    );
+                }
                 return;
             }
 
             const previousVal = baseline.val;
-            const diff = contactsVal - previousVal;
+            const diff = currVal - previousVal;
+
+            if (currVal >= threshold) {
+                resolveMatchingLeadAlerts(
+                    [pKeyZero, `${cid}:LOW_LEADS`, `${cid}:OUT_OF_LEADS`, `RUNWAY:${cid}`],
+                    `Verified callable inventory recovered to ${currVal.toLocaleString()} leads (above threshold ${threshold.toLocaleString()}).`
+                );
+            }
 
             if (diff === 0) {
-                // Clear any pending alerts for this campaign if stable
-                const pKeyReduction = `lead_reduction_${cid}`;
-                const pKeyZero = `lead_zero_${cid}`;
-                if (this.pendingConfirmations[pKeyReduction]) delete this.pendingConfirmations[pKeyReduction];
-                if (this.pendingConfirmations[pKeyZero]) delete this.pendingConfirmations[pKeyZero];
+                clearPending();
+                if (cleanFid && !baseline.filterId) baseline.filterId = cleanFid;
+                if (cleanFname && !baseline.filterName) baseline.filterName = cleanFname;
                 return;
             }
 
-            // 1. POSITIVE CHANGE: NEW LEADS ADDED
+            // 1. POSITIVE CHANGE: NEW LEADS ADDED (only when enabled & strictly above threshold, default > 1,000 added)
             if (diff > 0) {
-                const pKeyReduction = `lead_reduction_${cid}`;
-                const pKeyZero = `lead_zero_${cid}`;
-                if (this.pendingConfirmations[pKeyReduction]) delete this.pendingConfirmations[pKeyReduction];
-                if (this.pendingConfirmations[pKeyZero]) delete this.pendingConfirmations[pKeyZero];
+                clearPending();
+                const leadAddEnabled = this.isLeadAddRuleEnabled();
+                const leadAddThreshold = Math.max(0, Number(this.getLeadAddThreshold(1000)));
+                if (previousVal === 0 && currVal > 0) {
+                    resolveMatchingLeadAlerts(
+                        [pKeyZero, `${cid}:OUT_OF_LEADS`],
+                        `Verified replenishment restored ${currVal.toLocaleString()} callable leads from 0.`
+                    );
+                }
 
-                const pctStr = previousVal > 0 ? `+${Math.round((diff / previousVal) * 100)}%` : `+${diff}`;
-                const alertId = `${this.dialer}_LEADS_ADDED_${cid}_${previousVal}_${contactsVal}`;
-                this.pushActiveAlert({
-                    id: alertId,
-                    dialer: this.dialer,
-                    category: "LEAD_INVENTORY",
-                    direction: "OUTBOUND",
-                    targetId: cid,
-                    targetName: cName,
-                    metric: "Lead Inventory",
-                    status: "NEW LEADS ADDED",
-                    previous: previousVal,
-                    current: contactsVal,
-                    absoluteDiff: diff,
-                    percentDiff: pctStr,
-                    severity: "good",
-                    message: `${this.dialer}: Campaign '${cName}' received +${diff.toLocaleString()} new leads (${previousVal.toLocaleString()} → ${contactsVal.toLocaleString()}).`,
-                    impact: "Dialable lead runway expanded for this active campaign.",
-                    recommendedAction: "No urgent intervention required; verify lead filter pacing matches the newly loaded pool.",
-                    firstDetectedAt: timeStr,
-                    confirmedAt: timeStr,
-                    timestamp: now,
-                    acknowledged: false
-                });
-                baseline.val = contactsVal;
+                if (leadAddEnabled && diff > leadAddThreshold) {
+                    const pctStr = previousVal > 0 ? `+${Math.round((diff / previousVal) * 100)}%` : `+${diff}`;
+                    const alertId = `${this.dialer}_LEADS_ADDED_${cid}_${previousVal}_${currVal}`;
+                    const leadAddConditionKey = `${alertId}_${now}`;
+                    this.pushActiveAlert({
+                        id: alertId,
+                        conditionKey: leadAddConditionKey,
+                        signature: `LEADS_ADDED|${cid}|${cleanFid || "pool"}|${previousVal}|${currVal}|${now}`,
+                        forceRecurrenceOnDismissed: true,
+                        isDiscreteEvent: true,
+                        dialer: this.dialer,
+                        category: "LEAD_INVENTORY",
+                        direction: "OUTBOUND",
+                        targetId: cid,
+                        targetName: cName,
+                        metric: "Lead Inventory",
+                        status: "NEW LEADS ADDED",
+                        eventTitle: "New Leads Added",
+                        previous: previousVal,
+                        current: currVal,
+                        filterId: cleanFid,
+                        filterName: cleanFname,
+                        totalContacts: totalContactsVal !== undefined ? totalContactsVal : null,
+                        source: inventorySource || "LIVE_FILTER",
+                        absoluteDiff: diff,
+                        percentDiff: pctStr,
+                        severity: "good",
+                        message: `${this.dialer}: Campaign '${cName}' received +${diff.toLocaleString()} new leads (${previousVal.toLocaleString()} → ${currVal.toLocaleString()}).`,
+                        impact: "Dialable lead runway expanded for this active campaign.",
+                        recommendedAction: "No urgent intervention required; verify lead filter pacing matches the newly loaded pool.",
+                        firstDetectedAt: timeStr,
+                        confirmedAt: timeStr,
+                        timestamp: now,
+                        acknowledged: false
+                    });
+                } else {
+                    if (this.pendingConfirmations[pKeyZero]) delete this.pendingConfirmations[pKeyZero];
+                }
+                baseline.val = currVal;
+                baseline.filterId = cleanFid || baseline.filterId || null;
+                baseline.filterName = cleanFname || baseline.filterName || null;
                 baseline.updatedAt = now;
                 return;
             }
 
-            // 2. NEGATIVE CHANGE: REDUCTION OR ZERO
+            // 2. NEGATIVE CHANGE: REDUCTION OR ZERO (same filter pool only)
             const drop = Math.abs(diff);
+            const lowBufferEnabled = this.isRuleEnabled("rule_lead_inventory_exhaustion");
 
             // A. OUT OF LEADS (exhaustion to 0)
-            if (contactsVal === 0 && previousVal > 0) {
+            if (currVal === 0 && previousVal > 0) {
+                if (!lowBufferEnabled) {
+                    clearPending();
+                    baseline.val = 0;
+                    baseline.filterId = cleanFid || baseline.filterId || null;
+                    baseline.filterName = cleanFname || baseline.filterName || null;
+                    baseline.updatedAt = now;
+                    return;
+                }
                 const confirmed = this.confirmAndTriggerAlert({
-                    key: `lead_zero_${cid}`,
+                    key: pKeyZero,
                     metric: "Lead Inventory",
                     category: "LEAD_INVENTORY",
                     direction: "OUTBOUND",
                     targetId: cid,
                     targetName: cName,
                     status: "OUT OF LEADS",
+                    eventTitle: "Campaign Pool Exhausted (0 Leads)",
                     previous: previousVal,
                     current: 0,
+                    filterId: cleanFid,
+                    filterName: cleanFname,
+                    totalContacts: totalContactsVal !== undefined ? totalContactsVal : null,
+                    source: inventorySource || "LIVE_FILTER",
                     absoluteDiff: -previousVal,
                     percentDiff: "-100%",
                     severity: "critical",
@@ -2309,43 +3151,61 @@
                 });
                 if (confirmed) {
                     baseline.val = 0;
+                    baseline.filterId = cleanFid || baseline.filterId || null;
+                    baseline.filterName = cleanFname || baseline.filterName || null;
                     baseline.updatedAt = now;
                 }
                 return;
             }
 
-            // B. LARGE LEAD INVENTORY REDUCTION (>= 500 or >= 10%)
-            const isSubstantialDrop = drop >= 500 || (previousVal >= 100 && (drop / previousVal) >= 0.10);
-            if (isSubstantialDrop) {
+            // B. LARGE LEAD INVENTORY REDUCTION (>= dropThreshold or >= 10% same-filter drop; configurable via Alert Rules)
+            const leadDropEnabled = this.isLeadDropRuleEnabled();
+            const leadDropThreshold = Math.max(1, Number(this.getLeadDropThreshold(500)));
+            const isSubstantialDrop = drop >= leadDropThreshold || (previousVal >= 100 && (drop / previousVal) >= 0.10);
+            if (leadDropEnabled && isSubstantialDrop) {
                 const pctStr = `-${Math.round((drop / previousVal) * 100)}%`;
                 const severity = (drop / previousVal) >= 0.30 ? "critical" : "warning";
                 const confirmed = this.confirmAndTriggerAlert({
-                    key: `lead_reduction_${cid}`,
-                    metric: "Lead Inventory",
+                    key: pKeyReduction,
+                    conditionKey: pKeyReduction,
+                    signature: `REDUCTION|${cid}|${cleanFid || "pool"}|${previousVal}|${currVal}|${now}`,
+                    forceRecurrenceOnDismissed: true,
+                    recurrenceReason: `New lead inventory reduction detected (${previousVal.toLocaleString()} -> ${currVal.toLocaleString()})`,
+                    isDiscreteEvent: true,
+                    metric: "Lead Inventory Drop",
                     category: "LEAD_INVENTORY",
                     direction: "OUTBOUND",
                     targetId: cid,
                     targetName: cName,
                     status: "LARGE LEAD INVENTORY REDUCTION",
+                    eventTitle: "Large Lead Inventory Reduction",
                     previous: previousVal,
-                    current: contactsVal,
+                    current: currVal,
+                    filterId: cleanFid,
+                    filterName: cleanFname,
+                    totalContacts: totalContactsVal !== undefined ? totalContactsVal : null,
+                    source: inventorySource || "LIVE_FILTER",
                     absoluteDiff: -drop,
                     percentDiff: pctStr,
                     severity: severity,
                     confirmationsRequired: 2,
-                    message: `LARGE LEAD INVENTORY REDUCTION: ${this.dialer} | ${cName} — Previous inventory: ${previousVal.toLocaleString()}, Current inventory: ${contactsVal.toLocaleString()} (Reduction: -${drop.toLocaleString()})`,
+                    message: `LARGE LEAD INVENTORY REDUCTION: ${this.dialer} | ${cName} — Previous inventory: ${previousVal.toLocaleString()}, Current inventory: ${currVal.toLocaleString()} (Reduction: -${drop.toLocaleString()})`,
                     now,
                     timeStr
                 });
                 if (confirmed) {
-                    baseline.val = contactsVal;
+                    baseline.val = currVal;
+                    baseline.filterId = cleanFid || baseline.filterId || null;
+                    baseline.filterName = cleanFname || baseline.filterName || null;
                     baseline.updatedAt = now;
                 }
                 return;
             }
 
             // C. Minor routine consumption (< 500 and < 10%): update rolling baseline without alert noise
-            baseline.val = contactsVal;
+            baseline.val = currVal;
+            baseline.filterId = cleanFid || baseline.filterId || null;
+            baseline.filterName = cleanFname || baseline.filterName || null;
             baseline.updatedAt = now;
         }
 
@@ -2357,12 +3217,7 @@
          * Unavailable source does NOT overwrite baseline or trigger false removal.
          * Distinct alerts for A -> B -> A transitions.
          */
-        checkCampaignLiveFilter({ cid, cName, filterVal, status, source, confidence, now, timeStr }) {
-            if (!this.isRuleEnabled("rule_live_filter_tampering")) {
-                this.recordRuleEvaluation("rule_live_filter_tampering", "DISABLED", now);
-                return false;
-            }
-            this.recordRuleEvaluation("rule_live_filter_tampering", "OK", now);
+        checkCampaignLiveFilter({ cid, cName, filterId, filterVal, filterCount, status, source, confidence, snapshotSeq, now, timeStr }) {
             if (!this.isRuleEnabled("rule_live_filter_tampering")) {
                 this.recordRuleEvaluation("rule_live_filter_tampering", "DISABLED", now);
                 return false;
@@ -2370,31 +3225,45 @@
             this.recordRuleEvaluation("rule_live_filter_tampering", "OK", now);
             const pKey = `filter_change_${cid}`;
 
-            // If source is unavailable or unreadable, preserve existing baseline and do not alert
-            if (status === "FILTER SOURCE UNAVAILABLE" || filterVal === null || filterVal === undefined) {
+            // If source is unavailable or unverified, preserve existing baseline and do not infer a change
+            if (status === "FILTER SOURCE UNAVAILABLE" || confidence === "UNAVAILABLE" || confidence === "UNVERIFIED" || filterVal === null || filterVal === undefined) {
                 if (this.pendingConfirmations[pKey]) delete this.pendingConfirmations[pKey];
                 return null;
             }
 
             const cleanFilter = String(filterVal).trim();
             if (!cleanFilter) return null;
+            const cleanFid = (filterId !== undefined && filterId !== null && String(filterId).trim() !== "") ? String(filterId).trim() : null;
+            const cleanCount = (filterCount !== undefined && filterCount !== null && Number.isFinite(Number(filterCount))) ? Math.max(0, Number(filterCount)) : null;
 
             const bKey = `campaign_filter_${cid}`;
             const baseline = this.filterBaselines[bKey];
 
-            // 1. Cold start / First observation establishes baseline without false alert
+            // 1. Cold start / First observation establishes baseline without false alert or movement noise
             if (!baseline) {
                 this.filterBaselines[bKey] = {
+                    filterId: cleanFid,
                     filter: cleanFilter,
+                    count: cleanCount,
                     status: status || "OBSERVED",
                     source: source || "TABLE_COLUMN",
+                    snapshotSeq: snapshotSeq || null,
+                    verificationState: "VERIFIED",
                     updatedAt: now
                 };
                 this.saveState();
                 return null;
             }
 
+            // Reject stale or out-of-order snapshots
+            if ((baseline.updatedAt && now && now < Number(baseline.updatedAt)) ||
+                (baseline.snapshotSeq && snapshotSeq && Number(snapshotSeq) < Number(baseline.snapshotSeq))) {
+                return null;
+            }
+
             const previousFilter = baseline.filter;
+            const previousFid = baseline.filterId ? String(baseline.filterId) : null;
+            const previousCount = (baseline.count !== undefined && baseline.count !== null && Number.isFinite(Number(baseline.count))) ? Number(baseline.count) : null;
             const canonicalFilterKey = (s) => String(s || "")
                 .replace(/\(\s*Count\s*:\s*[^)]*\)/gi, "")
                 .replace(/\(\s*Not Active\s*\)/gi, "")
@@ -2403,22 +3272,28 @@
                 .trim()
                 .toLowerCase();
 
-            // 2. Unchanged filter (exact or canonical equivalence ignoring tag/count suffixes): clear any pending confirmation
-            if (previousFilter === cleanFilter || (canonicalFilterKey(previousFilter) && canonicalFilterKey(previousFilter) === canonicalFilterKey(cleanFilter))) {
+            // 2. Unchanged filter: check numeric ID first when both IDs exist; never infer change from name alone when IDs match
+            const sameById = Boolean(previousFid && cleanFid && previousFid === cleanFid);
+            const bothHaveDifferentIds = Boolean(previousFid && cleanFid && previousFid !== cleanFid);
+            const sameByName = Boolean(!bothHaveDifferentIds && (previousFilter === cleanFilter || (canonicalFilterKey(previousFilter) && canonicalFilterKey(previousFilter) === canonicalFilterKey(cleanFilter))));
+            if (sameById || sameByName) {
                 const stripTagNoise = (s) => String(s || "")
                     .replace(/\(\s*Count\s*:\s*[^)]*\)/gi, "")
                     .replace(/\(\s*Not Active\s*\)/gi, "")
                     .replace(/\(\s*\d{2,6}\s*\)/g, "")
                     .replace(/\s+/g, " ")
                     .trim();
-                const prevStripped = stripTagNoise(previousFilter);
                 const currStripped = stripTagNoise(cleanFilter);
-                baseline.filter = cleanFilter === currStripped ? cleanFilter : (prevStripped || cleanFilter);
+                baseline.filter = sameById ? (currStripped || cleanFilter) : (cleanFilter === currStripped ? cleanFilter : (stripTagNoise(previousFilter) || cleanFilter));
+                if (cleanFid) baseline.filterId = cleanFid;
+                if (cleanCount !== null) baseline.count = cleanCount;
+                baseline.updatedAt = now || baseline.updatedAt;
+                if (snapshotSeq) baseline.snapshotSeq = snapshotSeq;
                 if (this.pendingConfirmations[pKey]) delete this.pendingConfirmations[pKey];
                 return null;
             }
-            // Ignore DOM ellipsis truncation ("...parked..." vs full filter name) so narrow columns never trigger false changes
-            if (/(?:\.\.\.|…)\s*$/.test(cleanFilter)) {
+            // Ignore DOM ellipsis truncation ("...parked..." vs full filter name) unless numeric filter IDs clearly differ
+            if (!bothHaveDifferentIds && /(?:\.\.\.|…)\s*$/.test(cleanFilter)) {
                 const truncPrefix = canonicalFilterKey(cleanFilter.replace(/(?:\.\.\.|…)\s*$/, ""));
                 if (truncPrefix && canonicalFilterKey(previousFilter).startsWith(truncPrefix)) {
                     if (this.pendingConfirmations[pKey]) delete this.pendingConfirmations[pKey];
@@ -2428,11 +3303,16 @@
 
             // 3. Genuine change detected: require 2 consecutive observations
             const pending = this.pendingConfirmations[pKey];
-            if (!pending || pending.targetFilter !== cleanFilter) {
+            const pendingMatches = pending && (cleanFid && pending.targetFilterId ? pending.targetFilterId === cleanFid : pending.targetFilter === cleanFilter);
+            if (!pendingMatches) {
                 this.pendingConfirmations[pKey] = {
                     count: 1,
+                    targetFilterId: cleanFid,
                     targetFilter: cleanFilter,
+                    previousFilterId: previousFid,
                     previousFilter: previousFilter,
+                    previousCount: previousCount,
+                    currentCount: cleanCount,
                     firstDetectedAt: timeStr,
                     timestamp: now
                 };
@@ -2475,20 +3355,41 @@
 
             const alertId = `${this.dialer}_FILTER_CHANGED_${cid}_${encodeURIComponent(previousFilter)}_${encodeURIComponent(cleanFilter)}_${now}`;
 
-            const alertObj = {
+            const baseMovementKey = alertStatus === "LIVE FILTER REMOVED"
+                ? `filter_removed_${cid}`
+                : `filter_change_${cid}_${previousFid || canonicalFilterKey(previousFilter)}_${cleanFid || canonicalFilterKey(cleanFilter)}`;
+            const movementConditionKey = alertStatus === "LIVE FILTER REMOVED"
+                ? baseMovementKey
+                : `${baseMovementKey}_${now}`;
+
+            const movementObj = {
                 id: alertId,
+                conditionKey: movementConditionKey,
+                fingerprintAliases: [baseMovementKey],
+                signature: `${baseMovementKey}|${previousFilter}|${cleanFilter}|${now}`,
+                forceRecurrenceOnDismissed: true,
+                forceReopenOnAcknowledged: true,
+                isDiscreteEvent: alertStatus !== "LIVE FILTER REMOVED",
+                recurrenceReason: `Verified ${alertStatus} (${previousFilter} -> ${cleanFilter})`,
                 dialer: this.dialer,
                 category: "LIVE_FILTER",
                 direction: "OUTBOUND",
                 targetId: cid,
+                campaignId: cid,
                 targetName: cName,
                 metric: "Live Filter",
                 status: alertStatus,
                 previous: previousFilter,
+                previousFilterId: previousFid,
                 previousFilter: previousFilter,
+                previousCount: pending.previousCount !== undefined ? pending.previousCount : previousCount,
                 current: cleanFilter,
+                currentFilterId: cleanFid,
                 currentFilter: cleanFilter,
+                currentCount: cleanCount,
                 source: source || "TABLE_COLUMN",
+                snapshotSeq: snapshotSeq || null,
+                verificationState: "VERIFIED",
                 confidence: confidence || "VERIFIED",
                 severity: severity,
                 message: message,
@@ -2500,39 +3401,81 @@
                 acknowledged: false
             };
 
-            this.pushActiveAlert(alertObj);
+            // Route LIVE FILTER REMOVED (critical), LIVE FILTER CHANGED (info), and LIVE FILTER ASSIGNED (info)
+            // into canonical IncidentRegistry & Alert Center while preserving liveFilterChangeHistory and resolving prior removals.
+            if (alertStatus === "LIVE FILTER REMOVED") {
+                this.pushActiveAlert(movementObj);
+            } else {
+                if (Array.isArray(this.activeAlerts)) {
+                    this.activeAlerts = this.activeAlerts.filter(a => !(a && a.category === "LIVE_FILTER" && a.status === "LIVE FILTER REMOVED" && String(a.targetId || a.campaignId || "") === String(cid)));
+                }
+                if (typeof this.resolveIncident === "function") {
+                    this.resolveIncident(`filter_removed_${cid}`, { allowPartialTargetRecovery: true, now, reason: `Live filter assigned: ${cleanFilter}` });
+                }
+            }
 
-            // Record into persistent live filter change history
+            // Record into persistent live filter change history (deduplicated against recentApiTransitions / same seq)
             const historyEntry = {
                 campaignId: cid,
                 campaignName: cName,
+                previousFilterId: previousFid,
                 previousFilter: previousFilter,
+                previousFilterName: previousFilter,
+                previousCount: movementObj.previousCount,
+                currentFilterId: cleanFid,
                 currentFilter: cleanFilter,
+                currentFilterName: cleanFilter,
+                currentCount: cleanCount,
                 status: alertStatus,
                 confirmedAt: timeStr,
                 timestamp: now,
                 source: source || "TABLE_COLUMN",
+                snapshotSeq: snapshotSeq || null,
+                verificationState: "VERIFIED",
                 dialer: this.dialer,
                 severity: severity
             };
             if (!this.liveFilterChangeHistory) this.liveFilterChangeHistory = [];
-            this.liveFilterChangeHistory.unshift(historyEntry);
-            if (this.liveFilterChangeHistory.length > 100) {
-                this.liveFilterChangeHistory = this.liveFilterChangeHistory.slice(0, 100);
+            const alreadyRecorded = this.liveFilterChangeHistory.some(h => h && String(h.campaignId || "") === String(cid) && (
+                (snapshotSeq && h.snapshotSeq && Number(h.snapshotSeq) === Number(snapshotSeq)) ||
+                (Math.abs(now - Number(h.timestamp || 0)) < 60000 &&
+                    ((previousFid && cleanFid && h.previousFilterId === previousFid && h.currentFilterId === cleanFid) ||
+                    (canonicalFilterKey(h.previousFilter) === canonicalFilterKey(previousFilter) && canonicalFilterKey(h.currentFilter) === canonicalFilterKey(cleanFilter))))
+            ));
+            if (!alreadyRecorded) {
+                if (alertStatus !== "LIVE FILTER REMOVED") {
+                    this.pushActiveAlert(movementObj);
+                }
+                this.liveFilterChangeHistory.unshift(historyEntry);
+                if (this.liveFilterChangeHistory.length > 100) {
+                    this.liveFilterChangeHistory = this.liveFilterChangeHistory.slice(0, 100);
+                }
+                if (alertStatus !== "LIVE FILTER REMOVED") {
+                    const alreadyInHist = Array.isArray(this.history) && this.history.some(h => h && (h.id === movementObj.id || h.incidentId === movementObj.id));
+                    if (!alreadyInHist) {
+                        if (!Array.isArray(this.history)) this.history = [];
+                        this.history.unshift(Object.assign({}, movementObj, { incidentState: "RECORDED", resolved: true }));
+                        if (this.history.length > 500) this.history = this.history.slice(0, 500);
+                    }
+                }
             }
 
             // Update baseline
+            baseline.filterId = cleanFid;
             baseline.filter = cleanFilter;
+            baseline.count = cleanCount;
             baseline.status = status || "OBSERVED";
             baseline.source = source || "TABLE_COLUMN";
+            baseline.snapshotSeq = snapshotSeq || baseline.snapshotSeq || null;
+            baseline.verificationState = "VERIFIED";
             baseline.updatedAt = now;
             this.saveState();
-            return alertObj;
+            return movementObj;
         }
 
         /**
-         * Immediately records a verified targeting transition (e.g. from CAMPAIGN_EDIT_DOM)
-         * and updates the live filter baseline so history & transition banners reflect changes instantly.
+         * Immediately records a verified targeting transition (e.g. from API_CAMPAIGNS or CAMPAIGN_EDIT_DOM)
+         * and updates the live filter baseline so Live Filter Movements reflects changes cleanly without false Alert Center incidents.
          */
         recordTargetingTransition(cidOrOpts, cNameArg, prevFilterArg, currFilterArg, currCountArg, sourceArg, prevCountArg) {
             const opts = (cidOrOpts && typeof cidOrOpts === "object") ? cidOrOpts : {
@@ -2547,14 +3490,23 @@
             const cid = String(opts.cid || "").trim();
             if (!cid || !/^[0-9]+$/.test(cid)) return null;
 
+            if (opts.verificationState && opts.verificationState !== "VERIFIED") return null;
+
             const cleanCurr = String(opts.currFilter || "").trim();
-            if (!cleanCurr) return null;
+            const isCurrEmpty = !cleanCurr || cleanCurr === "None" || cleanCurr === "Unassigned" || cleanCurr === "—";
+            if (!cleanCurr && !opts.currFilterId) return null;
 
             const bKey = `campaign_filter_${cid}`;
             const baseline = this.filterBaselines[bKey];
+            const prevFid = (opts.prevFilterId !== undefined && opts.prevFilterId !== null && String(opts.prevFilterId).trim() !== "") ? String(opts.prevFilterId).trim() : (baseline && baseline.filterId ? String(baseline.filterId) : null);
+            const currFid = (opts.currFilterId !== undefined && opts.currFilterId !== null && String(opts.currFilterId).trim() !== "") ? String(opts.currFilterId).trim() : null;
             const previousFilter = String(opts.prevFilter || (baseline ? baseline.filter : "") || "").trim();
             const now = Number(opts.now) || Date.now();
-            if (baseline && baseline.updatedAt && now <= Number(baseline.updatedAt)) {
+            const snapSeq = (opts.snapshotSeq !== undefined && opts.snapshotSeq !== null && Number.isFinite(Number(opts.snapshotSeq))) ? Number(opts.snapshotSeq) : null;
+            if (baseline && baseline.updatedAt && now < Number(baseline.updatedAt)) {
+                return null;
+            }
+            if (baseline && baseline.snapshotSeq && snapSeq && snapSeq <= Number(baseline.snapshotSeq)) {
                 return null;
             }
             const timeStr = new Date(now).toLocaleTimeString();
@@ -2578,42 +3530,66 @@
                 .replace(/\s+/g, " ")
                 .trim();
             const cleanPrevDisplay = stripCountTag(previousFilter);
-            const cleanCurrDisplay = stripCountTag(cleanCurr);
+            const cleanCurrDisplay = stripCountTag(cleanCurr || "None");
 
-            if (!baseline && !cleanPrevDisplay) {
+            // Initial baseline hydration: store baseline without emitting a transition movement
+            if (!baseline && !cleanPrevDisplay && !prevFid) {
+                if (isCurrEmpty) return null;
                 this.filterBaselines[bKey] = {
+                    filterId: currFid,
                     filter: cleanCurrDisplay,
                     count: currCount,
                     status: "ASSIGNED",
                     source: source,
+                    snapshotSeq: snapSeq,
+                    verificationState: "VERIFIED",
                     updatedAt: now
                 };
                 this.saveState();
                 return null;
             }
 
-            if (baseline && baseline.filter && (baseline.filter === cleanCurrDisplay || canonicalFilterKey(baseline.filter) === canonicalFilterKey(cleanCurrDisplay))) {
+            // Never infer a transition from filter names alone when numeric IDs match
+            const baseHasSameId = Boolean(baseline && baseline.filterId && currFid && String(baseline.filterId) === currFid);
+            const prevHasSameId = Boolean(prevFid && currFid && prevFid === currFid);
+            if (prevHasSameId || (baseHasSameId && !opts.prevFilterId && !cleanPrevDisplay)) {
+                if (baseline) {
+                    baseline.filterId = currFid || baseline.filterId;
+                    if (!isCurrEmpty) baseline.filter = cleanCurrDisplay;
+                    if (currCount !== null) baseline.count = currCount;
+                    baseline.updatedAt = now;
+                    baseline.source = source;
+                    if (snapSeq) baseline.snapshotSeq = snapSeq;
+                    this.saveState();
+                }
+                return null;
+            }
+
+            if (baseline && !currFid && !baseline.filterId && baseline.filter && (baseline.filter === cleanCurrDisplay || canonicalFilterKey(baseline.filter) === canonicalFilterKey(cleanCurrDisplay))) {
                 baseline.filter = cleanCurrDisplay;
                 baseline.count = currCount;
                 baseline.updatedAt = now;
                 baseline.source = source;
+                if (snapSeq) baseline.snapshotSeq = snapSeq;
                 this.saveState();
                 return null;
             }
 
-            if (cleanPrevDisplay === cleanCurrDisplay || (cleanPrevDisplay && canonicalFilterKey(cleanPrevDisplay) === canonicalFilterKey(cleanCurrDisplay))) {
+            if ((!prevFid || !currFid) && (cleanPrevDisplay === cleanCurrDisplay || (cleanPrevDisplay && canonicalFilterKey(cleanPrevDisplay) === canonicalFilterKey(cleanCurrDisplay)))) {
                 if (baseline) {
+                    baseline.filterId = currFid || baseline.filterId || null;
                     baseline.filter = cleanCurrDisplay;
                     baseline.count = currCount;
                     baseline.updatedAt = now;
                     baseline.source = source;
+                    if (snapSeq) baseline.snapshotSeq = snapSeq;
                 }
                 this.saveState();
                 return null;
             }
 
-            // Reject truncated ellipsis transition targets matching the already-active filter
-            if (/(?:\.\.\.|…)\s*$/.test(cleanCurrDisplay)) {
+            // Reject truncated ellipsis transition targets unless numeric IDs explicitly differ
+            if (!(prevFid && currFid && prevFid !== currFid) && /(?:\.\.\.|…)\s*$/.test(cleanCurrDisplay)) {
                 const truncPrefix = canonicalFilterKey(cleanCurrDisplay.replace(/(?:\.\.\.|…)\s*$/, ""));
                 if (truncPrefix && canonicalFilterKey(cleanPrevDisplay || (baseline && baseline.filter) || "").startsWith(truncPrefix)) {
                     return null;
@@ -2626,39 +3602,71 @@
                 if (!rec) return false;
                 const rCid = String(rec.targetId || rec.campaignId || "");
                 if (rCid && rCid !== cid) return false;
+                if (snapSeq && rec.snapshotSeq && Number(rec.snapshotSeq) === snapSeq) return true;
                 const rTs = Number(rec.timestamp || 0);
                 if (!rTs || Math.abs(now - rTs) >= 60000) return false;
+                if (prevFid && currFid && rec.previousFilterId && rec.currentFilterId) {
+                    return String(rec.previousFilterId) === prevFid && String(rec.currentFilterId) === currFid;
+                }
                 return canonicalFilterKey(rec.previousFilter || rec.previous || "") === prevCanon &&
                     canonicalFilterKey(rec.currentFilter || rec.current || "") === currCanon;
             };
-            const recentDup = (this.history || []).find(h => h && h.category === "LIVE_FILTER" && isDupRecord(h)) ||
-                (this.liveFilterChangeHistory || []).find(isDupRecord) ||
+            const recentDup = (this.liveFilterChangeHistory || []).find(isDupRecord) ||
+                (this.history || []).find(h => h && h.category === "LIVE_FILTER" && isDupRecord(h)) ||
                 (this.activeAlerts || []).find(a => a && a.category === "LIVE_FILTER" && isDupRecord(a));
             if (recentDup) {
                 this.filterBaselines[bKey] = {
+                    filterId: currFid,
                     filter: cleanCurrDisplay,
                     count: currCount,
-                    status: "ASSIGNED",
+                    status: isCurrEmpty ? "NONE" : "ASSIGNED",
                     source: source,
+                    snapshotSeq: snapSeq,
+                    verificationState: "VERIFIED",
                     updatedAt: now
                 };
+                this.saveState();
                 return null;
             }
 
             const prevCountStr = (prevCount !== null && prevCount !== undefined && Number.isFinite(Number(prevCount))) ? ` (${Number(prevCount).toLocaleString()})` : "";
             const currCountStr = (currCount !== null && currCount !== undefined && Number.isFinite(Number(currCount))) ? ` (${Number(currCount).toLocaleString()})` : "";
             const isPrevEmpty = !previousFilter || previousFilter === "None" || previousFilter === "Unassigned" || previousFilter === "—";
-            const alertStatus = isPrevEmpty ? "LIVE FILTER ASSIGNED" : "LIVE FILTER CHANGED";
-            const severity = "info";
-            const message = isPrevEmpty
-                ? `${this.dialer}: Campaign '${cName}' assigned live filter '${cleanCurr}${currCountStr}'.`
-                : `${this.dialer}: Campaign '${cName}' targeting changed from '${previousFilter}${prevCountStr}' to '${cleanCurr}${currCountStr}'.`;
-            const impactText = "Live filter swaps immediately redirect dialing to a different lead segment and pool size.";
-            const actionText = `Focus '${cName}' (#${cid}) and verify assigned filter pool counts match operational expectations.`;
+            const alertStatus = (!isPrevEmpty && isCurrEmpty) ? "LIVE FILTER REMOVED" : (isPrevEmpty ? "LIVE FILTER ASSIGNED" : "LIVE FILTER CHANGED");
+            const severity = alertStatus === "LIVE FILTER REMOVED" ? "critical" : "info";
+            const message = alertStatus === "LIVE FILTER REMOVED"
+                ? `${this.dialer}: Campaign '${cName}' removed previous filter '${cleanPrevDisplay}${prevCountStr}'.`
+                : (isPrevEmpty
+                    ? `${this.dialer}: Campaign '${cName}' assigned live filter '${cleanCurrDisplay}${currCountStr}'.`
+                    : `${this.dialer}: Campaign '${cName}' targeting changed from '${cleanPrevDisplay}${prevCountStr}' to '${cleanCurrDisplay}${currCountStr}'.`);
+            const impactText = alertStatus === "LIVE FILTER REMOVED"
+                ? "Unfiltered dialing risks contacting unintended segments or exhausting unsegmented lists."
+                : "Live filter swaps immediately redirect dialing to a different lead segment and pool size.";
+            const actionText = alertStatus === "LIVE FILTER REMOVED"
+                ? `Focus '${cName}' (#${cid}) and verify/assign an approved Live Filter immediately.`
+                : `Focus '${cName}' (#${cid}) and verify assigned filter pool counts match operational expectations.`;
 
-            const alertId = `${this.dialer}_FILTER_CHANGED_${cid}_${encodeURIComponent(previousFilter)}_${encodeURIComponent(cleanCurr)}_${now}`;
-            const alertObj = {
+            const filterRuleEnabled = typeof this.isRuleEnabled !== "function" || this.isRuleEnabled("rule_live_filter_tampering");
+            if (typeof this.recordRuleEvaluation === "function") {
+                this.recordRuleEvaluation("rule_live_filter_tampering", filterRuleEnabled ? "OK" : "DISABLED", now);
+            }
+            const alertId = `${this.dialer}_FILTER_CHANGED_${cid}_${encodeURIComponent(previousFilter)}_${encodeURIComponent(cleanCurrDisplay)}_${now}`;
+            const baseMovementKey = alertStatus === "LIVE FILTER REMOVED"
+                ? `filter_removed_${cid}`
+                : `filter_change_${cid}_${prevFid || canonicalFilterKey(previousFilter || "None")}_${currFid || canonicalFilterKey(cleanCurrDisplay)}`;
+            const movementConditionKey = alertStatus === "LIVE FILTER REMOVED"
+                ? baseMovementKey
+                : `${baseMovementKey}_${now}`;
+
+            const movementObj = {
                 id: alertId,
+                conditionKey: movementConditionKey,
+                fingerprintAliases: [baseMovementKey],
+                signature: `${baseMovementKey}|${cleanPrevDisplay}|${cleanCurrDisplay}|${now}`,
+                forceRecurrenceOnDismissed: true,
+                forceReopenOnAcknowledged: true,
+                isDiscreteEvent: alertStatus !== "LIVE FILTER REMOVED",
+                recurrenceReason: `Verified ${alertStatus} (${cleanPrevDisplay} -> ${cleanCurrDisplay})`,
                 dialer: this.dialer,
                 category: "LIVE_FILTER",
                 direction: "OUTBOUND",
@@ -2667,13 +3675,17 @@
                 targetName: cName,
                 metric: "Live Filter",
                 status: alertStatus,
+                previousFilterId: prevFid,
                 previous: previousFilter || "None",
                 previousFilter: previousFilter || "None",
-                current: cleanCurr,
-                currentFilter: cleanCurr,
+                currentFilterId: currFid,
+                current: cleanCurrDisplay,
+                currentFilter: cleanCurrDisplay,
                 previousCount: prevCount,
                 currentCount: currCount,
                 source: source,
+                snapshotSeq: snapSeq,
+                verificationState: "VERIFIED",
                 confidence: "VERIFIED",
                 severity: severity,
                 message: message,
@@ -2688,28 +3700,39 @@
             const pKey = `filter_change_${cid}`;
             if (this.pendingConfirmations[pKey]) delete this.pendingConfirmations[pKey];
 
-            // Supersede any older active LIVE_FILTER alert for this campaign so real A->B->A reversions never get suppressed
+            // Route LIVE FILTER REMOVED (critical), LIVE FILTER CHANGED (info), and LIVE FILTER ASSIGNED (info)
+            // into canonical IncidentRegistry & Alert Center while preserving liveFilterChangeHistory and resolving prior removals.
             if (Array.isArray(this.activeAlerts)) {
-                this.activeAlerts = this.activeAlerts.filter(a => !(a && a.category === "LIVE_FILTER" && String(a.targetId || a.campaignId || "") === cid));
+                this.activeAlerts = this.activeAlerts.filter(a => !(a && a.category === "LIVE_FILTER" && a.status === "LIVE FILTER REMOVED" && String(a.targetId || a.campaignId || "") === cid));
             }
-            const prevHistLen = Array.isArray(this.history) ? this.history.length : 0;
-            this.pushActiveAlert(alertObj);
-            if (!Array.isArray(this.history)) this.history = [];
-            if (this.history.length === prevHistLen) {
-                this.history.unshift(Object.assign({}, alertObj));
+            if (alertStatus === "LIVE FILTER REMOVED") {
+                this.pushActiveAlert(movementObj);
+            } else {
+                if (typeof this.resolveIncident === "function") {
+                    this.resolveIncident(`filter_removed_${cid}`, { allowPartialTargetRecovery: true, now, reason: `Live filter updated to ${cleanCurrDisplay}` });
+                }
+                if (filterRuleEnabled) {
+                    this.pushActiveAlert(movementObj);
+                }
             }
 
             const historyEntry = {
                 campaignId: cid,
                 campaignName: cName,
+                previousFilterId: prevFid,
                 previousFilter: previousFilter || "None",
-                currentFilter: cleanCurr,
+                previousFilterName: previousFilter || "None",
+                currentFilterId: currFid,
+                currentFilter: cleanCurrDisplay,
+                currentFilterName: cleanCurrDisplay,
                 previousCount: prevCount,
                 currentCount: currCount,
                 status: alertStatus,
                 confirmedAt: timeStr,
                 timestamp: now,
                 source: source,
+                snapshotSeq: snapSeq,
+                verificationState: "VERIFIED",
                 dialer: this.dialer,
                 severity: severity
             };
@@ -2718,16 +3741,27 @@
             if (this.liveFilterChangeHistory.length > 100) {
                 this.liveFilterChangeHistory = this.liveFilterChangeHistory.slice(0, 100);
             }
+            if (alertStatus !== "LIVE FILTER REMOVED") {
+                const alreadyInHist = Array.isArray(this.history) && this.history.some(h => h && (h.id === movementObj.id || h.incidentId === movementObj.id));
+                if (!alreadyInHist) {
+                    if (!Array.isArray(this.history)) this.history = [];
+                    this.history.unshift(Object.assign({}, movementObj, { incidentState: "RECORDED", resolved: true }));
+                    if (this.history.length > 500) this.history = this.history.slice(0, 500);
+                }
+            }
 
             this.filterBaselines[bKey] = {
-                filter: cleanCurr,
+                filterId: currFid,
+                filter: cleanCurrDisplay,
                 count: currCount,
-                status: "ASSIGNED",
+                status: isCurrEmpty ? "NONE" : "ASSIGNED",
                 source: source,
+                snapshotSeq: snapSeq,
+                verificationState: "VERIFIED",
                 updatedAt: now
             };
             this.saveState();
-            return alertObj;
+            return movementObj;
         }
 
         /**
@@ -2746,6 +3780,11 @@
                     const alertId = `${this.dialer}_${direction}_GOALS_${targetId}_${now}_${goalsVal}`;
                     this.pushActiveAlert({
                         id: alertId,
+                        conditionKey: alertId,
+                        saleKey: alertId,
+                        signature: `${direction}_GOALS_${targetId}_${goalsVal}`,
+                        forceRecurrenceOnDismissed: true,
+                        isDiscreteEvent: true,
                         dialer: this.dialer,
                         category: "SALES_GOAL",
                         direction,
@@ -2781,6 +3820,11 @@
                     const alertId = `${this.dialer}_${direction}_SALES_${targetId}_${now}_${salesVal}`;
                     this.pushActiveAlert({
                         id: alertId,
+                        conditionKey: alertId,
+                        saleKey: alertId,
+                        signature: `${direction}_SALES_${targetId}_${salesVal}`,
+                        forceRecurrenceOnDismissed: true,
+                        isDiscreteEvent: true,
                         dialer: this.dialer,
                         category: "SALES_GOAL",
                         direction,
@@ -2828,6 +3872,11 @@
                 const alertId = `${this.dialer}_${params.status}_${params.key}_${params.now}`;
                 this.pushActiveAlert({
                     id: alertId,
+                    conditionKey: params.conditionKey || (params.status === "OUT OF LEADS" ? params.key : undefined),
+                    signature: params.signature || undefined,
+                    forceRecurrenceOnDismissed: Boolean(params.forceRecurrenceOnDismissed),
+                    recurrenceReason: params.recurrenceReason || undefined,
+                    isDiscreteEvent: Boolean(params.isDiscreteEvent),
                     dialer: this.dialer,
                     category: params.category || (params.status.includes("LEAD") || params.metric === "Lead Inventory" ? "LEAD_INVENTORY" : (params.status === "INCREASE" ? "SUDDEN_INCREASE" : params.status === "DECREASE" ? "SUDDEN_DECREASE" : "INTEGRITY")),
                     direction: params.direction,
@@ -2897,6 +3946,954 @@
             });
         }
 
+
+        _computeSimpleChecksum(str) {
+            let h = 2166136261;
+            for (let i = 0; i < str.length; i++) {
+                h ^= str.charCodeAt(i);
+                h = Math.imul(h, 16777619);
+            }
+            return (h >>> 0).toString(16);
+        }
+
+        _generateTriggerEventId(now = Date.now()) {
+            this._lifecycleSeq = (this._lifecycleSeq || 0) + 1;
+            return `TRG-${now}-${this._lifecycleSeq}`;
+        }
+
+        formatDurationMs(ms) {
+            const n = Number(ms);
+            if (!Number.isFinite(n) || n < 0) return "—";
+            const totalSec = Math.floor(n / 1000);
+            if (totalSec < 60) return `${totalSec}s`;
+            const min = Math.floor(totalSec / 60);
+            const sec = totalSec % 60;
+            if (min < 60) return `${min}m ${sec}s`;
+            const hr = Math.floor(min / 60);
+            const remMin = min % 60;
+            return `${hr}h ${remMin}m`;
+        }
+
+        recordLifecycleEvent(evt = {}) {
+            if (!Array.isArray(this.alertLifecycleLog)) this.alertLifecycleLog = [];
+            const now = Number(evt.timestamp || evt.now) || Date.now();
+            this._lifecycleSeq = (this._lifecycleSeq || 0) + 1;
+            const entry = {
+                eventId: evt.eventId || `EVT-${now}-${this._lifecycleSeq}`,
+                incidentId: evt.incidentId || null,
+                triggerEventId: evt.triggerEventId || null,
+                eventType: String(evt.eventType || "TRIGGERED").toUpperCase(),
+                timestamp: now,
+                at: new Date(now).toISOString(),
+                dialer: evt.dialer || this.dialer,
+                category: evt.category || "OPERATIONAL",
+                severity: evt.severity ? String(evt.severity).toLowerCase() : "info",
+                source: evt.source || null,
+                condition: evt.condition || null,
+                conditionKey: evt.conditionKey || null,
+                threshold: evt.threshold !== undefined ? evt.threshold : null,
+                evidence: evt.evidence !== undefined ? evt.evidence : null,
+                actor: evt.actor || (["ACKNOWLEDGED", "DISMISSED", "MANUAL_RESOLVED", "INVESTIGATING"].includes(String(evt.eventType || "").toUpperCase()) ? "OPERATOR" : "SYSTEM"),
+                reason: evt.reason || null,
+                deliveryStatus: evt.deliveryStatus || null,
+                deliveryFailureReason: evt.deliveryFailureReason || null,
+                resolutionCondition: evt.resolutionCondition || null,
+                resolutionEvidence: evt.resolutionEvidence !== undefined ? evt.resolutionEvidence : null,
+                durationMs: Number.isFinite(Number(evt.durationMs)) ? Number(evt.durationMs) : null,
+                campaignId: evt.campaignId !== undefined ? evt.campaignId : null,
+                campaignName: evt.campaignName || null,
+                targetId: evt.targetId || null,
+                targetName: evt.targetName || null,
+                metric: evt.metric || null,
+                status: evt.status || null,
+                fromState: evt.fromState || null,
+                toState: evt.toState || null
+            };
+            this.alertLifecycleLog.push(entry);
+            if (this.alertLifecycleLog.length > 2000) {
+                this.alertLifecycleLog = this.alertLifecycleLog.slice(-2000);
+            }
+            return entry;
+        }
+
+        recordAlertDelivery(incidentIdOrAlertId, opts = {}) {
+            const idStr = String(incidentIdOrAlertId || "");
+            if (!idStr) return null;
+            const now = Number(opts.now) || Date.now();
+            const delivered = opts.delivered !== false;
+            const status = delivered ? "DELIVERED" : "DELIVERY_FAILED";
+            const reason = delivered ? null : (opts.reason || "Alert Center delivery failed");
+            const findIn = (arr) => Array.isArray(arr) ? arr.find(x => x && (String(x.incidentId || "") === idStr || String(x.id || "") === idStr || String(x.conditionKey || "") === idStr)) : null;
+            const regInc = findIn(this.incidentRegistry && this.incidentRegistry.active) || findIn(this.incidentRegistry && this.incidentRegistry.history);
+            const activeAl = findIn(this.activeAlerts);
+            const histAl = findIn(this.history);
+            const target = regInc || activeAl || histAl;
+            const prevStatus = target ? target.deliveryStatus : null;
+            const targetIncidentId = target ? (target.incidentId || target.id || idStr) : idStr;
+            const targetTriggerId = target ? (target.triggerEventId || (target.originalTrigger && target.originalTrigger.triggerEventId) || null) : null;
+
+            [regInc, activeAl, histAl].forEach(item => {
+                if (!item) return;
+                item.deliveredToAlertCenter = delivered;
+                item.deliveryStatus = status;
+                item.deliveryFailureReason = reason;
+                if (delivered && !item.deliveredAt) item.deliveredAt = now;
+                if (!delivered) item.deliveryFailedAt = now;
+            });
+
+            if (delivered && prevStatus === "DELIVERED" && !opts.forceRecord) {
+                return target;
+            }
+            if (!delivered && prevStatus === "DELIVERY_FAILED" && target && target.deliveryFailureReason === reason && !opts.forceRecord) {
+                return target;
+            }
+            const evt = this.recordLifecycleEvent({
+                incidentId: targetIncidentId,
+                triggerEventId: targetTriggerId,
+                eventType: status,
+                timestamp: now,
+                severity: target ? target.severity : "info",
+                source: opts.surface || "ALERT_CENTER",
+                condition: target ? (target.label || target.status || target.conditionKey) : null,
+                conditionKey: target ? target.conditionKey : null,
+                actor: "SYSTEM",
+                reason: delivered ? "Rendered in Alert Center UI" : reason,
+                deliveryStatus: status,
+                deliveryFailureReason: reason,
+                campaignId: target ? target.campaignId : null,
+                campaignName: target ? (target.campaignName || target.targetName) : null,
+                category: target ? target.category : "OPERATIONAL",
+                metric: target ? target.metric : null,
+                status: target ? (target.label || target.status) : null
+            });
+            if (regInc && Array.isArray(regInc.history)) regInc.history.push({ event: status, at: evt.at, timestamp: now, reason: evt.reason });
+            this.saveState();
+            return evt;
+        }
+
+        recordAlertSuppressed(input = {}, reason = "Suppressed by alert rule", now = Date.now()) {
+            const ts = Number(now) || Date.now();
+            const triggerEventId = input.triggerEventId || this._generateTriggerEventId(ts);
+            const evt = this.recordLifecycleEvent({
+                incidentId: input.incidentId || input.id || null,
+                triggerEventId,
+                eventType: "SUPPRESSED",
+                timestamp: ts,
+                severity: input.severity || "info",
+                source: input.source || input.ruleOwner || "ALERT_RULES",
+                condition: input.condition || input.label || input.status || input.conditionKey || "Suppressed alert",
+                conditionKey: input.conditionKey || null,
+                threshold: input.threshold !== undefined ? input.threshold : null,
+                evidence: input.evidence !== undefined ? input.evidence : { current: input.current, previous: input.previous },
+                actor: input.actor || "SYSTEM",
+                reason,
+                campaignId: input.campaignId !== undefined ? input.campaignId : null,
+                campaignName: input.campaignName || input.targetName || input.name || null,
+                category: input.category || "OPERATIONAL",
+                metric: input.metric || null,
+                status: input.label || input.status || null
+            });
+            this.saveState();
+            return evt;
+        }
+
+        expireStaleAlerts(opts = {}) {
+            if (!this.incidentRegistry || !Array.isArray(this.incidentRegistry.active)) return [];
+            const now = Number(opts.now) || Date.now();
+            const maxAgeMs = Number(opts.maxAgeMs) > 0 ? Number(opts.maxAgeMs) : (24 * 60 * 60 * 1000);
+            const reason = opts.reason || `Alert expired after ${this.formatDurationMs(maxAgeMs)}`;
+            const expired = [];
+            const remaining = [];
+            this.incidentRegistry.active.forEach(inc => {
+                if (!inc) return;
+                const refTs = Number(inc.lastSeenAt || inc.firstSeenAt || now);
+                const isExpired = (inc.expiresAt && now >= Number(inc.expiresAt)) || ((now - refTs) >= maxAgeMs);
+                if (!isExpired) {
+                    remaining.push(inc);
+                    return;
+                }
+                const durationMs = inc.firstSeenAt ? Math.max(0, now - Number(inc.firstSeenAt)) : null;
+                inc.state = "EXPIRED";
+                inc.expiredAt = now;
+                inc.durationMs = durationMs;
+                inc.history = Array.isArray(inc.history) ? inc.history : [];
+                inc.history.push({ event: "EXPIRED", at: new Date(now).toISOString(), timestamp: now, reason, durationMs });
+                const histEntry = Object.assign({}, inc, {
+                    id: inc.incidentId,
+                    incidentState: "EXPIRED",
+                    resolved: false,
+                    expiredAt: new Date(now).toISOString(),
+                    durationMs,
+                    reason
+                });
+                this.incidentRegistry.history.unshift(histEntry);
+                if (Array.isArray(this.history)) this.history.unshift(histEntry);
+                this.recordLifecycleEvent({
+                    incidentId: inc.incidentId,
+                    triggerEventId: inc.triggerEventId || (inc.originalTrigger && inc.originalTrigger.triggerEventId) || null,
+                    eventType: "EXPIRED",
+                    timestamp: now,
+                    severity: inc.severity,
+                    source: inc.ruleOwner || "TTL_EXPIRY",
+                    condition: inc.label || inc.conditionKey,
+                    conditionKey: inc.conditionKey,
+                    actor: "SYSTEM",
+                    reason,
+                    durationMs,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName || inc.targetName,
+                    category: inc.category,
+                    metric: inc.metric,
+                    status: inc.label
+                });
+                expired.push(inc);
+            });
+            if (expired.length > 0) {
+                this.incidentRegistry.active = remaining;
+                this.projectLegacyActiveAlerts();
+                this.saveState();
+            }
+            return expired;
+        }
+
+        getSystemDiagnostics() {
+            const p = this._lastPersistenceStatus || { ok: true, localStorageOk: true, chromeStorageQueued: false, contextInvalidated: false, failedKeys: [], errors: [] };
+            return {
+                component: "CTDataIntelligence",
+                buildId: CT_EAST2_BUILD_ID,
+                dialer: this.dialer,
+                timestamp: Date.now(),
+                archiveDegraded: Boolean(this.incidentRegistry && (this.incidentRegistry.archiveDegraded || this.incidentRegistry.archiveOverflowWarning)),
+                archiveCount: (this.incidentRegistry && Array.isArray(this.incidentRegistry.archive)) ? this.incidentRegistry.archive.length : 0,
+                severity: (!p.ok || p.contextInvalidated) ? "warning" : "info",
+                classification: p.contextInvalidated ? "CONTEXT_INVALIDATED" : (!p.ok ? "PERSISTENCE_DEGRADED" : "HEALTHY"),
+                contextInvalidated: Boolean(this._contextInvalidated || p.contextInvalidated),
+                persistence: p,
+                activeIncidentsCount: (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) ? this.incidentRegistry.active.length : 0,
+                lifecycleLogCount: Array.isArray(this.alertLifecycleLog) ? this.alertLifecycleLog.length : 0,
+                userInterventionRequired: Boolean(!p.ok && !p.contextInvalidated)
+            };
+        }
+
+        getAlertLifecycleLog(filters = {}) {
+            const log = Array.isArray(this.alertLifecycleLog) ? this.alertLifecycleLog : [];
+            const incFilter = filters.incidentId ? String(filters.incidentId) : "";
+            const typeFilter = filters.eventType && filters.eventType !== "ALL" ? String(filters.eventType).toUpperCase() : "";
+            const sevFilter = filters.severity && filters.severity !== "ALL" ? String(filters.severity).toLowerCase() : "";
+            const q = filters.search ? String(filters.search).toLowerCase().trim() : "";
+            return log.slice().reverse().filter(e => {
+                if (!e) return false;
+                if (incFilter && String(e.incidentId || "") !== incFilter && String(e.triggerEventId || "") !== incFilter) return false;
+                if (typeFilter && String(e.eventType || "").toUpperCase() !== typeFilter) return false;
+                if (sevFilter && String(e.severity || "").toLowerCase() !== sevFilter) return false;
+                if (q) {
+                    const hay = `${e.incidentId || ""} ${e.triggerEventId || ""} ${e.eventType || ""} ${e.condition || ""} ${e.campaignName || ""} ${e.metric || ""} ${e.reason || ""} ${e.actor || ""}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+        }
+
+        computeIncidentFingerprint(input = {}) {
+            const dialer = String(input.dialer || this.dialer || "EAST-2").toUpperCase();
+            const rType = String(input.resourceType || "GLOBAL").toUpperCase();
+            const rKey = String(input.canonicalResourceKey || input.conditionKey || input.targetId || "global").trim().toLowerCase();
+            const ruleId = String(input.ruleId || input.metric || input.category || "OPERATIONAL").trim().toUpperCase();
+            return dialer + "|" + rType + "|" + rKey + "|" + ruleId;
+        }
+
+        _sevRank(sev) {
+            const s = String(sev || "info").toLowerCase();
+            if (s === "critical" || s === "high") return 3;
+            if (s === "warning" || s === "medium") return 2;
+            return 1;
+        }
+
+        upsertIncident(input = {}) {
+            if (!input || input.metric === "Failed Call Volume" || input.profileKey === "outbound_failed_calls") return null;
+            if (input.dialer && input.dialer !== this.dialer) return null;
+            const now = Number(input.now) || Number(input.timestamp) || Date.now();
+            const fp = input.fingerprint || this.computeIncidentFingerprint(input);
+            const aliases = Array.isArray(input.fingerprintAliases) ? input.fingerprintAliases.slice() : [];
+            if (input.conditionKey && !aliases.includes(input.conditionKey)) aliases.push(input.conditionKey);
+
+            if (!this.incidentRegistry) this.incidentRegistry = { schemaVersion: 2, active: [], history: [], archive: [], archiveOverflowWarning: false };
+            const activeList = this.incidentRegistry.active;
+            const existingIdx = activeList.findIndex(inc =>
+                inc && (inc.fingerprint === fp ||
+                    (Array.isArray(inc.fingerprintAliases) && (inc.fingerprintAliases.includes(fp) || aliases.some(a => inc.fingerprintAliases.includes(a)))))
+            );
+
+            const evStatus = input.evidenceStatus || "VERIFIED";
+            const evEntry = input.evidenceEntry || {
+                source: input.source || input.ruleOwner || "INTELLIGENCE",
+                observedAt: now,
+                completeness: input.completeness || "UNKNOWN",
+                snapshot: { current: input.current, previous: input.previous }
+            };
+
+            const existingRec = existingIdx !== -1 ? activeList[existingIdx] : null;
+            const existingIsDismissed = Boolean(existingRec && (existingRec.state === "DISMISSED" || existingRec.state === "ACKNOWLEDGED" || existingRec.acknowledged));
+            const isAbandonNewSig = Boolean(existingIsDismissed && input.conditionKey && String(input.conditionKey).endsWith(":ABANDON") && input.signature && existingRec.signature && String(input.signature) !== String(existingRec.signature));
+            const isAckedSigChange = Boolean(existingIsDismissed && existingRec && (existingRec.state === "ACKNOWLEDGED" || existingRec.acknowledged) && existingRec.state !== "DISMISSED" && input.signature && existingRec.signature && String(input.signature) !== String(existingRec.signature));
+            const isOpSigChangeAfterDismiss = Boolean(
+                existingIsDismissed &&
+                input.signature &&
+                existingRec &&
+                existingRec.signature &&
+                String(input.signature) !== String(existingRec.signature) &&
+                (input.ruleOwner === "addCurrentStateAlerts" || input.ruleOwner === "checkPersistentGoalAlerts" || input.conditionKey === "WORKFORCE:STATUS_CLASSIFICATION_DEGRADED" || String(input.conditionKey || "").startsWith("FEED:") || String(input.conditionKey || "").startsWith("INBOUND:") || String(input.conditionKey || "").endsWith(":ABANDON") || String(input.conditionKey || "").endsWith(":WAIT"))
+            );
+            const isPriorDayDismissed = Boolean(
+                existingRec &&
+                existingRec.state === "DISMISSED" &&
+                existingRec.dateKey &&
+                typeof this.getOperationalDateKey === "function" &&
+                existingRec.dateKey !== this.getOperationalDateKey(now, this.EAST2_TIMEZONE || "America/New_York") &&
+                (!String(input.conditionKey || "").endsWith(":ABANDON") || !existingRec.signature || (input.signature && String(input.signature) !== String(existingRec.signature)))
+            );
+            if (existingIsDismissed && (input.forceRecurrenceOnDismissed || input.forceReopenOnAcknowledged || isAbandonNewSig || isAckedSigChange || isOpSigChangeAfterDismiss || isPriorDayDismissed)) {
+                const prevInc = activeList[existingIdx];
+                prevInc.state = "RESOLVED";
+                prevInc.resolvedAt = now;
+                prevInc.history = prevInc.history || [];
+                prevInc.history.push({ event: "SUPERSEDED_BY_RECURRENCE", at: new Date(now).toISOString(), timestamp: now, reason: input.recurrenceReason || "Count increased or new event after dismissal" });
+                activeList.splice(existingIdx, 1);
+                this.incidentRegistry.history = (this.incidentRegistry.history || []).concat([prevInc]).slice(-500);
+            } else if (existingIdx !== -1) {
+                const inc = activeList[existingIdx];
+                inc.lastSeenAt = now;
+                if (evStatus === "VERIFIED") inc.lastVerifiedAt = now;
+                inc.evidenceStatus = evStatus;
+                inc.occurrenceCount = (inc.occurrenceCount || 1) + 1;
+                if (input.message) inc.message = input.message;
+                if (input.recommendedAction || input.action) inc.recommendedAction = input.recommendedAction || input.action;
+                if (input.current !== undefined) inc.current = input.current;
+                if (input.threshold !== undefined) inc.threshold = input.threshold;
+                if (input.waitingCallers !== undefined) inc.waitingCallers = input.waitingCallers;
+                if (input.waitNow !== undefined) inc.waitNow = input.waitNow;
+                if (input.availableLeads !== undefined) inc.availableLeads = input.availableLeads;
+                if (input.eventTitle) inc.eventTitle = input.eventTitle;
+                if (input.label) inc.label = input.label;
+                if (input.signature) inc.signature = input.signature;
+                if (input.extraFields) inc.extraFields = Object.assign({}, inc.extraFields || {}, input.extraFields);
+                aliases.forEach(a => { if (!inc.fingerprintAliases.includes(a)) inc.fingerprintAliases.push(a); });
+                if (fp !== inc.fingerprint && !inc.fingerprintAliases.includes(fp)) inc.fingerprintAliases.push(fp);
+
+                const newSev = String(input.severity || inc.severity || "warning").toLowerCase();
+                const dedupTriggerId = input.triggerEventId || this._generateTriggerEventId(now);
+                this.recordLifecycleEvent({
+                    incidentId: inc.incidentId,
+                    triggerEventId: dedupTriggerId,
+                    eventType: "DEDUPLICATED",
+                    timestamp: now,
+                    severity: newSev,
+                    source: input.source || input.ruleOwner || inc.ruleOwner || "INTELLIGENCE_ENGINE",
+                    condition: input.condition || input.label || input.status || inc.label || inc.conditionKey,
+                    conditionKey: inc.conditionKey,
+                    threshold: input.threshold !== undefined ? input.threshold : inc.threshold,
+                    evidence: evEntry,
+                    actor: "SYSTEM",
+                    reason: `Deduplicated into ${inc.incidentId} (occurrence #${inc.occurrenceCount})`,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName || inc.targetName,
+                    category: inc.category,
+                    metric: inc.metric,
+                    status: inc.label
+                });
+                inc.history.push({ event: "DEDUPLICATED", triggerEventId: dedupTriggerId, at: new Date(now).toISOString(), timestamp: now, occurrenceCount: inc.occurrenceCount });
+                if (inc.history.length > 25) inc.history = inc.history.slice(-25);
+                if (this._sevRank(newSev) > this._sevRank(inc.severity)) {
+                    const prevSev = inc.severity;
+                    inc.history.push({ event: "ESCALATED", from: prevSev, to: newSev, at: new Date(now).toISOString(), timestamp: now });
+                    inc.severity = newSev;
+                    inc.escalatedAt = now;
+                    inc.state = "ESCALATED";
+                    inc.acknowledged = false;
+                    inc.dismissedAt = null;
+                    this.recordLifecycleEvent({
+                        incidentId: inc.incidentId,
+                        triggerEventId: dedupTriggerId,
+                        eventType: "ESCALATED",
+                        timestamp: now,
+                        severity: newSev,
+                        source: input.source || input.ruleOwner || inc.ruleOwner || "INTELLIGENCE_ENGINE",
+                        condition: input.condition || input.label || inc.label || inc.conditionKey,
+                        conditionKey: inc.conditionKey,
+                        threshold: input.threshold !== undefined ? input.threshold : inc.threshold,
+                        evidence: evEntry,
+                        actor: "SYSTEM",
+                        reason: input.escalationReason || `Severity escalated from ${prevSev} to ${newSev}`,
+                        fromState: prevSev,
+                        toState: newSev,
+                        campaignId: inc.campaignId,
+                        campaignName: inc.campaignName || inc.targetName,
+                        category: inc.category,
+                        metric: inc.metric,
+                        status: inc.label
+                    });
+                }
+                inc.evidence = (inc.evidence || []).concat([evEntry]).slice(-10);
+                this.projectLegacyActiveAlerts();
+                this.saveState();
+                return inc;
+            }
+
+            const priorMatches = (this.incidentRegistry.history || []).filter(h => h && (h.fingerprint === fp || h.conditionKey === (input.conditionKey || fp)));
+            const priorResolved = priorMatches.length > 0 ? priorMatches[priorMatches.length - 1] : null;
+            const sev = String(input.severity || "warning").toLowerCase();
+            const triggerEventId = input.triggerEventId || this._generateTriggerEventId(now);
+            const firstSeenAt = Number(input.createdAt || input.timestamp || now);
+            const incId = input.id || ("inc_" + this._computeSimpleChecksum(fp) + "_" + now);
+            const originalTrigger = {
+                triggerEventId,
+                incidentId: incId,
+                triggeredAt: firstSeenAt,
+                triggeredIso: new Date(firstSeenAt).toISOString(),
+                condition: input.condition || input.label || input.status || input.conditionKey || fp,
+                conditionKey: input.conditionKey || fp,
+                source: input.source || input.ruleOwner || "INTELLIGENCE_ENGINE",
+                severity: sev,
+                threshold: input.threshold !== undefined ? input.threshold : null,
+                evidence: evEntry
+            };
+            const inc = {
+                incidentId: incId,
+                triggerEventId,
+                originalTrigger,
+                priorOriginalTrigger: priorResolved && priorResolved.originalTrigger ? priorResolved.originalTrigger : null,
+                schemaVersion: 2,
+                fingerprint: fp,
+                fingerprintAliases: aliases,
+                conditionKey: input.conditionKey || fp,
+                dialer: this.dialer,
+                ruleId: input.ruleId || input.metric || input.category || "OPERATIONAL",
+                ruleOwner: input.ruleOwner || "intelligenceEngine",
+                ownerSurface: input.ownerSurface || "ALERT_CENTER",
+                resourceType: input.resourceType || "GLOBAL",
+                canonicalResourceKey: input.canonicalResourceKey || input.targetId || "global",
+                identityConfidence: input.identityConfidence || "UNVERIFIED",
+                originalIdentity: input.originalIdentity || null,
+                campaignId: input.campaignId !== undefined ? input.campaignId : null,
+                campaignName: input.campaignName || input.targetName || input.name || null,
+                targetId: input.targetId || input.campaignId || null,
+                targetName: input.targetName || input.campaignName || input.name || null,
+                name: input.name || input.campaignName || input.targetName || null,
+                category: input.category || "OPERATIONAL",
+                metric: input.metric || input.label || "Operational Alert",
+                label: input.label || input.status || "ALERT",
+                eventTitle: input.eventTitle || input.title || null,
+                message: input.message || "",
+                recommendedAction: input.recommendedAction || input.action || "",
+                action: input.action || input.recommendedAction || "",
+                severity: sev,
+                state: priorResolved ? "REOPENED" : "ACTIVE",
+                evidenceStatus: evStatus,
+                deliveredToAlertCenter: false,
+                deliveryStatus: "PENDING",
+                deliveryFailureReason: null,
+                firstSeenAt: firstSeenAt,
+                lastSeenAt: now,
+                lastVerifiedAt: evStatus === "VERIFIED" ? now : null,
+                resolvedAt: null,
+                reopenedAt: priorResolved ? now : null,
+                acknowledgedAt: null,
+                dismissedAt: null,
+                investigatedAt: null,
+                escalatedAt: null,
+                acknowledged: false,
+                occurrenceCount: 1,
+                parentIncidentId: priorResolved ? priorResolved.incidentId : null,
+                recurrenceSequence: priorResolved ? ((priorResolved.recurrenceSequence || 0) + 1) : 0,
+                current: input.current,
+                previous: input.previous,
+                availableLeads: input.availableLeads,
+                threshold: input.threshold,
+                waitingCallers: input.waitingCallers,
+                waitNow: input.waitNow,
+                totalLeads: input.totalLeads,
+                attributionStatus: input.attributionStatus || null,
+                contactId: input.contactId || null,
+                saleKey: input.saleKey || null,
+                signature: input.signature || null,
+                dateKey: input.dateKey || this.getOperationalDateKey(now, this.EAST2_TIMEZONE || "America/New_York"),
+                extraFields: input.extraFields || null,
+                evidence: [evEntry],
+                history: [{ event: "TRIGGERED", triggerEventId, at: new Date(now).toISOString(), timestamp: now, severity: sev }]
+            };
+            if (priorResolved) {
+                inc.history.push({ event: "REOPENED", triggerEventId, parentIncidentId: priorResolved.incidentId, at: new Date(now).toISOString(), timestamp: now, severity: sev });
+            }
+            this.recordLifecycleEvent({
+                incidentId: inc.incidentId,
+                triggerEventId,
+                eventType: "TRIGGERED",
+                timestamp: firstSeenAt,
+                severity: sev,
+                source: originalTrigger.source,
+                condition: originalTrigger.condition,
+                conditionKey: inc.conditionKey,
+                threshold: originalTrigger.threshold,
+                evidence: evEntry,
+                actor: "SYSTEM",
+                reason: inc.message || originalTrigger.condition,
+                deliveryStatus: "PENDING",
+                campaignId: inc.campaignId,
+                campaignName: inc.campaignName || inc.targetName,
+                targetId: inc.targetId,
+                targetName: inc.targetName,
+                category: inc.category,
+                metric: inc.metric,
+                status: inc.label
+            });
+            if (priorResolved) {
+                this.recordLifecycleEvent({
+                    incidentId: inc.incidentId,
+                    triggerEventId,
+                    eventType: "REOPENED",
+                    timestamp: now,
+                    severity: sev,
+                    source: originalTrigger.source,
+                    condition: originalTrigger.condition,
+                    conditionKey: inc.conditionKey,
+                    threshold: originalTrigger.threshold,
+                    evidence: evEntry,
+                    actor: "SYSTEM",
+                    reason: `Reopened after recurrence (prior incident ${priorResolved.incidentId})`,
+                    fromState: priorResolved.state || "RESOLVED",
+                    toState: "REOPENED",
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName || inc.targetName,
+                    category: inc.category,
+                    metric: inc.metric,
+                    status: inc.label
+                });
+            }
+            activeList.unshift(inc);
+            if (Array.isArray(this.history)) {
+                const firstTimeStr = (typeof this._formatEasternTimeWithZone === "function") ? this._formatEasternTimeWithZone(inc.firstSeenAt) : new Date(inc.firstSeenAt).toLocaleTimeString();
+                const newHist = Object.assign({
+                    dialer: inc.dialer,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName || inc.targetName || inc.name,
+                    targetId: inc.targetId,
+                    targetName: inc.targetName || inc.campaignName || inc.name,
+                    category: inc.category,
+                    metric: inc.metric,
+                    label: inc.label,
+                    status: inc.label,
+                    message: inc.message,
+                    action: inc.recommendedAction,
+                    severity: inc.severity,
+                    firstDetectedAt: firstTimeStr,
+                    confirmedAt: firstTimeStr
+                }, inc.extraFields || {}, {
+                    id: inc.incidentId,
+                    incidentId: inc.incidentId,
+                    triggerEventId: inc.triggerEventId,
+                    originalTrigger: inc.originalTrigger,
+                    deliveryStatus: inc.deliveryStatus,
+                    fingerprint: inc.fingerprint,
+                    conditionKey: inc.conditionKey,
+                    incidentState: inc.state,
+                    timestamp: inc.firstSeenAt
+                });
+                const dupIdx = this.history.findIndex(h => h && ((h.incidentId && h.incidentId === inc.incidentId) || (h.fingerprint && h.fingerprint === inc.fingerprint && Number(h.timestamp) === Number(inc.firstSeenAt))));
+                if (dupIdx !== -1) this.history[dupIdx] = newHist;
+                else this.history.unshift(newHist);
+            }
+            this.projectLegacyActiveAlerts();
+            this.saveState();
+            return inc;
+        }
+
+        resolveIncident(fingerprintOrKey, meta = {}) {
+            if (!this.incidentRegistry || !Array.isArray(this.incidentRegistry.active)) return false;
+            const evStatus = String(meta.evidenceStatus || "VERIFIED").toUpperCase();
+            const comp = String(meta.completeness || "COMPLETE").toUpperCase();
+            const allowPartial = Boolean(meta.allowPartialTargetRecovery);
+            if (evStatus === "STALE" || evStatus === "UNAVAILABLE" || comp === "STALE" || comp === "UNAVAILABLE" || comp === "TRUNCATED" || comp === "UNKNOWN" || (comp === "PARTIAL" && !allowPartial)) {
+                this.incidentRegistry.active.forEach(inc => {
+                    if (inc && (inc.fingerprint === fingerprintOrKey || inc.conditionKey === fingerprintOrKey || inc.incidentId === fingerprintOrKey || (Array.isArray(inc.fingerprintAliases) && inc.fingerprintAliases.includes(fingerprintOrKey)))) {
+                        inc.evidenceStatus = "RECOVERY_PENDING";
+                        inc.recoveryBlockedReason = `Blocked automatic resolution: evidenceStatus=${evStatus}, completeness=${comp}`;
+                    }
+                });
+                return false;
+            }
+            const now = Number(meta.now) || Date.now();
+            const resolvedIso = new Date(now).toISOString();
+            const resolutionMode = meta.resolutionMode || "AUTO_RESOLVED";
+            const remaining = [];
+            let changed = false;
+            this.incidentRegistry.active.forEach(inc => {
+                if (!inc) return;
+                const matches = inc.fingerprint === fingerprintOrKey || inc.conditionKey === fingerprintOrKey || inc.incidentId === fingerprintOrKey || (Array.isArray(inc.fingerprintAliases) && inc.fingerprintAliases.includes(fingerprintOrKey));
+                if (!matches) { remaining.push(inc); return; }
+                changed = true;
+                const durationMs = inc.firstSeenAt ? Math.max(0, now - Number(inc.firstSeenAt)) : null;
+                const resolutionCondition = meta.resolutionCondition || meta.condition || (resolutionMode === "AUTO_RESOLVED" ? "Source condition cleared and verified" : "Operator resolved");
+                const resolutionEvidence = meta.resolutionEvidence !== undefined ? meta.resolutionEvidence : (meta.evidence !== undefined ? meta.evidence : { reason: meta.reason || "Verified recovery", evidenceStatus: evStatus, completeness: comp });
+                inc.state = "RESOLVED";
+                inc.resolutionMode = resolutionMode;
+                inc.resolvedAt = now;
+                inc.durationMs = durationMs;
+                inc.resolutionCondition = resolutionCondition;
+                inc.resolutionEvidence = resolutionEvidence;
+                inc.evidenceStatus = "VERIFIED";
+                inc.history.push({ event: resolutionMode, at: resolvedIso, timestamp: now, reason: meta.reason || resolutionCondition, resolutionCondition, resolutionEvidence, durationMs });
+                this.recordLifecycleEvent({
+                    incidentId: inc.incidentId,
+                    triggerEventId: inc.triggerEventId || (inc.originalTrigger && inc.originalTrigger.triggerEventId) || null,
+                    eventType: resolutionMode,
+                    timestamp: now,
+                    severity: inc.severity,
+                    source: meta.source || inc.ruleOwner || "INTELLIGENCE_ENGINE",
+                    condition: inc.label || inc.conditionKey,
+                    conditionKey: inc.conditionKey,
+                    actor: meta.actor || (resolutionMode === "AUTO_RESOLVED" ? "SYSTEM" : "OPERATOR"),
+                    reason: meta.reason || resolutionCondition,
+                    resolutionCondition,
+                    resolutionEvidence,
+                    durationMs,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName || inc.targetName,
+                    category: inc.category,
+                    metric: inc.metric,
+                    status: inc.label
+                });
+                const histEntry = Object.assign({}, inc, {
+                    id: inc.incidentId,
+                    incidentState: "RESOLVED",
+                    resolutionMode,
+                    resolved: true,
+                    createdAt: inc.firstSeenAt,
+                    firstDetectedAt: new Date(inc.firstSeenAt).toISOString(),
+                    resolvedAt: resolvedIso,
+                    resolvedTimestamp: now,
+                    durationMs,
+                    resolutionCondition,
+                    resolutionEvidence,
+                    resolutionReason: meta.reason || resolutionCondition
+                });
+                const regDupIdx = this.incidentRegistry.history.findIndex(h => h && h.incidentId === inc.incidentId);
+                if (regDupIdx !== -1) this.incidentRegistry.history[regDupIdx] = histEntry;
+                else this.incidentRegistry.history.unshift(histEntry);
+                const legDupIdx = Array.isArray(this.history) ? this.history.findIndex(h => h && ((h.incidentId && h.incidentId === inc.incidentId) || (h.fingerprint && h.fingerprint === inc.fingerprint && Number(h.timestamp) === Number(inc.firstSeenAt)))) : -1;
+                if (legDupIdx !== -1) this.history[legDupIdx] = histEntry;
+                else if (Array.isArray(this.history)) this.history.unshift(histEntry);
+            });
+            if (!changed) return false;
+            this.incidentRegistry.active = remaining;
+            if (this.incidentRegistry.history.length > 500) {
+                const over = this.incidentRegistry.history.slice(500);
+                this.incidentRegistry.history = this.incidentRegistry.history.slice(0, 500);
+                this.spillToIncidentArchive(over, "resolve_incident_cap_500");
+            }
+            this.projectLegacyActiveAlerts();
+            this.saveState();
+            return true;
+        }
+
+        getOperationalAlertProjections() {
+            if (!this.incidentRegistry || !Array.isArray(this.incidentRegistry.active)) return [];
+            return this.incidentRegistry.active
+                .filter(inc => inc && inc.state !== "RESOLVED" && inc.state !== "DISMISSED" && !inc.acknowledged && inc.ruleOwner === "addCurrentStateAlerts")
+                .map(inc => ({
+                    id: inc.conditionKey && String(inc.conditionKey).indexOf("operational:") === -1 ? ("operational:" + inc.conditionKey) : inc.incidentId,
+                    incidentId: inc.incidentId,
+                    fingerprint: inc.fingerprint,
+                    conditionKey: inc.conditionKey,
+                    signature: inc.signature,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName,
+                    targetId: inc.targetId,
+                    targetName: inc.targetName,
+                    name: inc.name || inc.campaignName || inc.targetName,
+                    severity: inc.severity,
+                    state: inc.state,
+                    evidenceStatus: inc.evidenceStatus,
+                    label: inc.label,
+                    eventTitle: inc.eventTitle,
+                    message: inc.message,
+                    action: inc.recommendedAction || inc.action,
+                    createdAt: inc.firstSeenAt,
+                    lastSeenAt: inc.lastSeenAt,
+                    occurrenceCount: inc.occurrenceCount,
+                    current: inc.current,
+                    availableLeads: inc.availableLeads,
+                    threshold: inc.threshold,
+                    waitingCallers: inc.waitingCallers,
+                    waitNow: inc.waitNow,
+                    totalLeads: inc.totalLeads,
+                    identityConfidence: inc.identityConfidence
+                }));
+        }
+
+        projectLegacyActiveAlerts() {
+            if (!this.incidentRegistry || !Array.isArray(this.incidentRegistry.active)) return;
+            this.activeAlerts = this.incidentRegistry.active
+                .filter(inc => inc && inc.state !== "RESOLVED")
+                .map(inc => Object.assign({}, inc.extraFields || {}, {
+                    id: inc.incidentId,
+                    incidentId: inc.incidentId,
+                    triggerEventId: inc.triggerEventId || (inc.originalTrigger && inc.originalTrigger.triggerEventId) || null,
+                    originalTrigger: inc.originalTrigger || null,
+                    priorOriginalTrigger: inc.priorOriginalTrigger || null,
+                    deliveryStatus: inc.deliveryStatus || "PENDING",
+                    deliveredToAlertCenter: Boolean(inc.deliveredToAlertCenter),
+                    deliveryFailureReason: inc.deliveryFailureReason || null,
+                    durationMs: inc.durationMs !== undefined ? inc.durationMs : null,
+                    resolutionMode: inc.resolutionMode || null,
+                    resolutionCondition: inc.resolutionCondition || null,
+                    resolutionEvidence: inc.resolutionEvidence !== undefined ? inc.resolutionEvidence : null,
+                    fingerprint: inc.fingerprint,
+                    signature: inc.signature || null,
+                    conditionKey: inc.conditionKey,
+                    dialer: inc.dialer,
+                    category: inc.category,
+                    metric: inc.metric,
+                    severity: inc.severity,
+                    status: inc.label,
+                    state: inc.state,
+                    evidenceStatus: inc.evidenceStatus,
+                    incidentState: inc.state,
+                    acknowledged: Boolean(inc.acknowledged),
+                    targetId: inc.targetId,
+                    targetName: inc.targetName,
+                    campaignId: inc.campaignId,
+                    campaignName: inc.campaignName,
+                    message: inc.message,
+                    action: inc.recommendedAction,
+                    current: inc.current,
+                    previous: inc.previous,
+                    timestamp: inc.firstSeenAt,
+                    firstDetectedAt: new Date(inc.firstSeenAt).toISOString(),
+                    lastObservedTimestamp: inc.lastSeenAt,
+                    incidentCount: inc.occurrenceCount,
+                    occurrenceCount: inc.occurrenceCount,
+                    identityConfidence: inc.identityConfidence,
+                    attributionStatus: inc.attributionStatus || null,
+                    contactId: inc.contactId,
+                    saleKey: inc.saleKey,
+                    dateKey: inc.dateKey
+                }));
+        }
+
+        getIncidentRegistryHealth(feedHealthMatrix, options) {
+            const opts = (options && typeof options === "object") ? options : {};
+            const initialized = Boolean(
+                this.incidentRegistry &&
+                Number(this.incidentRegistry.schemaVersion) === 2 &&
+                Array.isArray(this.incidentRegistry.active) &&
+                Array.isArray(this.incidentRegistry.history)
+            );
+            const activeIncidents = initialized
+                ? this.incidentRegistry.active.filter(inc => inc && inc.state !== "RESOLVED" && inc.state !== "DISMISSED" && !inc.acknowledged)
+                : [];
+            const degradedSources = [];
+            if (!initialized) {
+                degradedSources.push({ key: "incidentRegistry", name: "IncidentRegistry", state: "UNAVAILABLE", reason: "Registry state uninitialized" });
+            }
+            const archiveCount = initialized && Array.isArray(this.incidentRegistry.archive) ? this.incidentRegistry.archive.length : 0;
+            const archiveMeta = (initialized && this.incidentRegistry.archiveMeta && typeof this.incidentRegistry.archiveMeta === "object") ? this.incidentRegistry.archiveMeta : { count: archiveCount, spilledCount: 0, droppedCount: 0, degraded: false };
+            const archiveDegraded = Boolean(initialized && (this.incidentRegistry.archiveDegraded || this.incidentRegistry.archiveOverflowWarning || Number(archiveMeta.droppedCount || 0) > 0 || archiveMeta.coldPersistedOk === false));
+            if (archiveDegraded) {
+                degradedSources.push({
+                    key: "incidentArchive",
+                    name: "Incident Archive",
+                    state: "DEGRADED",
+                    reason: archiveMeta.reason || "History/archive capacity degraded or unpersisted"
+                });
+            }
+            const matrix = Array.isArray(feedHealthMatrix) ? feedHealthMatrix : [];
+            const degradedStates = new Set(["STALE", "SOURCE ERROR", "AUTH LOST", "UNAVAILABLE", "PARTIAL", "TRUNCATED", "UNKNOWN", "ERROR"]);
+            matrix.forEach(feed => {
+                if (!feed || typeof feed !== "object") return;
+                const h = String(feed.health || "").toUpperCase();
+                const authState = String(feed.authorityState || "").toUpperCase();
+                if (feed.required && (degradedStates.has(h) || degradedStates.has(authState))) {
+                    degradedSources.push({
+                        key: feed.key || feed.name,
+                        name: feed.name || feed.key,
+                        state: h || authState || "DEGRADED",
+                        reason: feed.errorReason || feed.freshness || h
+                    });
+                }
+            });
+            const unverifiedSources = [];
+            if (opts.workforceUnknown) {
+                degradedSources.push({ key: "workforceIntel", name: "Workforce Intelligence", state: "UNKNOWN", reason: "Workforce state unknown" });
+            } else if (opts.workforceDegraded) {
+                degradedSources.push({
+                    key: "workforceClassification",
+                    name: "Workforce Classification",
+                    state: "DEGRADED",
+                    reason: opts.workforceReason || "Unclassified or partial workforce telemetry"
+                });
+            }
+            const lftRow = matrix.find(f => f && f.key === "liveFilterTargeting");
+            const lftBad = Boolean(opts.lftUnverified || (lftRow && ["UNVERIFIED", "STALE", "UNAVAILABLE"].includes(String(lftRow.health || "").toUpperCase())));
+            if (lftBad) {
+                unverifiedSources.push({
+                    key: "liveFilterTargeting",
+                    name: "Live Filter Targeting",
+                    state: (lftRow && lftRow.health) ? String(lftRow.health).toUpperCase() : "UNVERIFIED",
+                    reason: opts.lftReason || (lftRow && lftRow.errorReason) || "NO API PER-CALL LOG"
+                });
+            }
+            const connState = String(opts.connectionState || "").toUpperCase();
+            if (degradedSources.length === 0 && (connState === "STALE" || connState === "SOURCE ERROR" || connState === "AUTH LOST" || connState === "PARTIALLY CONNECTED")) {
+                degradedSources.push({
+                    key: "connectionState",
+                    name: "Primary Telemetry Connection",
+                    state: connState,
+                    reason: opts.connectionDetail || ("Connection state is " + connState)
+                });
+            }
+            const combinedIssues = degradedSources.concat(unverifiedSources);
+            const hasUnavailable = !initialized || degradedSources.some(s => s.state === "UNAVAILABLE" || s.state === "AUTH LOST" || s.state === "SOURCE ERROR");
+            const isInitializing = combinedIssues.length === 0 && matrix.some(f => f && f.required && (f.health === "INITIALIZING" || f.health === "WAITING" || f.health === "CONNECTING" || f.health === "AWAITING"));
+            const evidenceState = hasUnavailable
+                ? "UNAVAILABLE"
+                : (degradedSources.length > 0 ? "DEGRADED" : (unverifiedSources.length > 0 ? "UNVERIFIED" : (isInitializing ? "INITIALIZING" : "HEALTHY")));
+            return {
+                registryInitialized: initialized,
+                activeCount: activeIncidents.length,
+                historyCount: initialized ? this.incidentRegistry.history.length : 0,
+                archiveCount: archiveCount,
+                archiveDegraded: archiveDegraded,
+                archiveSpillActive: Boolean(archiveCount > 0 && !archiveDegraded),
+                archiveDroppedCount: Number(archiveMeta.droppedCount || 0),
+                archiveMeta: archiveMeta,
+                evidenceState: evidenceState,
+                isHealthy: evidenceState === "HEALTHY",
+                degradedSources: degradedSources,
+                unverifiedSources: unverifiedSources,
+                explanation: combinedIssues.length > 0
+                    ? combinedIssues.map(s => s.name + " (" + s.state + (s.reason ? (": " + s.reason) : "") + ")").join(", ")
+                    : (isInitializing ? "Awaiting initial feed verification" : "All required telemetry feeds verified")
+            };
+        }
+
+        migrateToIncidentRegistryV2() {
+            if (!this.storage) return { status: "SKIPPED_NO_STORAGE" };
+            const stateRaw = this.storage.getItem(this.MIGRATION_STATE_KEY);
+            let migState = null;
+            try { migState = stateRaw ? JSON.parse(stateRaw) : null; } catch (_) {}
+            if (migState && migState.version === 2 && migState.status === "DONE") {
+                return { status: "ALREADY_DONE", migratedCount: migState.migratedCount || 0 };
+            }
+            const rawAlerts = Array.isArray(this.activeAlerts) ? this.activeAlerts : [];
+            const rawHistory = Array.isArray(this.history) ? this.history : [];
+            if (rawAlerts.length === 0 && rawHistory.length === 0) return { status: "NO_LEGACY_DATA" };
+            if (!this.storage.getItem(this.MIGRATION_BACKUP_KEY)) {
+                const backupObj = {
+                    backupVersion: 1,
+                    createdAt: Date.now(),
+                    sourceKeys: [this.ALERTS_KEY, this.HISTORY_KEY],
+                    counts: { alerts: rawAlerts.length, history: rawHistory.length },
+                    checksum: this._computeSimpleChecksum(JSON.stringify({ rawAlerts, rawHistory })),
+                    rawAlerts,
+                    rawHistory
+                };
+                try {
+                    this.storage.setItem(this.MIGRATION_BACKUP_KEY, JSON.stringify(backupObj));
+                    const verifyBack = JSON.parse(this.storage.getItem(this.MIGRATION_BACKUP_KEY) || "{}");
+                    if (!verifyBack || verifyBack.checksum !== backupObj.checksum) {
+                        throw new Error("Migration backup verification failed");
+                    }
+                } catch (eBak) {
+                    if (eBak && eBak.message === "Migration backup verification failed") throw eBak;
+                    // Quota fallback: store compact backup metadata rather than failing loadState
+                    try {
+                        this.storage.setItem(this.MIGRATION_BACKUP_KEY, JSON.stringify({
+                            backupVersion: 1,
+                            createdAt: Date.now(),
+                            sourceKeys: [this.ALERTS_KEY, this.HISTORY_KEY],
+                            counts: { alerts: rawAlerts.length, history: rawHistory.length },
+                            compactedDueToQuota: true,
+                            rawAlerts: rawAlerts.slice(0, 20),
+                            rawHistory: rawHistory.slice(0, 20)
+                        }));
+                    } catch (_) {}
+                }
+            }
+            this.storage.setItem(this.MIGRATION_STATE_KEY, JSON.stringify({ version: 2, status: "IN_PROGRESS", migratedCount: 0, totalCount: rawAlerts.length }));
+            const todayKey = this.getOperationalDateKey(Date.now(), this.EAST2_TIMEZONE || "America/New_York");
+            let migratedCount = 0;
+            rawAlerts.forEach(a => {
+                if (!a || !a.id) return;
+                if (a.incidentState === "RESOLVED" || a.resolved) return;
+                const aDate = a.dateKey || (a.timestamp ? this.getOperationalDateKey(a.timestamp, this.EAST2_TIMEZONE || "America/New_York") : null);
+                if (aDate && aDate !== todayKey && (a.category === "SALES_GOAL" || a.category === "SUDDEN_INCREASE" || a.category === "SUDDEN_DECREASE")) return;
+                const fp = a.fingerprint || this.computeIncidentFingerprint({
+                    dialer: a.dialer || this.dialer,
+                    resourceType: a.category === "AGENT_WORKFORCE" ? "AGENT" : "GLOBAL",
+                    canonicalResourceKey: a.conditionKey || a.targetId || a.id,
+                    ruleId: a.metric || a.category || "LEGACY"
+                });
+                const exists = this.incidentRegistry.active.some(inc => inc && (inc.fingerprint === fp || inc.incidentId === a.id));
+                if (!exists) {
+                    this.incidentRegistry.active.push({
+                        incidentId: a.id,
+                        schemaVersion: 2,
+                        fingerprint: fp,
+                        fingerprintAliases: a.conditionKey ? [a.conditionKey] : [],
+                        conditionKey: a.conditionKey || a.id,
+                        dialer: a.dialer || this.dialer,
+                        ruleId: a.metric || a.category || "LEGACY",
+                        ruleOwner: "legacyMigration",
+                        ownerSurface: "ALERT_CENTER",
+                        resourceType: a.category === "AGENT_WORKFORCE" ? "AGENT" : "GLOBAL",
+                        canonicalResourceKey: a.conditionKey || a.targetId || a.id,
+                        identityConfidence: a.identityConfidence || "UNVERIFIED_NAME",
+                        originalIdentity: null,
+                        campaignId: a.campaignId || a.targetId || null,
+                        campaignName: a.campaignName || a.targetName || null,
+                        targetId: a.targetId || null,
+                        targetName: a.targetName || null,
+                        name: a.targetName || a.campaignName || null,
+                        category: a.category || "OPERATIONAL",
+                        metric: a.metric || "Operational Alert",
+                        label: a.status || "ALERT",
+                        message: a.message || "",
+                        recommendedAction: a.action || "",
+                        severity: a.severity || "warning",
+                        state: a.acknowledged ? "ACKNOWLEDGED" : (a.incidentState || "ACTIVE"),
+                        evidenceStatus: "UNVERIFIED",
+                        firstSeenAt: Number(a.timestamp || Date.now()),
+                        lastSeenAt: Number(a.lastObservedTimestamp || a.timestamp || Date.now()),
+                        acknowledged: Boolean(a.acknowledged),
+                        occurrenceCount: Number(a.incidentCount || 1),
+                        dateKey: aDate,
+                        evidence: [],
+                        history: [{ event: "MIGRATED", at: new Date().toISOString(), timestamp: Date.now() }]
+                    });
+                    migratedCount++;
+                }
+            });
+            this.storage.setItem(this.MIGRATION_STATE_KEY, JSON.stringify({ version: 2, status: "DONE", migratedCount, totalCount: rawAlerts.length }));
+            return { status: "DONE", migratedCount };
+        }
+
+        restoreFromMigrationBackup() {
+            if (!this.storage) return { ok: false, reason: "NO_STORAGE" };
+            const raw = this.storage.getItem(this.MIGRATION_BACKUP_KEY);
+            if (!raw) return { ok: false, reason: "NO_BACKUP" };
+            const backup = JSON.parse(raw);
+            const expected = this._computeSimpleChecksum(JSON.stringify({ rawAlerts: backup.rawAlerts, rawHistory: backup.rawHistory }));
+            if (expected !== backup.checksum) return { ok: false, reason: "CHECKSUM_MISMATCH" };
+            this.activeAlerts = Array.isArray(backup.rawAlerts) ? backup.rawAlerts : [];
+            this.history = Array.isArray(backup.rawHistory) ? backup.rawHistory : [];
+            this.incidentRegistry = { schemaVersion: 2, active: [], history: [], archive: [], archiveOverflowWarning: false };
+            this.storage.setItem(this.ALERTS_KEY, JSON.stringify(this.activeAlerts));
+            this.storage.setItem(this.HISTORY_KEY, JSON.stringify(this.history));
+            this.storage.removeItem(this.INCIDENT_REGISTRY_KEY);
+            this.storage.removeItem(this.MIGRATION_STATE_KEY);
+            return { ok: true, restoredAlerts: this.activeAlerts.length, restoredHistory: this.history.length };
+        }
+
         pushActiveAlert(alertObj) {
             if (!alertObj || alertObj.metric === "Failed Call Volume" || alertObj.profileKey === "outbound_failed_calls") {
                 return; // Suppressed at rule generation level
@@ -2913,7 +4910,8 @@
                 a.conditionKey === alertObj.conditionKey &&
                 !a.acknowledged &&
                 a.incidentState !== "DISMISSED" &&
-                a.incidentState !== "RESOLVED"
+                a.incidentState !== "RESOLVED" &&
+                this._sevRank(alertObj.severity) <= this._sevRank(a.severity)
             ) || (
                     !isSaleGoal &&
                     a.dialer === this.dialer &&
@@ -2982,9 +4980,41 @@
                     timestamp: alertObj.timestamp || Date.now()
                 }];
             }
-            this.activeAlerts.unshift(alertObj); // Pinned to top
-            this.history.unshift(Object.assign({}, alertObj));
-            this.saveState();
+            this.upsertIncident({
+                extraFields: alertObj,
+                id: alertObj.id,
+                conditionKey: alertObj.conditionKey || alertObj.id,
+                dialer: alertObj.dialer || this.dialer,
+                ruleId: alertObj.metric || alertObj.category || "OPERATIONAL",
+                ruleOwner: alertObj.category === "AGENT_WORKFORCE" ? "syncWorkforceAlerts" : (alertObj.category === "SALES_GOAL" ? "checkSalesGoalsAlert" : "evaluateOperationalMetric"),
+                resourceType: alertObj.category === "AGENT_WORKFORCE" ? "AGENT" : (alertObj.category === "SALES_GOAL" ? "SALE" : "GLOBAL"),
+                canonicalResourceKey: alertObj.conditionKey || alertObj.saleKey || alertObj.contactId || alertObj.targetId || alertObj.id,
+                identityConfidence: alertObj.identityConfidence || (alertObj.category === "AGENT_WORKFORCE" ? "UNVERIFIED_NAME" : "RESOURCE_VERIFIED"),
+                originalIdentity: alertObj.originalIdentity || null,
+                campaignId: alertObj.campaignId !== undefined ? alertObj.campaignId : null,
+                campaignName: alertObj.campaignName || alertObj.targetName,
+                targetId: alertObj.targetId,
+                targetName: alertObj.targetName,
+                category: alertObj.category,
+                metric: alertObj.metric,
+                label: alertObj.status,
+                message: alertObj.message,
+                action: alertObj.action,
+                severity: alertObj.severity,
+                current: alertObj.current,
+                previous: alertObj.previous,
+                signature: alertObj.signature || undefined,
+                forceRecurrenceOnDismissed: Boolean(alertObj.forceRecurrenceOnDismissed || alertObj.isDiscreteEvent),
+                forceReopenOnAcknowledged: Boolean(alertObj.forceReopenOnAcknowledged || alertObj.forceRecurrenceOnDismissed || alertObj.isDiscreteEvent),
+                recurrenceReason: alertObj.recurrenceReason || undefined,
+                isDiscreteEvent: Boolean(alertObj.isDiscreteEvent),
+                fingerprintAliases: Array.isArray(alertObj.fingerprintAliases) ? alertObj.fingerprintAliases : undefined,
+                attributionStatus: alertObj.attributionStatus || null,
+                contactId: alertObj.contactId,
+                saleKey: alertObj.saleKey,
+                timestamp: alertObj.timestamp,
+                evidenceStatus: "VERIFIED"
+            });
         }
 
         /**
@@ -3047,14 +5077,34 @@
                 },
                 {
                     id: "rule_lead_inventory_exhaustion",
-                    name: "Lead Inventory Exhaustion Buffer",
-                    description: "Callable lead list depletion",
+                    name: "Lead Inventory & Leads Count Alerts",
+                    description: "Low lead buffer, newly added leads (> 1,000), and sharp pool reductions",
                     scope: "OUTBOUND",
-                    thresholdDisplay: "≤ 500 leads (Exhausted: 0 leads)",
-                    thresholdValue: 500,
+                    thresholdDisplay: "Low < 2,000 | Added > 1,000 | Drop >= 500",
+                    thresholdValue: 2000,
+                    leadAddEnabled: true,
+                    leadAddThresholdValue: 1000,
+                    leadDropEnabled: true,
+                    leadDropThresholdValue: 500,
                     unit: "leads",
                     severity: "critical",
                     actionStandard: "Lead list replenishment / filter switch",
+                    enabled: true,
+                    isDefault: true
+                },
+                {
+                    id: "rule_agent_staffing_movement",
+                    name: "Agent Login / Logout Staffing Alerts",
+                    description: "Separate enable/disable & minimum movement count for agent logins and logouts",
+                    scope: "OUTBOUND",
+                    thresholdDisplay: "Login >= 5 | Logout >= 5",
+                    loginEnabled: true,
+                    loginThresholdValue: 5,
+                    logoutEnabled: true,
+                    logoutThresholdValue: 5,
+                    unit: "agents",
+                    severity: "info",
+                    actionStandard: "Review live agent staffing and campaign allocation",
                     enabled: true,
                     isDefault: true
                 },
@@ -3126,6 +5176,63 @@
             ];
         }
 
+        _normalizeAlertRule(rule) {
+            if (!rule || typeof rule !== "object") return rule;
+            const out = Object.assign({}, rule);
+            if (out.id === "rule_lead_inventory_exhaustion") {
+                if (!out.name || out.name === "Lead Inventory Exhaustion Buffer") {
+                    out.name = "Lead Inventory & Leads Count Alerts";
+                }
+                if (!out.description || out.description === "Callable lead list depletion") {
+                    out.description = "Low lead buffer, newly added leads (> 1,000), and sharp pool reductions";
+                }
+                if (Number(out.thresholdValue) === 500 && out.isDefault !== false) {
+                    out.thresholdValue = 2000;
+                }
+                if (out.thresholdValue === undefined || out.thresholdValue === null || !Number.isFinite(Number(out.thresholdValue))) {
+                    out.thresholdValue = 2000;
+                } else {
+                    out.thresholdValue = Math.max(0, Number(out.thresholdValue));
+                }
+                if (out.leadAddEnabled === undefined) out.leadAddEnabled = true;
+                else out.leadAddEnabled = Boolean(out.leadAddEnabled);
+                if (out.leadAddThresholdValue === undefined || out.leadAddThresholdValue === null || !Number.isFinite(Number(out.leadAddThresholdValue))) {
+                    out.leadAddThresholdValue = 1000;
+                } else {
+                    out.leadAddThresholdValue = Math.max(0, Number(out.leadAddThresholdValue));
+                }
+                if (out.leadDropEnabled === undefined) out.leadDropEnabled = true;
+                else out.leadDropEnabled = Boolean(out.leadDropEnabled);
+                if (out.leadDropThresholdValue === undefined || out.leadDropThresholdValue === null || !Number.isFinite(Number(out.leadDropThresholdValue))) {
+                    out.leadDropThresholdValue = 500;
+                } else {
+                    out.leadDropThresholdValue = Math.max(0, Number(out.leadDropThresholdValue));
+                }
+                const lowFmt = Number(out.thresholdValue).toLocaleString();
+                const addFmt = Number(out.leadAddThresholdValue).toLocaleString();
+                const dropFmt = Number(out.leadDropThresholdValue).toLocaleString();
+                out.thresholdDisplay = `Low < ${lowFmt} | Added ${out.leadAddEnabled ? ">" : "OFF ("}${addFmt}${out.leadAddEnabled ? "" : ")"} | Drop ${out.leadDropEnabled ? ">=" : "OFF ("}${dropFmt}${out.leadDropEnabled ? "" : ")"}`;
+            }
+            if (out.id === "rule_agent_staffing_movement") {
+                if (out.loginEnabled === undefined) out.loginEnabled = true;
+                else out.loginEnabled = Boolean(out.loginEnabled);
+                if (out.loginThresholdValue === undefined || out.loginThresholdValue === null || !Number.isFinite(Number(out.loginThresholdValue))) {
+                    out.loginThresholdValue = 5;
+                } else {
+                    out.loginThresholdValue = Math.max(1, Math.round(Number(out.loginThresholdValue)));
+                }
+                if (out.logoutEnabled === undefined) out.logoutEnabled = true;
+                else out.logoutEnabled = Boolean(out.logoutEnabled);
+                if (out.logoutThresholdValue === undefined || out.logoutThresholdValue === null || !Number.isFinite(Number(out.logoutThresholdValue))) {
+                    out.logoutThresholdValue = 5;
+                } else {
+                    out.logoutThresholdValue = Math.max(1, Math.round(Number(out.logoutThresholdValue)));
+                }
+                out.thresholdDisplay = `Login ${out.loginEnabled ? ">=" : "OFF ("}${out.loginThresholdValue}${out.loginEnabled ? "" : ")"} | Logout ${out.logoutEnabled ? ">=" : "OFF ("}${out.logoutThresholdValue}${out.logoutEnabled ? "" : ")"}`;
+            }
+            return out;
+        }
+
         getAlertRules() {
             const defaults = this.getDefaultAlertRules();
             if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) {
@@ -3135,13 +5242,15 @@
                 defaults.forEach(d => {
                     if (!existingIds.has(d.id)) this.alertRules.push(JSON.parse(JSON.stringify(d)));
                 });
+                this.alertRules = this.alertRules.map(r => this._normalizeAlertRule(r));
             }
             const evals = this.ruleEvaluations || {};
             return JSON.parse(JSON.stringify(this.alertRules)).map(r => {
                 const ev = evals[r.id] || {};
-                return Object.assign({}, r, {
+                const norm = this._normalizeAlertRule(r);
+                return Object.assign({}, norm, {
                     lastEvaluatedAt: ev.lastEvaluatedAt || null,
-                    lastStatus: r.enabled === false ? "DISABLED" : (ev.lastStatus || "PENDING")
+                    lastStatus: norm.enabled === false ? "DISABLED" : (ev.lastStatus || "PENDING")
                 });
             });
         }
@@ -3161,8 +5270,14 @@
 
         saveAlertRules(rules) {
             if (!Array.isArray(rules)) return false;
-            const cleanRules = JSON.parse(JSON.stringify(rules));
-            cleanRules.forEach(r => { if (r) delete r._draftThresholdRaw; });
+            const cleanRules = JSON.parse(JSON.stringify(rules)).map(r => {
+                if (r) {
+                    delete r._draftThresholdRaw;
+                    delete r._draftLeadAddThresholdRaw;
+                    delete r._draftLeadDropThresholdRaw;
+                }
+                return this._normalizeAlertRule(r);
+            });
             this.alertRules = cleanRules;
             if (!this.ruleEvaluations) this.ruleEvaluations = {};
             const now = Date.now();
@@ -3173,6 +5288,7 @@
                     this.ruleEvaluations[r.id] = { lastEvaluatedAt: now, lastStatus: "OK" };
                 }
             });
+            this.reconcileLeadAlertsWithRules(now, { skipSave: true });
             let persistedOk = false;
             if (this.storage) {
                 try {
@@ -3181,18 +5297,28 @@
                     persistedOk = Array.isArray(rb) && this.alertRules.every(r => {
                         const match = rb.find(x => x && x.id === r.id);
                         return match && Boolean(match.enabled) === Boolean(r.enabled) &&
-                            (r.thresholdValue === undefined || Number(match.thresholdValue) === Number(r.thresholdValue));
+                            (r.thresholdValue === undefined || Number(match.thresholdValue) === Number(r.thresholdValue)) &&
+                            (r.leadAddEnabled === undefined || Boolean(match.leadAddEnabled) === Boolean(r.leadAddEnabled)) &&
+                            (r.leadAddThresholdValue === undefined || Number(match.leadAddThresholdValue) === Number(r.leadAddThresholdValue)) &&
+                            (r.leadDropEnabled === undefined || Boolean(match.leadDropEnabled) === Boolean(r.leadDropEnabled)) &&
+                            (r.leadDropThresholdValue === undefined || Number(match.leadDropThresholdValue) === Number(r.leadDropThresholdValue)) &&
+                            (r.loginEnabled === undefined || Boolean(match.loginEnabled) === Boolean(r.loginEnabled)) &&
+                            (r.loginThresholdValue === undefined || Number(match.loginThresholdValue) === Number(r.loginThresholdValue)) &&
+                            (r.logoutEnabled === undefined || Boolean(match.logoutEnabled) === Boolean(r.logoutEnabled)) &&
+                            (r.logoutThresholdValue === undefined || Number(match.logoutThresholdValue) === Number(r.logoutThresholdValue));
                     });
                 } catch (e) {
                     console.error("CTDataIntelligence saveAlertRules storage write failed:", e);
                     persistedOk = false;
                 }
             }
-            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+            if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
                 try {
-                    chrome.storage.local.set({ [this.ALERT_RULES_KEY]: this.alertRules });
+                    chrome.storage.local.set({ [this.ALERT_RULES_KEY]: this.alertRules }, () => { void (chrome.runtime && chrome.runtime.lastError); });
                     if (!this.storage) persistedOk = true;
-                } catch (_) {}
+                } catch (err) {
+                    if (/invalidated/i.test(String(err && err.message))) this._contextInvalidated = true;
+                }
             }
             this.saveState();
             return persistedOk;
@@ -3203,6 +5329,131 @@
             const r = this.alertRules.find(rule => rule.id === ruleId);
             const v = r && r.thresholdValue !== undefined && r.thresholdValue !== null ? Number(r.thresholdValue) : NaN;
             return Number.isFinite(v) ? v : fallback;
+        }
+
+        isLeadAddRuleEnabled() {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return true;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_lead_inventory_exhaustion");
+            return r ? r.leadAddEnabled !== false : true;
+        }
+
+        getLeadAddThreshold(fallback = 1000) {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return fallback;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_lead_inventory_exhaustion");
+            const v = r && r.leadAddThresholdValue !== undefined && r.leadAddThresholdValue !== null ? Number(r.leadAddThresholdValue) : NaN;
+            return Number.isFinite(v) ? Math.max(0, v) : fallback;
+        }
+
+        isLeadDropRuleEnabled() {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return true;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_lead_inventory_exhaustion");
+            return r ? r.leadDropEnabled !== false : true;
+        }
+
+        isAgentLoginMovementEnabled() {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return true;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_agent_staffing_movement");
+            return r ? (r.enabled !== false && r.loginEnabled !== false) : true;
+        }
+
+        getAgentLoginMovementThreshold(fallback = 5) {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return fallback;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_agent_staffing_movement");
+            const v = r && r.loginThresholdValue !== undefined && r.loginThresholdValue !== null ? Number(r.loginThresholdValue) : NaN;
+            return Number.isFinite(v) ? Math.max(1, Math.round(v)) : fallback;
+        }
+
+        isAgentLogoutMovementEnabled() {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return true;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_agent_staffing_movement");
+            return r ? (r.enabled !== false && r.logoutEnabled !== false) : true;
+        }
+
+        getAgentLogoutMovementThreshold(fallback = 5) {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return fallback;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_agent_staffing_movement");
+            const v = r && r.logoutThresholdValue !== undefined && r.logoutThresholdValue !== null ? Number(r.logoutThresholdValue) : NaN;
+            return Number.isFinite(v) ? Math.max(1, Math.round(v)) : fallback;
+        }
+
+        getLeadDropThreshold(fallback = 500) {
+            if (!Array.isArray(this.alertRules) || this.alertRules.length === 0) return fallback;
+            const r = this.alertRules.find(rule => rule && rule.id === "rule_lead_inventory_exhaustion");
+            const v = r && r.leadDropThresholdValue !== undefined && r.leadDropThresholdValue !== null ? Number(r.leadDropThresholdValue) : NaN;
+            return Number.isFinite(v) ? Math.max(0, v) : fallback;
+        }
+
+        reconcileLeadAlertsWithRules(nowMs = Date.now(), opts = {}) {
+            const addEnabled = this.isLeadAddRuleEnabled();
+            const addThresh = Math.max(0, Number(this.getLeadAddThreshold(1000)));
+            const dropEnabled = this.isLeadDropRuleEnabled();
+            const lowEnabled = this.isRuleEnabled("rule_lead_inventory_exhaustion");
+            const resolveKeys = new Set();
+
+            const shouldPruneLeadAdd = (obj) => {
+                if (!obj) return false;
+                const st = String(obj.status || obj.label || "").toUpperCase();
+                if (!st.includes("NEW LEADS ADDED")) return false;
+                if (!addEnabled) return true;
+                const diffNum = Number(obj.absoluteDiff);
+                if (Number.isFinite(diffNum) && diffNum >= 0 && diffNum <= addThresh) return true;
+                const msgStr = String(obj.message || "");
+                const mDiff = msgStr.match(/received\s*\+([0-9,]+)\s*new leads/i);
+                if (mDiff && mDiff[1]) {
+                    const parsed = Number(mDiff[1].replace(/,/g, ""));
+                    if (Number.isFinite(parsed) && parsed <= addThresh) return true;
+                }
+                return false;
+            };
+            const shouldPruneLeadDrop = (obj) => {
+                if (!obj) return false;
+                const st = String(obj.status || obj.label || "").toUpperCase();
+                return !dropEnabled && st.includes("LARGE LEAD INVENTORY REDUCTION");
+            };
+            const shouldPruneLowLead = (obj) => {
+                if (!obj) return false;
+                const st = String(obj.status || obj.label || "").toUpperCase();
+                return !lowEnabled && (st === "OUT OF LEADS" || st === "LOW LEADS" || st.includes("LOW LEAD RUNWAY"));
+            };
+
+            let resolvedAny = false;
+            if (Array.isArray(this.activeAlerts)) {
+                const beforeLen = this.activeAlerts.length;
+                this.activeAlerts = this.activeAlerts.filter(a => {
+                    if (shouldPruneLeadAdd(a) || shouldPruneLeadDrop(a) || shouldPruneLowLead(a)) {
+                        if (a.conditionKey) resolveKeys.add(a.conditionKey);
+                        if (a.incidentId || a.id) resolveKeys.add(String(a.incidentId || a.id));
+                        return false;
+                    }
+                    return true;
+                });
+                if (this.activeAlerts.length !== beforeLen) resolvedAny = true;
+            }
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                this.incidentRegistry.active.forEach(inc => {
+                    if (!inc || inc.state === "RESOLVED") return;
+                    if (shouldPruneLeadAdd(inc) || shouldPruneLeadDrop(inc) || shouldPruneLowLead(inc)) {
+                        resolveKeys.add(inc.conditionKey || inc.incidentId);
+                    }
+                });
+            }
+            if (typeof this.resolveIncident === "function" && resolveKeys.size > 0) {
+                resolveKeys.forEach(k => {
+                    if (this.resolveIncident(k, {
+                        allowPartialTargetRecovery: true,
+                        evidenceStatus: "VERIFIED",
+                        completeness: "COMPLETE",
+                        now: nowMs,
+                        reason: "Resolved automatically by updated Lead Inventory & Count Alert Rules (> " + addThresh.toLocaleString() + " added threshold)."
+                    })) {
+                        resolvedAny = true;
+                    }
+                });
+            }
+            if (resolvedAny && (!opts || !opts.skipSave)) {
+                this.saveState();
+            }
+            return resolvedAny;
         }
 
         recordRuleEvaluation(ruleId, status, nowMs) {
@@ -3241,8 +5492,10 @@
         }
 
         resetAlertRulesToDefault() {
-            this.alertRules = this.getDefaultAlertRules();
-            this.saveState();
+            this.ruleEvaluations = {};
+            this._lastSavedRulesSig = null;
+            const defaults = this.getDefaultAlertRules();
+            this.saveAlertRules(defaults);
             return this.alertRules;
         }
 
@@ -3255,13 +5508,65 @@
         transitionIncidentState(alertId, targetState, reason = "", actor = "OPERATOR") {
             if (!alertId || !targetState) return null;
             const targetIdStr = String(alertId);
-            const alert = (this.activeAlerts || []).find(a => a && (String(a.id) === targetIdStr || String(a.conditionKey) === targetIdStr)) ||
-                (this.history || []).find(h => h && (String(h.id) === targetIdStr || String(h.conditionKey) === targetIdStr));
+            const normCondTarget = targetIdStr.startsWith("operational:") ? targetIdStr.slice("operational:".length) : targetIdStr;
+            let alert = (this.activeAlerts || []).find(a => a && (String(a.id) === targetIdStr || String(a.conditionKey) === targetIdStr || String(a.conditionKey) === normCondTarget)) ||
+                (this.history || []).find(h => h && (String(h.id) === targetIdStr || String(h.conditionKey) === targetIdStr || String(h.conditionKey) === normCondTarget));
+            if (!alert && this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                const regDirect = this.incidentRegistry.active.find(inc => inc && (String(inc.incidentId) === targetIdStr || String(inc.conditionKey) === targetIdStr || String(inc.conditionKey) === normCondTarget || String(inc.signature) === targetIdStr));
+                if (regDirect) {
+                    const nowTs = Date.now();
+                    const durationMs = regDirect.firstSeenAt ? Math.max(0, nowTs - Number(regDirect.firstSeenAt)) : null;
+                    const resolvedActor = actor || "OPERATOR";
+                    const resolvedReason = reason || `Transitioned to ${targetState}`;
+                    regDirect.state = targetState;
+                    regDirect.lastActor = resolvedActor;
+                    regDirect.lastActionReason = resolvedReason;
+                    regDirect.durationMs = durationMs;
+                    if (targetState === "ACKNOWLEDGED") { regDirect.acknowledged = true; regDirect.acknowledgedAt = nowTs; }
+                    else if (targetState === "DISMISSED") { regDirect.acknowledged = true; regDirect.dismissedAt = nowTs; }
+                    else if (targetState === "INVESTIGATING") { regDirect.investigating = true; regDirect.investigatedAt = nowTs; }
+                    else if (targetState === "RESOLVED") {
+                        this.resolveIncident(regDirect.incidentId, { reason: resolvedReason, actor: resolvedActor, resolutionMode: "MANUAL_RESOLVED", now: nowTs });
+                        return regDirect;
+                    }
+                    this.recordLifecycleEvent({
+                        incidentId: regDirect.incidentId,
+                        triggerEventId: regDirect.triggerEventId || (regDirect.originalTrigger && regDirect.originalTrigger.triggerEventId) || null,
+                        eventType: targetState,
+                        timestamp: nowTs,
+                        severity: regDirect.severity,
+                        source: "OPERATOR_ACTION",
+                        condition: regDirect.label || regDirect.conditionKey,
+                        conditionKey: regDirect.conditionKey,
+                        actor: resolvedActor,
+                        reason: resolvedReason,
+                        durationMs,
+                        campaignId: regDirect.campaignId,
+                        campaignName: regDirect.campaignName || regDirect.targetName,
+                        category: regDirect.category,
+                        metric: regDirect.metric,
+                        status: regDirect.label
+                    });
+                    this.projectLegacyActiveAlerts();
+                    this.saveState();
+                    return regDirect;
+                }
+            }
             if (!alert) return null;
 
-            const fromState = alert.incidentState || (alert.acknowledged ? "ACKNOWLEDGED" : "ACTIVE");
+            const fromState = alert.incidentState || alert.state || (alert.acknowledged ? "ACKNOWLEDGED" : "ACTIVE");
             alert.incidentState = targetState;
+            alert.state = targetState;
             const nowTime = (new Date()).toLocaleTimeString();
+
+            const nowTs = Date.now();
+            const firstTs = Number(alert.timestamp || alert.firstSeenAt || 0);
+            const durationMs = firstTs > 0 ? Math.max(0, nowTs - firstTs) : null;
+            const resolvedActor = actor || "OPERATOR";
+            const resolvedReason = reason || `Transitioned from ${fromState} to ${targetState}`;
+            alert.lastActor = resolvedActor;
+            alert.lastActionReason = resolvedReason;
+            if (durationMs !== null) alert.durationMs = durationMs;
 
             if (targetState === "ACKNOWLEDGED" || targetState === "DISMISSED") {
                 alert.acknowledged = true;
@@ -3273,7 +5578,8 @@
             } else if (targetState === "RESOLVED") {
                 alert.resolved = true;
                 alert.resolvedAt = nowTime;
-                alert.resolvedTimestamp = Date.now();
+                alert.resolvedTimestamp = nowTs;
+                alert.resolutionMode = "MANUAL_RESOLVED";
                 alert.acknowledged = true;
             } else if (targetState === "INVESTIGATING") {
                 alert.investigating = true;
@@ -3282,15 +5588,55 @@
 
             if (!Array.isArray(alert.auditTrail)) alert.auditTrail = [];
             alert.auditTrail.push({
-                timestamp: Date.now(),
+                timestamp: nowTs,
                 timeStr: nowTime,
                 fromState,
                 toState: targetState,
-                reason: reason || `Transitioned from ${fromState} to ${targetState}`,
-                actor: actor || "OPERATOR"
+                reason: resolvedReason,
+                actor: resolvedActor,
+                durationMs
             });
 
             // Remove from active alerts display upon acknowledgement, resolution or dismissal
+            let resolvedViaReg = false;
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                const regInc = this.incidentRegistry.active.find(inc => inc && (String(inc.incidentId) === targetIdStr || String(inc.conditionKey) === targetIdStr || String(inc.conditionKey) === normCondTarget || String(inc.incidentId) === String(alert.id)));
+                if (regInc) {
+                    regInc.state = targetState;
+                    regInc.lastActor = resolvedActor;
+                    regInc.lastActionReason = resolvedReason;
+                    if (durationMs !== null) regInc.durationMs = durationMs;
+                    if (targetState === "ACKNOWLEDGED") { regInc.acknowledged = true; regInc.acknowledgedAt = nowTs; }
+                    else if (targetState === "DISMISSED") { regInc.acknowledged = true; regInc.dismissedAt = nowTs; }
+                    else if (targetState === "INVESTIGATING") { regInc.investigating = true; regInc.investigatedAt = nowTs; }
+                    else if (targetState === "RESOLVED") {
+                        this.resolveIncident(regInc.incidentId, { reason: resolvedReason, actor: resolvedActor, resolutionMode: "MANUAL_RESOLVED", now: nowTs });
+                        resolvedViaReg = true;
+                    }
+                }
+            }
+            if (!resolvedViaReg) {
+                this.recordLifecycleEvent({
+                    incidentId: alert.incidentId || alert.id,
+                    triggerEventId: alert.triggerEventId || (alert.originalTrigger && alert.originalTrigger.triggerEventId) || null,
+                    eventType: targetState === "RESOLVED" ? "MANUAL_RESOLVED" : targetState,
+                    timestamp: nowTs,
+                    severity: alert.severity || "info",
+                    source: "OPERATOR_ACTION",
+                    condition: alert.status || alert.label || alert.conditionKey,
+                    conditionKey: alert.conditionKey || null,
+                    actor: resolvedActor,
+                    reason: resolvedReason,
+                    durationMs,
+                    fromState,
+                    toState: targetState,
+                    campaignId: alert.campaignId,
+                    campaignName: alert.campaignName || alert.targetName,
+                    category: alert.category,
+                    metric: alert.metric,
+                    status: alert.status || alert.label
+                });
+            }
             if (targetState === "RESOLVED" || targetState === "DISMISSED" || targetState === "ACKNOWLEDGED") {
                 this.activeAlerts = (this.activeAlerts || []).filter(a => a && String(a.id) !== String(alert.id));
             } else if (targetState === "REOPENED" || targetState === "ACTIVE") {
@@ -3356,7 +5702,7 @@
          * Operator Acknowledgement via [NOTED]
          * Moves targeted alert to acknowledged archive without deleting history.
          */
-        acknowledgeAlert(alertId, contactId = null, saleKey = null) {
+        acknowledgeAlert(alertId, contactId = null, saleKey = null, reason = null, actor = "OPERATOR") {
             try {
                 const ackKey = this.prefix + "acknowledged_goal_alerts_v1";
                 const existing = this.storage ? JSON.parse(this.storage.getItem(ackKey) || "[]") : [];
@@ -3378,18 +5724,20 @@
                 if (this.storage) {
                     try { this.storage.setItem(ackKey, JSON.stringify(arr)); } catch (e) { }
                 }
-                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                    try { chrome.storage.local.set({ [ackKey]: arr }); } catch (e) { }
+                if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                    try { chrome.storage.local.set({ [ackKey]: arr }, () => { void (chrome.runtime && chrome.runtime.lastError); }); } catch (e) {
+                        if (/invalidated/i.test(String(e && e.message))) this._contextInvalidated = true;
+                    }
                 }
             } catch (e) { }
-            return this.transitionIncidentState(alertId, "ACKNOWLEDGED", "Operator [NOTED] acknowledgement", "OPERATOR");
+            return this.transitionIncidentState(alertId, "ACKNOWLEDGED", reason || "Operator [NOTED] acknowledgement", actor || "OPERATOR");
         }
 
         /**
          * Dismiss active alert alias for operator acknowledgement.
          */
-        dismissActiveAlert(alertId) {
-            return this.transitionIncidentState(alertId, "DISMISSED", "Operator [✕] dismissal", "OPERATOR");
+        dismissActiveAlert(alertId, reason = null, actor = "OPERATOR") {
+            return this.transitionIncidentState(alertId, "DISMISSED", reason || "Operator [✕] dismissal", actor || "OPERATOR");
         }
 
         _formatEasternTimeWithZone(ts) {
@@ -3411,7 +5759,10 @@
             const val = Number(loggedInCount);
             if (!Number.isFinite(val) || val < 0) return this.getLoggedInPeak(now);
             const dateKey = this.getOperationalDateKey(now);
-            const key = (this.storagePrefix || "ct_east2_") + "logged_in_peak_v1";
+            if (opts && opts.observedAt && this.getOperationalDateKey(Number(opts.observedAt)) !== dateKey) {
+                return this.getLoggedInPeak(now);
+            }
+            const key = (this.prefix || this.storagePrefix || "ct_east2_") + "logged_in_peak_v1";
             let rec = null;
             try {
                 const raw = this.storage && typeof this.storage.getItem === "function" ? this.storage.getItem(key) : null;
@@ -3420,7 +5771,8 @@
                     if (parsed && parsed.dateKey === dateKey) rec = parsed;
                 }
             } catch (e) {}
-            if (!rec) {
+            const needsPeakHeal = Boolean(rec && rec.dateKey === dateKey && !rec.peakFixV2 && val < Number(rec.peakCount || 0));
+            if (!rec || needsPeakHeal) {
                 rec = {
                     dateKey,
                     observedSince: now,
@@ -3428,13 +5780,17 @@
                     peakCount: val,
                     peakTimestamp: val > 0 ? now : null,
                     peakTimeStr: val > 0 ? this._formatEasternTimeWithZone(now) : null,
+                    peakFixV2: true,
                     source: opts.source || "OBSERVED_LIVE"
                 };
             } else if (val > Number(rec.peakCount || 0) || (rec.peakCount === 0 && val > 0)) {
                 rec.peakCount = val;
                 rec.peakTimestamp = now;
                 rec.peakTimeStr = this._formatEasternTimeWithZone(now);
+                rec.peakFixV2 = true;
                 rec.source = opts.source || rec.source || "OBSERVED_LIVE";
+            } else {
+                rec.peakFixV2 = true;
             }
             try {
                 if (this.storage && typeof this.storage.setItem === "function") {
@@ -3450,7 +5806,7 @@
             if (this._loggedInPeakCache && this._loggedInPeakCache.dateKey === dateKey) {
                 return this._loggedInPeakCache;
             }
-            const key = (this.storagePrefix || "ct_east2_") + "logged_in_peak_v1";
+            const key = (this.prefix || this.storagePrefix || "ct_east2_") + "logged_in_peak_v1";
             try {
                 const raw = this.storage && typeof this.storage.getItem === "function" ? this.storage.getItem(key) : null;
                 if (raw) {
@@ -3513,9 +5869,11 @@
         clearAllConfirmedAlerts(predicateFn = null) {
             const matches = typeof predicateFn === "function" ? predicateFn : () => true;
             const clearedIds = new Set();
+            const clearedConditionKeys = new Set();
             (this.activeAlerts || []).forEach(alert => {
                 if (!alert || !matches(alert)) return;
-                clearedIds.add(String(alert.id || ""));
+                if (alert.id) clearedIds.add(String(alert.id));
+                if (alert.conditionKey) clearedConditionKeys.add(String(alert.conditionKey));
                 if (alert.category === "SALES_GOAL") {
                     this.acknowledgeAlert(alert.id, alert.contactId || null, alert.saleKey || null);
                 }
@@ -3530,8 +5888,56 @@
                     this.history.unshift(historyEntry);
                 }
             });
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                const nowTs = Date.now();
+                this.incidentRegistry.active.forEach(inc => {
+                    if (!inc || inc.state === "DISMISSED" || inc.state === "RESOLVED") return;
+                    const incId = String(inc.incidentId || "");
+                    const incCond = String(inc.conditionKey || "");
+                    const incSig = String(inc.signature || "");
+                    const projMatch = matches({
+                        id: incId,
+                        dialer: inc.dialer,
+                        campaignId: inc.campaignId,
+                        targetId: inc.campaignId || inc.canonicalResourceKey,
+                        targetName: inc.campaignName || inc.name,
+                        conditionKey: incCond,
+                        category: inc.category
+                    });
+                    if (clearedIds.has(incId) || clearedIds.has(incSig) || clearedConditionKeys.has(incCond) || projMatch) {
+                        const durationMs = inc.firstSeenAt ? Math.max(0, nowTs - Number(inc.firstSeenAt)) : null;
+                        inc.state = "DISMISSED";
+                        inc.acknowledged = true;
+                        inc.dismissedAt = nowTs;
+                        inc.lastSeenAt = nowTs;
+                        inc.durationMs = durationMs;
+                        inc.lastActor = "OPERATOR";
+                        inc.lastActionReason = "Operator confirmed Clear All action";
+                        this.recordLifecycleEvent({
+                            incidentId: inc.incidentId,
+                            triggerEventId: inc.triggerEventId || (inc.originalTrigger && inc.originalTrigger.triggerEventId) || null,
+                            eventType: "DISMISSED",
+                            timestamp: nowTs,
+                            severity: inc.severity,
+                            source: "CLEAR_ALL",
+                            condition: inc.label || inc.conditionKey,
+                            conditionKey: inc.conditionKey,
+                            actor: "OPERATOR",
+                            reason: "Operator confirmed Clear All action",
+                            durationMs,
+                            campaignId: inc.campaignId,
+                            campaignName: inc.campaignName || inc.targetName,
+                            category: inc.category,
+                            metric: inc.metric,
+                            status: inc.label
+                        });
+                    }
+                });
+            }
             if (this.history.length > 500) {
+                const overHist = this.history.slice(500);
                 this.history = this.history.slice(0, 500);
+                this.spillToIncidentArchive(overHist, "clear_all_cap_500");
             }
             this.activeAlerts = (this.activeAlerts || []).filter(a => a && !clearedIds.has(String(a.id || "")));
             this.saveState();
@@ -3551,7 +5957,16 @@
          * Searchable and filterable history retrieval
          */
         getFilteredHistory(filters = {}) {
-            return (this.history || []).filter(item => {
+            const combined = (this.history || []).slice();
+            if (this.incidentRegistry && Array.isArray(this.incidentRegistry.archive) && this.incidentRegistry.archive.length) {
+                const seen = new Set(combined.map(h => h && h.id).filter(Boolean));
+                this.incidentRegistry.archive.forEach(arch => {
+                    if (arch && !seen.has(arch.incidentId || arch.id)) {
+                        combined.push(Object.assign({ id: arch.incidentId, targetName: arch.campaignName || arch.name, incidentState: arch.state }, arch));
+                    }
+                });
+            }
+            return combined.filter(item => {
                 if (!item) return false;
                 if (filters.dialer && item.dialer !== filters.dialer) return false;
                 if (filters.direction && item.direction !== filters.direction) return false;
@@ -3565,12 +5980,19 @@
                 }
                 if (filters.state && filters.state !== "ALL") {
                     const st = String(item.incidentState || (item.acknowledged ? "ACKNOWLEDGED" : "ACTIVE")).toUpperCase();
-                    if (st !== String(filters.state).toUpperCase()) return false;
+                    const reqSt = String(filters.state).toUpperCase();
+                    if (reqSt === "AUTO_RESOLVED") {
+                        if (!(st === "RESOLVED" && item.resolutionMode !== "MANUAL_RESOLVED")) return false;
+                    } else if (st !== reqSt) {
+                        return false;
+                    }
                 }
                 if (filters.acknowledged !== undefined && item.acknowledged !== filters.acknowledged) return false;
                 if (filters.search) {
                     const q = String(filters.search).toLowerCase();
                     const match = (item.targetName && String(item.targetName).toLowerCase().includes(q)) ||
+                        (item.campaignName && String(item.campaignName).toLowerCase().includes(q)) ||
+                        (item.triggerEventId && String(item.triggerEventId).toLowerCase().includes(q)) ||
                         (item.metric && String(item.metric).toLowerCase().includes(q)) ||
                         (item.message && String(item.message).toLowerCase().includes(q)) ||
                         (item.id && String(item.id).toLowerCase().includes(q)) ||
@@ -3938,7 +6360,7 @@
                 let dialsState = "NOT AVAILABLE";
                 let lastRunAt = fPerf ? fPerf.lastRunAt : null;
 
-                const apiFeed = this._readJsonSafe ? (this._readJsonSafe(this.prefix + "sales_dom_feed_v1", {}) || {}) : {};
+                let apiFeed = {}; try { apiFeed = JSON.parse((this.storage && this.storage.getItem(this.prefix + "sales_dom_feed_v1")) || "{}") || {}; } catch (_) {}
                 const apiByFid = apiFeed && apiFeed.liveFilterApiByFilterId && typeof apiFeed.liveFilterApiByFilterId === "object" ? apiFeed.liveFilterApiByFilterId : {};
                 const apiRec = f.id && apiByFid[String(f.id)] ? apiByFid[String(f.id)] : null;
                 if (apiRec && apiRec.isComplete && Number(apiRec.dials || 0) >= 0) {
@@ -4037,18 +6459,35 @@
                 // 4: Active + recently used today (runsToday > 0) with 0/unknown leads or stale
                 // 5: Other active / unknown insufficient evidence filters
                 // 6: Inactive filters (never outrank active filters)
-                let rankingTier = 5;
+                // SECTION 3: RUNNING FIRST, BEST NEXT
+                // 1: Currently Running Filter (assigned to actively running campaign)
+                // 2: Best Next Filter (active, fresh, non-conflicting, callable leads > 0, statistically reliable >= 30 dials -> Wilson 95% LCB)
+                // 3: Other Eligible Filters (active, fresh, non-conflicting, callable leads > 0, < 30 dials / INSUFFICIENT DATA)
+                // 4: Not Ready (exhausted, inactive, unavailable, stale inventory, conflicting source records)
+                const fHasConflict = Boolean(fPerf && fPerf.hasConflict) || dialsState === "CONFLICT";
+                const isExhausted = (hasNumericCount && Number(countVal) <= 0);
+                let rankingTier = 4;
                 if (isAssignedToRunning) {
                     rankingTier = 1;
-                } else if (isExplicitInactive) {
-                    rankingTier = 6;
-                } else if (isExplicitActive && !isStaleInventory && wilsonLcb !== null && hasNumericCount && countVal > 0) {
-                    rankingTier = 2;
-                } else if (isExplicitActive && !isStaleInventory && hasNumericCount && countVal > 0) {
-                    rankingTier = 3;
-                } else if ((runsToday !== null && runsToday > 0) || (lastRunAt !== null)) {
+                } else if (isExplicitInactive || isExhausted || isStaleInventory || fHasConflict || !isExplicitActive || !hasNumericCount) {
                     rankingTier = 4;
+                } else if (wilsonLcb !== null) {
+                    rankingTier = 2;
+                } else {
+                    rankingTier = 3;
                 }
+                const eligibility = rankingTier === 1
+                    ? "RUNNING NOW"
+                    : (rankingTier === 2
+                        ? "BEST NEXT"
+                        : (rankingTier === 3 ? (dialsToday !== null && dialsToday > 0 ? "INSUFFICIENT DATA" : "ELIGIBLE") : "NOT READY"));
+                const recommendationReason = rankingTier === 1
+                    ? "Currently assigned to running campaign"
+                    : (rankingTier === 2
+                        ? ("Verified " + (connectRate !== null ? connectRate.toFixed(1) + "%" : "") + " human connect rate (" + dialsToday + " dials, 95% LCB " + wilsonLcb.toFixed(1) + "%)")
+                        : (rankingTier === 3
+                            ? (dialsToday !== null && dialsToday > 0 ? ("INSUFFICIENT DATA (" + dialsToday + "/30 min dials)") : "Active filter with verified callable leads")
+                            : (isExplicitInactive ? "Inactive filter" : (isExhausted ? "Exhausted (0 callable leads)" : (fHasConflict ? "Source conflict" : (isStaleInventory ? "Stale inventory" : "Unavailable lead count"))))));
 
                 return {
                     id: f.id,
@@ -4062,6 +6501,8 @@
                     runningVerified,
                     assignedCampaigns,
                     rankingTier,
+                    eligibility,
+                    recommendationReason,
                     priorityRank: rankingTier <= 1 ? 1 : (isExplicitActive ? 2 : (!isExplicitInactive ? 3 : 4)),
                     hasNumericCount,
                     count: countVal,
@@ -4196,24 +6637,26 @@
                 };
             }).sort((a, b) => {
                 if (a.rankingTier !== b.rankingTier) return a.rankingTier - b.rankingTier;
-                // Tier 1 & Tier 2 compare confidence-adjusted Wilson LCB first, then proven dial sample volume.
-                // Tier 3+ (<30 sub-threshold dials) prioritize usable Available Leads before tiny unproven dial samples.
+                // Priority 1 & 2: Wilson 95% LCB desc -> verified sales desc -> dials desc -> available leads desc
                 const aEligible = a.wilsonLcb !== null ? 1 : 0;
                 const bEligible = b.wilsonLcb !== null ? 1 : 0;
-                if (aEligible !== bEligible) return bEligible - aEligible;
+                if (a.rankingTier <= 2 && aEligible !== bEligible) return bEligible - aEligible;
                 if (aEligible && bEligible) {
                     if (Math.abs(b.wilsonLcb - a.wilsonLcb) > 1e-6) return b.wilsonLcb - a.wilsonLcb;
+                    const aSales = Number(a.verifiedSales || 0);
+                    const bSales = Number(b.verifiedSales || 0);
+                    if (bSales !== aSales) return bSales - aSales;
                     const aDials = Number(a.dialsToday || 0);
                     const bDials = Number(b.dialsToday || 0);
                     if (bDials !== aDials) return bDials - aDials;
                 }
+                const aInact = a.status === "INACTIVE" ? 1 : 0;
+                const bInact = b.status === "INACTIVE" ? 1 : 0;
+                if (aInact !== bInact) return aInact - bInact;
                 if (a.hasNumericCount !== b.hasNumericCount) return (b.hasNumericCount ? 1 : 0) - (a.hasNumericCount ? 1 : 0);
                 const ca = Number(a.count) || 0;
                 const cb = Number(b.count) || 0;
                 if (cb !== ca) return cb - ca;
-                const aSubDials = Number(a.dialsToday || 0);
-                const bSubDials = Number(b.dialsToday || 0);
-                if (bSubDials !== aSubDials) return bSubDials - aSubDials;
                 const aRun = Number(a.lastRunAt || 0);
                 const bRun = Number(b.lastRunAt || 0);
                 if (bRun !== aRun) return bRun - aRun;
@@ -4540,8 +6983,8 @@
                     }
                     const str = JSON.stringify(store);
                     this.storage.setItem(this.getDailyReportsKey(), str);
-                    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                        chrome.storage.local.set({ [this.getDailyReportsKey()]: store });
+                    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                        chrome.storage.local.set({ [this.getDailyReportsKey()]: store }, () => { void (chrome.runtime && chrome.runtime.lastError); });
                     }
                 }
             } catch (e) { }
@@ -4606,7 +7049,7 @@
             const lfi = this.getLiveFilterIntelligenceSummary();
             const inv = (lfi && Array.isArray(lfi.inventory)) ? lfi.inventory : [];
             const liveItem = inv.find(f =>
-                (resolvedKey && f.filterKey === resolvedKey) ||
+                (resolvedKey && (f.filterKey === resolvedKey || String(f.id || "") === String(resolvedKey))) ||
                 (filterId && String(f.filterId || f.rawId || "") === String(filterId)) ||
                 (filterName && f.name && f.name.toLowerCase() === filterName.toLowerCase())
             ) || null;
@@ -4859,8 +7302,8 @@
                 this._cachedMisLedgerParsed = ledger;
                 this._misSummaryCache = null;
                 this.storage.setItem(this.getMisLedgerKey(), str);
-                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-                    chrome.storage.local.set({ [this.getMisLedgerKey()]: ledger });
+                if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local) {
+                    chrome.storage.local.set({ [this.getMisLedgerKey()]: ledger }, () => { void (chrome.runtime && chrome.runtime.lastError); });
                 }
             } catch (e) { }
         }
@@ -6144,14 +8587,18 @@
                     ledger.version = 2;
                     const str = JSON.stringify(ledger);
                     if (str === this._cachedSalesLedgerRaw) {
-                        return;
+                        return { ok: true, unchanged: true };
                     }
+                    this.storage.setItem(this.getSalesLedgerKey(), str);
                     this._cachedSalesLedgerRaw = str;
                     this._cachedSalesLedgerParsed = ledger;
                     this._salesSummaryCache = null;
-                    this.storage.setItem(this.getSalesLedgerKey(), str);
+                    return { ok: true };
                 }
-            } catch (e) { }
+                return { ok: false, error: "Sales ledger storage unavailable" };
+            } catch (e) {
+                return { ok: false, error: (e && e.message) ? e.message : String(e) };
+            }
         }
 
         getSalesPolicy(customPolicy = null) {
@@ -6182,21 +8629,66 @@
          * republishing or re-alerting without blocking brand-new calls for the same contact.
          */
         setSaleReviewDecision({ callKey, eventId, contactId = null, decision, reason = "", selectedTagCode = null, evidenceType = null, evidenceRef = null, actor = "supervisor", now = Date.now() } = {}) {
+            this._lastSalesReviewError = null;
             const normDec = String(decision || "").trim().toUpperCase();
-            if (!["INCLUDE", "EXCLUDE", "HOLD"].includes(normDec)) return null;
+            if (!["INCLUDE", "EXCLUDE", "HOLD"].includes(normDec)) {
+                this._lastSalesReviewError = "Invalid review decision";
+                return null;
+            }
             const key = String(callKey || eventId || "").trim();
             const cid = contactId ? String(contactId).trim() : null;
-            if (!key && !cid) return null;
+            if (!key && !cid) {
+                this._lastSalesReviewError = "Missing callKey and contactId";
+                return null;
+            }
+
+            const VALID_EVIDENCE_TYPES = ["EXPLICIT_YES", "CLOSER_TRANSFER", "CRM_VERIFIED_ORDER", "SUPERVISOR_AUDIT"];
+            const normEvidenceType = evidenceType ? String(evidenceType).trim().toUpperCase() : null;
+            if (normDec === "INCLUDE" && normEvidenceType && !VALID_EVIDENCE_TYPES.includes(normEvidenceType)) {
+                this._lastSalesReviewError = "Unsupported affirmative evidence type: " + normEvidenceType;
+                return null;
+            }
 
             const ledger = this.loadSalesLedger();
             if (!ledger.reviewDecisions) ledger.reviewDecisions = {};
             if (!ledger.auditLog) ledger.auditLog = [];
 
+            const currentDk = this.getOperationalDateKey(Number(now) || Date.now());
+            let matchedEvent = null;
+            let matchedHistorical = false;
+            Object.keys(ledger.days || {}).forEach((dk) => {
+                const day = ledger.days[dk];
+                if (!day || !Array.isArray(day.events)) return;
+                day.events.forEach((ev) => {
+                    if (!ev) return;
+                    const matchKey = (key && (ev.callKey === key || ev.eventId === key));
+                    const matchCid = (!key && cid && String(ev.contactId) === String(cid));
+                    if (matchKey || matchCid) {
+                        matchedEvent = ev;
+                        if (ev.isHistoricalBaseline === true || (dk !== currentDk && dk === "2026-11-17")) {
+                            matchedHistorical = true;
+                        }
+                    }
+                });
+            });
+            if (matchedHistorical) {
+                this._lastSalesReviewError = "Historical audited sales records are immutable";
+                return null;
+            }
+
             const prev = (key && ledger.reviewDecisions[key])
                 ? Object.assign({}, ledger.reviewDecisions[key])
                 : (cid && ledger.reviewDecisions[`cid_${cid}`] ? Object.assign({}, ledger.reviewDecisions[`cid_${cid}`]) : null);
 
-            const refVal = evidenceRef ? String(evidenceRef).trim() : (prev && prev.evidenceRef ? prev.evidenceRef : null);
+            const inferredPrevDecision = prev
+                ? prev.decision
+                : (matchedEvent
+                    ? (matchedEvent.verificationStatus === "VERIFIED" ? "INCLUDE" : (matchedEvent.verificationStatus === "EXCLUDED" ? "EXCLUDE" : "HOLD"))
+                    : null);
+
+            const refVal = evidenceRef !== undefined && evidenceRef !== null && String(evidenceRef).trim().length > 0
+                ? String(evidenceRef).trim()
+                : (normDec === "INCLUDE" && prev && prev.decision === "INCLUDE" && prev.evidenceRef ? prev.evidenceRef : null);
 
             const entry = {
                 callKey: key || (prev && prev.callKey ? prev.callKey : (cid ? `cid_${cid}` : "")),
@@ -6205,8 +8697,8 @@
                 decision: normDec,
                 reason: String(reason || (normDec === "EXCLUDE" ? "Marked invalid by supervisor review" : (normDec === "INCLUDE" ? "Approved by supervisor review" : "Held for verification"))).trim(),
                 selectedTagCode: selectedTagCode ? String(selectedTagCode).trim().slice(0, 3) : (prev && prev.selectedTagCode ? prev.selectedTagCode : null),
-                evidenceType: evidenceType ? String(evidenceType).trim() : (prev && prev.evidenceType ? prev.evidenceType : null),
-                evidenceRef: refVal,
+                evidenceType: normDec === "INCLUDE" ? (normEvidenceType || (prev && prev.decision === "INCLUDE" ? prev.evidenceType : null)) : null,
+                evidenceRef: normDec === "INCLUDE" ? refVal : null,
                 reviewedAt: Number(now) || Date.now(),
                 reviewedBy: String(actor || "supervisor")
             };
@@ -6224,7 +8716,7 @@
                     ts: entry.reviewedAt,
                     callKey: entry.callKey,
                     contactId: entry.contactId,
-                    prevDecision: prev ? prev.decision : null,
+                    prevDecision: inferredPrevDecision,
                     nextDecision: normDec,
                     reason: entry.reason,
                     actor: entry.reviewedBy,
@@ -6233,6 +8725,7 @@
                 });
                 ledger.auditLog = ledger.auditLog.slice(0, 200);
             }
+            ledger.updatedAt = entry.reviewedAt;
 
             // Immediately reflect decision onto matching ledger event(s) across all days
             Object.keys(ledger.days || {}).forEach((dk) => {
@@ -6259,7 +8752,14 @@
                 });
             });
 
-            this.saveSalesLedger(ledger);
+            const saveRes = this.saveSalesLedger(ledger);
+            if (!saveRes || !saveRes.ok) {
+                this._cachedSalesLedgerRaw = null;
+                this._cachedSalesLedgerParsed = null;
+                this._salesSummaryCache = null;
+                this._lastSalesReviewError = (saveRes && saveRes.error) ? saveRes.error : "Failed to persist sales ledger";
+                return null;
+            }
             return entry;
         }
 
@@ -6428,6 +8928,16 @@
          * Reconcile Live Agent Report rows into an authoritative, deduplicated agent population.
          * Distinguishes active sessions from stale/expired overnight sessions and logged-out agents.
          */
+        resolveResourceIdentityConfidence(resourceType, resourceId) {
+            const idStr = String(resourceId || "").trim();
+            if (!idStr) return "UNVERIFIED";
+            const rt = String(resourceType || "").toUpperCase();
+            if (rt === "CAMPAIGN" || rt === "QUEUE" || rt === "FILTER" || rt === "FEED" || rt === "SALE") {
+                return "RESOURCE_VERIFIED";
+            }
+            return "UNVERIFIED";
+        }
+
         reconcileAgentPopulation(larRows, now, options) {
             const normNow = Number(now) || Date.now();
             const opts = options || {};
@@ -6443,24 +8953,95 @@
                 return 0;
             };
 
+            const usersMap = (opts.usersMap && typeof opts.usersMap === "object") ? opts.usersMap : null;
+            const statusesMap = (opts.statusesMap && typeof opts.statusesMap === "object") ? opts.statusesMap : null;
+            const statusFlags = (opts.statusFlags && typeof opts.statusFlags === "object")
+                ? opts.statusFlags
+                : ((statusesMap && statusesMap.__flags && typeof statusesMap.__flags === "object") ? statusesMap.__flags : null);
+            const nameToUsers = new Map();
+            if (usersMap) {
+                if (usersMap.__byName && typeof usersMap.__byName === "object") {
+                    Object.keys(usersMap.__byName).forEach(nk => {
+                        if (Array.isArray(usersMap.__byName[nk])) nameToUsers.set(nk, usersMap.__byName[nk]);
+                    });
+                } else {
+                    Object.keys(usersMap).forEach(k => {
+                        if (k === "__byName") return;
+                        const u = usersMap[k];
+                        if (!u || !u.fullName) return;
+                        const nk = String(u.fullName).replace(/\s+/g, " ").trim().toLowerCase();
+                        if (!nameToUsers.has(nk)) nameToUsers.set(nk, []);
+                        nameToUsers.get(nk).push(u);
+                    });
+                }
+            }
             const seenAgents = new Set();
             const evaluated = [];
             let duplicateRowsDropped = 0;
+            let ambiguousIdentitiesCount = 0;
+            let conflictedIdentitiesCount = 0;
             const liveCallsSyncedAt = (opts.liveCallsSyncedAt && Number.isFinite(Number(opts.liveCallsSyncedAt))) ? Number(opts.liveCallsSyncedAt) : null;
 
             rows.forEach((r, idx) => {
                 if (!r || typeof r !== "object") return;
                 const rawName = String(r.agentName || r.name || "").trim();
-                const rawId = r.agentId ? String(r.agentId).trim() : null;
-                const identityKey = rawId ? ("id:" + rawId.toLowerCase()) : (rawName ? ("name:" + rawName.replace(/\s+/g, " ").toLowerCase()) : "");
-                if (!identityKey) return;
-                const normName = rawName ? rawName.replace(/\s+/g, " ") : ("Agent " + rawId);
-                if (seenAgents.has(identityKey) || (rawName && seenAgents.has("name:" + normName.toLowerCase()))) {
-                    duplicateRowsDropped++;
-                    return; // Deduplicate by unique agent identity
+                let rawId = r.agentId ? String(r.agentId).trim() : null;
+                let rawUuid = r.appUserId ? String(r.appUserId).trim().toLowerCase() : (r.app_user ? String(r.app_user).trim().toLowerCase() : null);
+                const normName = rawName ? rawName.replace(/\s+/g, " ") : ("Agent " + (rawId || rawUuid || idx));
+                const nk = rawName ? normName.toLowerCase() : "";
+
+                let canonicalAgentKey = "";
+                let identityConfidence = "UNVERIFIED_NAME";
+                const originalIdentity = { appUserId: rawUuid, agentId: rawId, agentName: rawName || null, extension: r.extension || null };
+
+                const umEntry = (rawUuid && usersMap && usersMap[rawUuid]) ? usersMap[rawUuid] : null;
+                if (rawUuid && rawId && umEntry && umEntry.id && String(umEntry.id).trim() !== rawId) {
+                    identityConfidence = "CONFLICTED";
+                    canonicalAgentKey = "conflict:" + rawUuid + ":" + rawId + ":" + idx;
+                    conflictedIdentitiesCount++;
+                } else if (rawUuid) {
+                    identityConfidence = "VERIFIED_UUID";
+                    canonicalAgentKey = "uuid:" + rawUuid;
+                    if (!rawId && umEntry && umEntry.id) rawId = String(umEntry.id);
+                } else if (rawId) {
+                    identityConfidence = "VERIFIED_AGENT_ID";
+                    canonicalAgentKey = "id:" + rawId.toLowerCase();
+                } else if (nk) {
+                    const matches = nameToUsers.get(nk) || [];
+                    if (matches.length === 1) {
+                        const m = matches[0];
+                        if (r.extension && m.extension && String(r.extension).trim() !== String(m.extension).trim()) {
+                            identityConfidence = "CONFLICTED";
+                            canonicalAgentKey = "conflict:" + nk + ":" + idx;
+                            conflictedIdentitiesCount++;
+                        } else {
+                            identityConfidence = "VERIFIED_UNIQUE_BRIDGE";
+                            if (m.uuid) {
+                                rawUuid = String(m.uuid).toLowerCase();
+                                canonicalAgentKey = "uuid:" + rawUuid;
+                            } else if (m.id) {
+                                rawId = String(m.id);
+                                canonicalAgentKey = "id:" + rawId.toLowerCase();
+                            } else {
+                                canonicalAgentKey = "bridge:" + nk;
+                            }
+                            if (!rawId && m.id) rawId = String(m.id);
+                        }
+                    } else if (matches.length > 1) {
+                        identityConfidence = "AMBIGUOUS";
+                        canonicalAgentKey = "ambig:" + nk + ":" + idx;
+                        ambiguousIdentitiesCount++;
+                    } else {
+                        identityConfidence = "UNVERIFIED_NAME";
+                        canonicalAgentKey = "unverified:" + nk;
+                    }
                 }
-                seenAgents.add(identityKey);
-                if (rawName) seenAgents.add("name:" + normName.toLowerCase());
+                if (!canonicalAgentKey) return;
+                if (seenAgents.has(canonicalAgentKey)) {
+                    duplicateRowsDropped++;
+                    return;
+                }
+                seenAgents.add(canonicalAgentKey);
 
                 const webPhone = String(r.webPhoneStatus || "").trim();
                 const readyLow = r.ready === null || r.ready === undefined ? "" : String(r.ready).trim().toLowerCase();
@@ -6468,7 +9049,17 @@
                     ? "TRUE"
                     : ((r.ready === false || readyLow === "false" || readyLow === "no") ? "FALSE" : "MISSING");
                 const isReady = readyState === "TRUE";
-                const rawStatus = String(r.agentStatus || "").trim();
+                const rawStatusId = (r.agentStatusId !== undefined && r.agentStatusId !== null && String(r.agentStatusId).trim())
+                    ? String(r.agentStatusId).trim()
+                    : ((r.agent_status !== undefined && r.agent_status !== null && /^[0-9]+$/.test(String(r.agent_status).trim()))
+                        ? String(r.agent_status).trim()
+                        : (/^[0-9]+$/.test(String(r.agentStatus || "").trim()) ? String(r.agentStatus).trim() : ""));
+                let rawStatus = String(r.agentStatus || r.agent_status_name || "").trim();
+                if ((!rawStatus || /^[0-9]+$/.test(rawStatus)) && rawStatusId && statusesMap && statusesMap[rawStatusId]) {
+                    rawStatus = String(statusesMap[rawStatusId]).trim();
+                } else if (/^[0-9]+$/.test(rawStatus) && statusesMap && statusesMap[rawStatus]) {
+                    rawStatus = String(statusesMap[rawStatus]).trim();
+                }
                 const sLow = rawStatus.toLowerCase();
                 const durStr = String(r.agentStatusDuration || r.statusDuration || "").trim();
                 const durSec = parseDurationSec(durStr);
@@ -6513,10 +9104,14 @@
                 let agentState = "LOGGED_OUT";
                 let onCallClassification = null;
                 let transitionState = null;
-                const isExplicitAvailable = sLow === "available" || sLow === "ready" || sLow === "waiting";
-                const isOnCallStatus = webPhone === "On Call" || sLow.includes("on a call") || sLow === "on call";
-                const isPausedStatus = sLow.includes("break") || sLow.includes("pause") || sLow.includes("lunch") || sLow.includes("not available") || sLow.includes("away") || sLow.includes("idle") || sLow.includes("meeting") || sLow.includes("training");
-                const isPostCallStatus = sLow.includes("post") || sLow.includes("wrap");
+                const rawRepFlag = r.statusReportingFlag || r.reporting_flag || ((rawStatusId && statusFlags && statusFlags[rawStatusId]) ? statusFlags[rawStatusId] : "");
+                const sRep = String(rawRepFlag || "").trim().toLowerCase().replace(/[_-]+/g, " ");
+                const resolvedFromFlag = (!rawStatus || /^[0-9]+$/.test(rawStatus)) && sRep && sRep !== "none";
+                const isExactAvailName = sLow === "available" || sLow === "ready" || sLow === "waiting";
+                const isPausedStatus = sLow.includes("break") || sLow.includes("pause") || sLow.includes("lunch") || sLow.includes("not available") || sLow.includes("unavailable") || sLow.includes("away") || sLow.includes("idle") || sLow.includes("meeting") || sLow.includes("training") || sLow.includes("coaching") || sLow.includes("bio") || sLow.includes("restroom") || sLow.includes("personal") || sLow.includes("busy") || sLow === "dnd" || sLow.includes("do not disturb") || sLow === "system" || (!isExactAvailName && (sRep === "paused" || sRep === "pause" || sRep === "break" || sRep === "not available" || sRep === "unavailable" || sRep === "away" || sRep === "busy"));
+                const isPostCallStatus = sLow.includes("post") || sLow.includes("wrap") || sLow.includes("after call") || sLow === "acw" || sLow.includes("disposition") || (!isExactAvailName && !isPausedStatus && (sRep === "post call" || sRep === "wrap" || sRep === "wrap up" || sRep === "after call" || sRep === "acw"));
+                const isExplicitAvailable = isExactAvailName || (!isPausedStatus && !isPostCallStatus && (sRep === "available" || sRep === "ready" || sRep === "waiting"));
+                const isOnCallStatus = webPhone === "On Call" || sLow.includes("on a call") || sLow === "on call" || (!isExactAvailName && !isPausedStatus && !isPostCallStatus && sRep === "on call");
                 const explicitLoggedIn = typeof r.loggedIn === "boolean" ? r.loggedIn : null;
                 const isActiveSessionCandidate = explicitLoggedIn === true
                     ? true
@@ -6544,13 +9139,13 @@
                             if ((isOnCallStatus && isPhoneDisconnected) || (hasCallEvidence && isPhoneDisconnected)) {
                                 onCallClassification = "CONFLICTING_TELEMETRY";
                                 transitionState = "GENUINE_STATUS_CONFLICT";
-                            } else if (isOnCallStatus && !hasCallEvidence && (durSec > 7200 || isPriorDate)) {
+                            } else if (isOnCallStatus && !hasCallEvidence && durSec >= 120 && (durSec > 7200 || (isPriorDate && durSec > 3600))) {
                                 onCallClassification = "SUSPECTED_STALE_STATUS";
                                 transitionState = "STALE_CALL_RECORD";
                             } else if (hasCallEvidence) {
                                 onCallClassification = "CONFIRMED_ON_CALL";
                                 transitionState = "CONFIRMED_ACTIVE_CALL";
-                            } else if (isOnCallStatus && (liveCallsCount === null || !webPhone || !r.activeCallSource || r.activeCallSource !== "API_LIVEPHONECALLS" || durSec < 120)) {
+                            } else if (isOnCallStatus && (liveCallsCount === null || !webPhone || (!liveCallsSyncedAt && !liveCallsKnownZero) || durSec < 120)) {
                                 onCallClassification = "INSUFFICIENT_EVIDENCE";
                                 transitionState = liveCallsCount === null ? "UNVERIFIED_MAPPING" : "RECENT_CALL_TRANSITION";
                             } else if (isOnCallStatus && liveCallsKnownZero) {
@@ -6561,18 +9156,50 @@
 
                         // Strictly enforce CallTools status priority before Ready flag:
                         // Post Call & Break/Paused MUST NEVER be misclassified into Waiting/Available even when Ready=TRUE.
+                        // Also deterministically classify verified CallTools Pre-Campaign Not-Ready Lobby sessions
+                        // (logged_in=true, campaign=null, agent_status=null, ready=false, live_calls=0, active_time>=0)
+                        // into PAUSED (sub-bucket PRE_CAMPAIGN_NOT_READY) while still keeping corrupted in-campaign nulls
+                        // and unmapped status IDs in UNKNOWN -> DEGRADED.
+                        var _rawCampId = r.campaignId !== undefined ? r.campaignId : (r.campaign_id !== undefined ? r.campaign_id : (r.campaign !== undefined ? r.campaign : undefined));
+                        var _hasCampField = Boolean(r.hasExplicitCampaign || r.campaignId !== undefined || r.campaign_id !== undefined || r.campaign !== undefined || r.campaignName !== undefined || r.campaign_name !== undefined);
+                        var _rawCampName = (r.campaignName !== undefined && r.campaignName !== null) ? String(r.campaignName).trim() : ((r.campaign_name !== undefined && r.campaign_name !== null) ? String(r.campaign_name).trim() : "");
+                        var _isExplicitNoCampaign = _hasCampField && (_rawCampId === null || _rawCampId === "" || _rawCampId === 0) && !_rawCampName;
+                        var _rawActiveTime = r.activeTime !== undefined ? r.activeTime : (r.active_time !== undefined ? r.active_time : null);
+                        var _hasValidActiveTime = _rawActiveTime !== null && _rawActiveTime !== undefined && Number.isFinite(Number(_rawActiveTime)) && Number(_rawActiveTime) >= 0;
+                        var _zeroCallCounts = liveCallsKnownZero &&
+                            Number(r.liveCampaignCallsCount ?? r.live_campaign_calls_count ?? 0) === 0 &&
+                            Number(r.liveInboundCallsCount ?? r.live_inbound_calls_count ?? 0) === 0 &&
+                            Number(r.liveQueueCallsCount ?? r.live_queue_calls_count ?? 0) === 0 &&
+                            !(r.activeCallId || r.currentContact || r.current_contact);
+                        var isPreCampaignNotReadyLobby = Boolean(
+                            !rawStatus && !rawStatusId &&
+                            readyState === "FALSE" &&
+                            webPhone !== "On Call" &&
+                            !onCallClassification &&
+                            _zeroCallCounts &&
+                            ((_isExplicitNoCampaign && _hasValidActiveTime) ||
+                                (webPhone === "Not Registered" && (_hasCampField || String(r.source || "") === "API_AGENTSTATUSES")))
+                        );
                         if (onCallClassification === "CONFIRMED_ON_CALL" && !isExplicitAvailable) {
                             agentState = "ON_CALL";
                         } else if (onCallClassification && onCallClassification !== "CONFIRMED_ON_CALL" && !isExplicitAvailable && !isPostCallStatus && !isPausedStatus) {
                             agentState = "ON_CALL_UNVERIFIED";
                         } else if (isPostCallStatus) {
                             agentState = "POST_CALL";
-                        } else if (isPausedStatus) {
+                        } else if (isPausedStatus || isPreCampaignNotReadyLobby) {
                             agentState = "PAUSED";
                         } else if (isExplicitAvailable || (isReady && !rawStatus)) {
                             agentState = "WAITING";
                         } else {
                             agentState = "UNKNOWN";
+                        }
+                        if (agentState === "UNKNOWN") {
+                            var _campDiag = _hasCampField ? (", Campaign=" + (_rawCampName || (_rawCampId !== null ? ("#" + _rawCampId) : "null"))) : "";
+                            var _unknownReason = !rawStatus && !rawStatusId
+                                ? ("CallTools /api/agentstatuses/ returned agent_status=null (Ready=" + readyState + ", Phone=" + (webPhone || "Unknown") + ", Calls=" + callsToday + _campDiag + ")")
+                                : ((rawStatusId && (!statusesMap || !statusesMap[rawStatusId]))
+                                    ? ("Status ID #" + rawStatusId + " missing from /api/statuses/ catalog")
+                                    : ("Unmapped status '" + (rawStatus || rawStatusId) + "' (reporting_flag=" + (rawRepFlag || "None") + ")"));
                         }
                     }
                 } else {
@@ -6581,19 +9208,26 @@
                 }
 
                 evaluated.push({
+                    canonicalAgentKey: canonicalAgentKey,
+                    identityConfidence: identityConfidence,
+                    originalIdentity: originalIdentity,
                     agentId: rawId,
-                    appUserId: r.appUserId ? String(r.appUserId).trim() : null,
+                    appUserId: rawUuid || (r.appUserId ? String(r.appUserId).trim() : null),
                     agentName: normName,
                     webPhoneStatus: webPhone,
                     webPhoneModifiedOn: r.webPhoneModifiedOn ? String(r.webPhoneModifiedOn).trim() : null,
                     ready: readyState === "MISSING" ? null : isReady,
                     readyState: readyState,
                     readySince: r.readySince ? String(r.readySince).trim() : null,
-                    agentStatus: rawStatus || (sessionState === "ACTIVE_SESSION" ? agentState : "Logged Out"),
+                    agentStatus: rawStatus || (resolvedFromFlag ? String(rawRepFlag).trim() : (isPreCampaignNotReadyLobby ? (_isExplicitNoCampaign ? "Pre-Campaign (Not Ready)" : "Not Ready (Phone Unregistered)") : (sessionState === "ACTIVE_SESSION" ? agentState : "Logged Out"))),
+                    agentStatusId: rawStatusId || null,
+                    unknownReason: agentState === "UNKNOWN" ? _unknownReason : null,
+                    statusReportingFlag: r.statusReportingFlag || null,
                     isExplicitAvailable: isExplicitAvailable,
                     agentStatusDuration: durStr || "00:00:00",
                     statusDurationSec: durSec,
                     statusModifiedOn: modOn,
+                    statusModifiedOnIso: r.statusModifiedOnIso || modOn,
                     liveCallsCount: liveCallsCount,
                     liveCallsRaw: r.liveCallsRaw !== undefined ? r.liveCallsRaw : null,
                     liveCallsNum: liveCalls,
@@ -6607,6 +9241,18 @@
                     callsToday: callsToday,
                     sessionState: sessionState,
                     agentState: agentState,
+                    isPreCampaignNotReady: Boolean(isPreCampaignNotReadyLobby),
+                    pausedSubcategory: agentState === "PAUSED" ? (isPreCampaignNotReadyLobby ? (_isExplicitNoCampaign ? "PRE_CAMPAIGN_NOT_READY" : "SOFTPHONE_NOT_REGISTERED_NOT_READY") : "EXPLICIT_PAUSED_STATUS") : null,
+                    preCampaignReason: isPreCampaignNotReadyLobby
+                        ? (_isExplicitNoCampaign
+                            ? (Number(_rawActiveTime) === 0
+                                ? "Pre-Campaign Not Ready Lobby (No Campaign Assigned, agent_status=null, Ready=FALSE, Active=0s)"
+                                : "Unassigned Not Ready (No Campaign Assigned, agent_status=null, Ready=FALSE)")
+                            : "Session Login / Softphone Not Registered (agent_status=null, Ready=FALSE, Not Registered, 0 calls)")
+                        : null,
+                    activeTime: _hasValidActiveTime ? Number(_rawActiveTime) : (r.activeTime !== undefined && r.activeTime !== null && Number.isFinite(Number(r.activeTime)) ? Number(r.activeTime) : null),
+                    campaignId: _rawCampId !== undefined && _rawCampId !== null ? String(_rawCampId) : (r.campaignId !== undefined && r.campaignId !== null ? String(r.campaignId) : null),
+                    loggedInSince: r.loggedInSince || r.logged_in_since || null,
                     campaignName: r.campaignName || null,
                     extension: r.extension ? String(r.extension).trim() : null,
                     observedAt: Number(r.observedAt) || normNow,
@@ -6620,6 +9266,8 @@
             const onCallUnverified = activeAgents.filter(e => e.agentState === "ON_CALL_UNVERIFIED").length;
             const postCall = activeAgents.filter(e => e.agentState === "POST_CALL").length;
             const paused = activeAgents.filter(e => e.agentState === "PAUSED").length;
+            const explicitPaused = activeAgents.filter(e => e.agentState === "PAUSED" && !e.isPreCampaignNotReady).length;
+            const lobbyNotReady = activeAgents.filter(e => e.agentState === "PAUSED" && e.isPreCampaignNotReady).length;
             const unknown = activeAgents.filter(e => e.agentState === "UNKNOWN").length;
 
             const staleSessions = evaluated.filter(e => e.sessionState === "STALE_SESSION");
@@ -6633,6 +9281,8 @@
                 observedAt: normNow,
                 totalEvaluated: evaluated.length,
                 duplicateRowsDropped: duplicateRowsDropped,
+                ambiguousIdentitiesCount: ambiguousIdentitiesCount,
+                conflictedIdentitiesCount: conflictedIdentitiesCount,
                 rawLoggedInCount: rawLoggedInCount,
                 activeLoggedInCount: activeLoggedInCount,
                 reconcilesExact: reconcilesExact,
@@ -6642,6 +9292,8 @@
                     onCallUnverified: onCallUnverified,
                     postCall: postCall,
                     paused: paused,
+                    explicitPaused: explicitPaused,
+                    lobbyNotReady: lobbyNotReady,
                     unknown: unknown
                 },
                 staleSessionsCount: staleSessions.length,
@@ -6717,6 +9369,7 @@
             const unmappedCalls = [];
             const ambiguousCalls = [];
             let queueWaitingCallsCount = 0;
+            let unassignedSystemCallsCount = 0;
 
             rawCalls.forEach(call => {
                 if (!call || typeof call !== "object") return;
@@ -6758,9 +9411,14 @@
                 const durSec = Number.isFinite(startMs) ? Math.max(0, Math.floor((normNow - startMs) / 1000)) : null;
 
                 if (matchedIdx === null) {
-                    if (!appUserKey && !userIdKey && (call.inbound || call.queue || call.call_type === "inbound")) {
-                        // Inbound caller waiting in queue prior to agent bridge (never an unmapped agent active call)
-                        queueWaitingCallsCount++;
+                    if (!appUserKey && !userIdKey && !callAgentName) {
+                        if (call.inbound || call.queue || call.call_type === "inbound") {
+                            // Inbound caller waiting in queue prior to agent bridge
+                            queueWaitingCallsCount++;
+                        } else {
+                            // Unassigned dialer / pre-bridge / system leg with no agent identity yet
+                            unassignedSystemCallsCount++;
+                        }
                         return;
                     }
                     unmappedCalls.push({
@@ -6768,7 +9426,7 @@
                         appUser: call.app_user || null,
                         destination: call.destination || null,
                         durationSec: durSec,
-                        reason: appUserKey ? "No deterministic agent row match for app_user" : "Call missing app_user identity"
+                        reason: appUserKey ? "No deterministic agent row match for app_user" : "Call agent identifier unmatched"
                     });
                     return;
                 }
@@ -6788,9 +9446,20 @@
             rows.forEach((r, idx) => {
                 const calls = mappedByRowIdx.get(idx) || [];
                 if (calls.length > 0) {
-                    // If CallTools LAR / API_AGENTSTATUSES explicitly reports 0 live calls for this agent,
-                    // treat the livephonecalls record as stale rather than overwriting liveCallsCount 0 -> 1.
-                    if (r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0) {
+                    // If CallTools LAR / API_AGENTSTATUSES explicitly reports 0 live calls for an agent whose
+                    // status is Available / Post Call / Paused, treat livephonecalls as stale unless LAR is delayed.
+                    // Never discard a deterministically matched /api/livephonecalls/ record for an On-Call agent
+                    // merely because CallTools /api/agentstatuses/ lags live_calls_count=0.
+                    const lpcSyncedAt = (liveCallsPayload && !Array.isArray(liveCallsPayload) && liveCallsPayload.syncedAt) ? Number(liveCallsPayload.syncedAt) : normNow;
+                    const larDelayedBehindCalls = Boolean(r.observedAt && lpcSyncedAt && (Number(r.observedAt) + 1000 < lpcSyncedAt));
+                    const rWebPhone = String(r.webPhoneStatus || "").trim();
+                    const rStLow = String(r.agentStatus || r.agent_status_name || "").trim().toLowerCase();
+                    const rRepLow = String(r.statusReportingFlag || r.reporting_flag || "").trim().toLowerCase();
+                    const sortedPrimaryDur = calls.slice().sort((a, b) => (b.durationSec ?? -1) - (a.durationSec ?? -1))[0]?.durationSec ?? null;
+                    const isFreshLagOnCall = (rStLow === "on a call" || rStLow === "on call" || rRepLow === "on call" || String(r.agentStatusId || "") === "2422")
+                        && sortedPrimaryDur !== null && sortedPrimaryDur < 120;
+                    const isExplicitOnCallRow = rWebPhone === "On Call" || isFreshLagOnCall;
+                    if (!isExplicitOnCallRow && r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0 && !larDelayedBehindCalls) {
                         r.isStaleCallVsLar = true;
                         return;
                     }
@@ -6814,6 +9483,7 @@
                     totalUniqueCalls: seenCallUuids.size,
                     mappedCallsCount,
                     queueWaitingCallsCount,
+                    unassignedSystemCallsCount,
                     unmappedCallsCount: unmappedCalls.length,
                     ambiguousCallsCount: ambiguousCalls.length,
                     unmappedCalls,
@@ -6854,7 +9524,12 @@
                 reason: ctx.liveCallsErrorReason || null
             });
 
-            const recon = this.reconcileAgentPopulation(sourceRows, normNow, { liveCallsSyncedAt: liveCallsMeta ? liveCallsMeta.syncedAt : null });
+            const recon = this.reconcileAgentPopulation(sourceRows, normNow, {
+                liveCallsSyncedAt: liveCallsMeta ? liveCallsMeta.syncedAt : null,
+                usersMap: ctx.usersMap || null,
+                statusesMap: ctx.statusesMap || null,
+                statusFlags: ctx.statusFlags || null
+            });
             const activeAgents = (recon.roster || []).filter(a => a.sessionState === "ACTIVE_SESSION");
 
             // 1. Primary Metrics (mutually exclusive reconciliation; never counts unverified On Call as confirmed)
@@ -6866,17 +9541,21 @@
             const onCallInsufficientEvidence = activeAgents.filter(a => a.onCallClassification === "INSUFFICIENT_EVIDENCE" && !a.isExplicitAvailable).length;
             const onCallUnverifiedTotal = onCallNoEvidence + onCallSuspectedStale + onCallConflicting + onCallInsufficientEvidence;
 
-            const available = activeAgents.filter(a => a.isExplicitAvailable).length;
-            const availableWithActiveCall = activeAgents.filter(a => a.isExplicitAvailable && a.hasCallEvidence).length;
+            const available = activeAgents.filter(a => a.agentState === "WAITING").length;
+            const availableWithActiveCall = activeAgents.filter(a => a.agentState === "WAITING" && a.hasCallEvidence).length;
             const postCall = activeAgents.filter(a => a.agentState === "POST_CALL").length;
             const paused = activeAgents.filter(a => a.agentState === "PAUSED").length;
+            const explicitPaused = activeAgents.filter(a => a.agentState === "PAUSED" && !a.isPreCampaignNotReady).length;
+            const lobbyNotReady = activeAgents.filter(a => a.agentState === "PAUSED" && a.isPreCampaignNotReady).length;
             const unknown = activeAgents.filter(e => e.agentState === "UNKNOWN").length;
 
             // 2. Feed Freshness & Data Quality
-            const feedObservedAt = Number(ctx.lastLarAt || recon.observedAt || normNow);
-            const ageMs = Math.max(0, normNow - feedObservedAt);
+            const rowObservedAt = Array.isArray(sourceRows) ? sourceRows.reduce((mx, r) => Math.max(mx, Number(r && r.observedAt) || 0), 0) : 0;
+            const rawObservedAt = Number(ctx.lastLarAt || rowObservedAt || 0);
+            const feedObservedAt = Number.isFinite(rawObservedAt) && rawObservedAt > 0 ? rawObservedAt : null;
+            const ageMs = feedObservedAt !== null ? Math.max(0, normNow - feedObservedAt) : null;
             const freshnessStaleMs = Number(ctx.freshnessStaleMs || 120000);
-            const isStale = ageMs > freshnessStaleMs || (Array.isArray(sourceRows) && sourceRows.length === 0);
+            const isStale = feedObservedAt === null || ageMs > freshnessStaleMs || (Array.isArray(sourceRows) && sourceRows.length === 0);
 
             // 3. Verified Active-Call Duration Thresholds (10+, 30+, 60+ min)
             // Strict eligibility: active ON_CALL agent with liveCallsNum > 0, non-stale call, deduplicated by stable agent identity.
@@ -6946,7 +9625,7 @@
             };
 
             activeAgents.forEach(a => {
-                const agentKey = a.agentId || a.agentName;
+                const agentKey = a.canonicalAgentKey || a.agentId || a.agentName;
                 const displayId = a.agentId || a.agentName;
 
                 // Missing telemetry -> Insufficient Evidence (never confirmed failure)
@@ -6981,54 +9660,43 @@
                         phone: a.webPhoneStatus,
                         durationSec: a.statusDurationSec,
                         durationText: fmtDur(a.statusDurationSec),
-                        diagnosis: "Phone not registered (" + a.webPhoneStatus + ")",
+                        diagnosis: (!a.webPhoneStatus || /^not\s+registered$/i.test(String(a.webPhoneStatus))) ? "Phone Not Registered" : ("Phone Not Registered (" + a.webPhoneStatus + ")"),
                         classification: "CONFIRMED",
+                        identityConfidence: a.identityConfidence || "UNVERIFIED_NAME",
+                        originalIdentity: a.originalIdentity || null,
                         campaignName: a.campaignName
                     });
                     return;
                 }
 
-                // Command 3: READY IS IRRELEVANT for Web Phone Registration Investigation
-                // (Eligible iff Web Phone Status = Registered AND Actual Agent Status = Available; Ready=FALSE is NOT an exception)
-
-                // Exception 3: Evidence-based On-Call Classification (Part B)
-                // Post Call / On Call unmapped transient discrepancies are NOT pushed as false Alert Center exceptions.
-                if (a.onCallClassification && a.onCallClassification !== "CONFIRMED_ON_CALL") {
-                    if (a.onCallClassification === "INSUFFICIENT_EVIDENCE") {
-                        insufficientEvidence.push({
-                            agentKey,
-                            agentId: displayId,
-                            agentName: a.agentName,
-                            reason: "On Call status with missing Live Calls or Web Phone telemetry"
-                        });
-                        return;
-                    }
-                    const isConflicting = a.onCallClassification === "CONFLICTING_TELEMETRY";
-                    const isStaleOnCall = a.onCallClassification === "SUSPECTED_STALE_STATUS";
-                    const sev = isConflicting ? "critical" : "warning";
-                    const diag = isConflicting
-                        ? ("Conflicting telemetry: " + a.agentStatus + " / " + (a.webPhoneStatus || "No Phone") + " (liveCalls=" + a.liveCallsNum + ")")
-                        : (isStaleOnCall
-                            ? ("Suspected stale On Call status (" + fmtDur(a.statusDurationSec) + ", 0 live calls)")
-                            : ("On Call status with 0 live calls (no call evidence)"));
+                // Exception 2: Available + Registered + Ready=FALSE + 0 live calls (>= waitWarnSec -> dialer toggle OFF)
+                // Preserves Ready=FALSE clarity cleanly while leaving brief transitions (< waitWarnSec) alert-free.
+                if (a.isExplicitAvailable && a.webPhoneStatus === "Registered" && a.liveCallsKnownZero && a.readyState === "FALSE" && Number.isFinite(a.statusDurationSec) && a.statusDurationSec >= waitWarnSec) {
                     exceptions.push({
-                        type: isConflicting ? "ON_CALL_CONFLICTING_TELEMETRY" : (isStaleOnCall ? "ON_CALL_SUSPECTED_STALE" : "ON_CALL_NO_ACTIVE_CALL"),
-                        severity: sev,
-                        severityRank: isConflicting ? 3 : 2,
+                        type: "AVAILABLE_NOT_READY",
+                        severity: "warning",
+                        severityRank: 2,
                         agentKey,
                         agentId: displayId,
                         agentName: a.agentName,
                         status: a.agentStatus,
-                        readyState: a.readyState,
-                        phone: a.webPhoneStatus || "Unknown",
+                        readyState: "FALSE",
+                        phone: a.webPhoneStatus,
                         durationSec: a.statusDurationSec,
                         durationText: fmtDur(a.statusDurationSec),
-                        diagnosis: diag,
-                        classification: a.onCallClassification,
+                        diagnosis: "Available + Registered + Ready=FALSE · 0 live calls (Dialer Ready toggle OFF)",
+                        classification: "CONFIRMED",
+                        identityConfidence: a.identityConfidence || "UNVERIFIED_NAME",
+                        originalIdentity: a.originalIdentity || null,
                         campaignName: a.campaignName
                     });
                     return;
                 }
+
+                // SECTION 2 LOCKED RULE: On Call is a normal CallTools agent status and MUST NEVER
+                // independently generate an Alert Center incident or Workforce Investigation record
+                // (even for 0s On Call, Ready=FALSE, delayed/unavailable live-call feeds, or source mismatches).
+                // Confirmed active-call counts and duration buckets remain strictly gated on CONFIRMED_ON_CALL.
 
                 // Exception 4: Available + Ready = TRUE + Live Calls = 0 + Prolonged Wait (Campaign/Lead aware)
                 if (a.isExplicitAvailable && a.readyState === "TRUE" && a.liveCallsKnownZero && a.statusDurationSec >= waitWarnSec) {
@@ -7057,6 +9725,8 @@
                         durationText: fmtDur(a.statusDurationSec),
                         diagnosis: diagNote,
                         classification: "SUSPECTED",
+                        identityConfidence: a.identityConfidence || "UNVERIFIED_NAME",
+                        originalIdentity: a.originalIdentity || null,
                         campaignName: a.campaignName
                     });
                 }
@@ -7069,24 +9739,41 @@
             if (onCallUnverifiedTotal > 0) dataQualityWarnings.push(onCallUnverifiedTotal + " unverified On Call");
             if (liveCallsMeta && liveCallsMeta.unmappedCallsCount > 0) dataQualityWarnings.push(liveCallsMeta.unmappedCallsCount + " unmapped active call(s)");
             if (liveCallsMeta && liveCallsMeta.ambiguousCallsCount > 0) dataQualityWarnings.push(liveCallsMeta.ambiguousCallsCount + " ambiguous call mapping(s)");
+            const hasUnclassifiedDegraded = unknown > 0;
+            const hasMassUnclassified = unknown >= 5 || (loggedIn >= 10 && (unknown / loggedIn) >= 0.05);
             if (unknown > 0) dataQualityWarnings.push(unknown + " unclassified agent status" + (unknown === 1 ? "" : "es"));
+            if (hasUnclassifiedDegraded) dataQualityWarnings.push("WORKFORCE_STATUS_CLASSIFICATION_DEGRADED (" + unknown + "/" + loggedIn + " unclassified)");
             if (recon.duplicateRowsDropped > 0) dataQualityWarnings.push(recon.duplicateRowsDropped + " duplicate row" + (recon.duplicateRowsDropped === 1 ? "" : "s") + " deduplicated");
-            if (isStale) dataQualityWarnings.push("Feed stale (" + Math.round(ageMs / 1000) + "s)");
+            const larComp = ctx.larAgentsMeta && ctx.larAgentsMeta.completeness ? String(ctx.larAgentsMeta.completeness) : null;
+            const lpcComp = ctx.liveCallsMeta && ctx.liveCallsMeta.completeness ? String(ctx.liveCallsMeta.completeness) : null;
+            const isUnavailable = (larComp === "UNAVAILABLE" || lpcComp === "UNAVAILABLE");
+            const isTruncated = (larComp === "TRUNCATED" || lpcComp === "TRUNCATED");
+            const isIncomplete = (larComp === "PARTIAL" || lpcComp === "PARTIAL" || isTruncated || isUnavailable);
+            let freshnessStatus = "FRESH";
+            if (feedObservedAt === null) {
+                freshnessStatus = "UNKNOWN";
+            } else if (isUnavailable) {
+                freshnessStatus = "UNAVAILABLE";
+            } else if (isTruncated) {
+                freshnessStatus = "TRUNCATED";
+            } else if (isIncomplete) {
+                freshnessStatus = "PARTIAL";
+            } else if (isStale) {
+                freshnessStatus = "STALE";
+            }
+            if (isIncomplete) dataQualityWarnings.push("Incomplete feed (" + [larComp, lpcComp].filter(Boolean).join("/") + ")");
+            if (isStale) dataQualityWarnings.push(ageMs !== null ? ("Feed stale (" + Math.round(ageMs / 1000) + "s)") : "Feed timestamp unknown");
             if (insufficientEvidence.length > 0) dataQualityWarnings.push(insufficientEvidence.length + " partial telemetry record" + (insufficientEvidence.length === 1 ? "" : "s"));
 
             const reconciledSum = confirmedOnCall + onCallUnverifiedTotal + available + postCall + paused + unknown;
 
             const webPhoneEligibleAgents = activeAgents
-                .filter(a => a.webPhoneStatus === "Registered" && a.isExplicitAvailable && Number.isFinite(a.statusDurationSec) && a.statusDurationSec > 60)
+                .filter(a => a.webPhoneStatus === "Registered" && a.isExplicitAvailable && !a.hasCallEvidence && Number.isFinite(a.statusDurationSec) && a.statusDurationSec > 60)
                 .map(a => {
-                    let diag = "Eligible (Available + Registered > 60s · Ready=" + a.readyState + ")";
-                    if (a.liveCallsKnownZero && a.statusDurationSec >= waitWarnSec) {
-                        diag = "Available + Registered (" + fmtDur(a.statusDurationSec) + " > 60s) · Ready=" + a.readyState + ", 0 live calls";
-                    } else if (a.liveCallsKnownZero) {
-                        diag = "Available + Registered (" + fmtDur(a.statusDurationSec) + " > 60s) · Ready=" + a.readyState + ", 0 live calls";
-                    } else if (a.hasCallEvidence) {
-                        diag = "Available + Registered (" + fmtDur(a.statusDurationSec) + " > 60s) · Ready=" + a.readyState + ", active call evidence";
-                    }
+                    const readySuffix = a.readyState === "FALSE"
+                        ? "Ready=FALSE (Dialer Ready OFF — 0 calls)"
+                        : ("Ready=" + a.readyState + ", 0 live calls");
+                    const diag = "Available + Registered (" + fmtDur(a.statusDurationSec) + " > 60s) · " + readySuffix;
                     return Object.assign({}, a, {
                         durationText: fmtDur(a.statusDurationSec),
                         investigationDiagnosis: diag
@@ -7094,11 +9781,145 @@
                 })
                 .sort((a, b) => (b.statusDurationSec - a.statusDurationSec));
 
-            return {
+            const lpcSyncedAt = (ctx.liveCallsPayload && ctx.liveCallsPayload.syncedAt) ? Number(ctx.liveCallsPayload.syncedAt) : null;
+            const lpcAgeMs = lpcSyncedAt ? Math.max(0, normNow - lpcSyncedAt) : null;
+            const syncSkewMsPre = (feedObservedAt !== null && lpcSyncedAt !== null) ? Math.abs(feedObservedAt - lpcSyncedAt) : 0;
+            const isMixedSnapshot = Boolean(
+                (feedObservedAt !== null && lpcSyncedAt !== null && syncSkewMsPre > 15000) ||
+                (larComp && lpcComp && larComp !== lpcComp)
+            );
+            const enrichedLiveCallsMeta = liveCallsMeta ? Object.assign({}, liveCallsMeta, {
+                completeness: lpcComp || (liveCallsMeta.available ? "COMPLETE" : "UNAVAILABLE"),
+                isUnavailable: lpcComp === "UNAVAILABLE" || !liveCallsMeta.available,
+                isStale: Boolean(lpcAgeMs !== null && lpcAgeMs > 45000),
+                ageMs: lpcAgeMs,
+                mappingStatus: (!liveCallsMeta.available) ? "UNKNOWN" : ((lpcComp === "UNAVAILABLE" || (lpcAgeMs !== null && lpcAgeMs > 45000)) ? "STALE_LAST_KNOWN_GOOD" : "VERIFIED")
+            }) : { available: false, completeness: "UNAVAILABLE", isUnavailable: true, isStale: true, ageMs: null, mappingStatus: "UNKNOWN", mappedCallsCount: 0, unmappedCallsCount: 0, ambiguousCallsCount: 0 };
+
+            const unverifiedOnCallAgents = activeAgents
+                .filter(a => a.agentState === "ON_CALL_UNVERIFIED")
+                .map(a => {
+                    const stModMs = (a.statusModifiedOnIso || a.statusModifiedOn) ? Date.parse(a.statusModifiedOnIso || a.statusModifiedOn) : NaN;
+                    const wpModMs = a.webPhoneModifiedOn ? Date.parse(a.webPhoneModifiedOn) : NaN;
+                    const wpNewerThanStatus = Number.isFinite(wpModMs) && Number.isFinite(stModMs) && wpModMs > stModMs + 2000;
+                    let reasonDetail = a.transitionState || a.onCallClassification || "UNVERIFIED_ON_CALL";
+                    if (a.onCallClassification === "ON_CALL_NO_CALL_EVIDENCE") {
+                        reasonDetail = (a.webPhoneStatus === "Registered" && wpNewerThanStatus)
+                            ? "Stale On-Call status (WebPhone returned to Registered; 0 live calls in both APIs)"
+                            : "Agent status On a Call with 0 live calls in /api/agentstatuses/ and /api/livephonecalls/";
+                    } else if (a.onCallClassification === "INSUFFICIENT_EVIDENCE") {
+                        reasonDetail = a.liveCallsCount === null
+                            ? "Live phone calls feed unavailable to corroborate On-Call"
+                            : "Recent On-Call transition (<120s) without active call record yet";
+                    } else if (a.onCallClassification === "CONFLICTING_TELEMETRY") {
+                        reasonDetail = "Agent status On a Call conflicts with WebPhone=" + (a.webPhoneStatus || "Unknown");
+                    } else if (a.onCallClassification === "SUSPECTED_STALE_STATUS") {
+                        reasonDetail = "Prolonged On-Call status (>2h) with 0 live calls";
+                    }
+                    return {
+                        agentId: a.agentId || a.agentName,
+                        appUserId: a.appUserId || null,
+                        agentName: a.agentName,
+                        agentStatus: a.agentStatus,
+                        webPhoneStatus: a.webPhoneStatus || "Unknown",
+                        webPhoneModifiedOn: a.webPhoneModifiedOn || null,
+                        statusModifiedOn: a.statusModifiedOn || null,
+                        statusDurationSec: a.statusDurationSec,
+                        liveCallsCount: a.liveCallsCount,
+                        onCallClassification: a.onCallClassification,
+                        transitionState: a.transitionState,
+                        reason: reasonDetail
+                    };
+                });
+            const availableWithActiveCallAgents = activeAgents
+                .filter(a => a.isExplicitAvailable && a.hasCallEvidence)
+                .map(a => ({
+                    agentId: a.agentId || a.appUserId || a.agentName,
+                    appUserId: a.appUserId || null,
+                    agentName: a.agentName,
+                    agentStatus: a.agentStatus,
+                    webPhoneStatus: a.webPhoneStatus || "Unknown",
+                    liveCallsCount: a.liveCallsCount,
+                    activeCallId: a.activeCallId || null,
+                    activeCallDurationSec: a.activeCallDurationSec,
+                    campaignName: a.campaignName || null
+                }));
+            const unclassifiedAgents = activeAgents
+                .filter(a => a.agentState === "UNKNOWN")
+                .map(a => ({
+                    agentId: a.agentId || a.agentName,
+                    appUserId: a.appUserId || null,
+                    agentName: a.agentName,
+                    agentStatus: a.agentStatus,
+                    agentStatusId: a.agentStatusId || null,
+                    readyState: a.readyState,
+                    webPhoneStatus: a.webPhoneStatus || "Unknown",
+                    liveCallsCount: a.liveCallsCount,
+                    callsToday: a.callsToday || 0,
+                    statusModifiedOn: a.statusModifiedOn || null,
+                    webPhoneModifiedOn: a.webPhoneModifiedOn || null,
+                    reason: a.unknownReason || "Status missing or unmapped"
+                }));
+            const preCampaignNotReadyAgents = activeAgents
+                .filter(a => a.isPreCampaignNotReady)
+                .map(a => ({
+                    agentId: a.agentId || a.agentName,
+                    appUserId: a.appUserId || null,
+                    agentName: a.agentName,
+                    agentStatus: a.agentStatus,
+                    readyState: a.readyState,
+                    webPhoneStatus: a.webPhoneStatus || "Unknown",
+                    liveCallsCount: a.liveCallsCount,
+                    activeTime: a.activeTime,
+                    callsToday: a.callsToday || 0,
+                    loggedInSince: a.loggedInSince || null,
+                    webPhoneModifiedOn: a.webPhoneModifiedOn || null,
+                    reason: a.preCampaignReason || "Pre-Campaign Not Ready Lobby"
+                }));
+            const syncSkewMs = (lpcSyncedAt && feedObservedAt) ? (lpcSyncedAt - feedObservedAt) : null;
+
+            const resultSnapshot = {
                 observedAt: feedObservedAt,
+                calculatedAt: normNow,
                 ageMs: ageMs,
                 isStale: isStale,
+                isIncomplete: isIncomplete,
+                freshnessStatus: freshnessStatus,
+                evidenceStatus: hasUnclassifiedDegraded ? "DEGRADED" : (freshnessStatus === "FRESH" ? "VERIFIED" : freshnessStatus),
+                classificationDegraded: hasUnclassifiedDegraded,
+                completeness: isIncomplete ? (isUnavailable ? "UNAVAILABLE" : (isTruncated ? "TRUNCATED" : "PARTIAL")) : "COMPLETE",
+                isMixedSnapshot: isMixedSnapshot,
+                sourceFeedIds: ["agent_statuses", "live_calls"],
+                sourceSnapshotSeqs: {
+                    agent_statuses: (ctx.larAgentsMeta && ctx.larAgentsMeta.snapshotSeq) || null,
+                    live_calls: (ctx.liveCallsMeta && ctx.liveCallsMeta.snapshotSeq) || null
+                },
                 reconcilesExact: loggedIn === reconciledSum,
+                reconciliationSummary: {
+                    loggedIn: loggedIn,
+                    reconciledSum: reconciledSum,
+                    reconcilesExact: loggedIn === reconciledSum,
+                    available: available,
+                    availableWithActiveCallCount: availableWithActiveCall,
+                    confirmedOnCall: confirmedOnCall,
+                    onCallUnverifiedTotal: onCallUnverifiedTotal,
+                    postCall: postCall,
+                    paused: paused,
+                    explicitPaused: explicitPaused,
+                    lobbyNotReady: lobbyNotReady,
+                    unknown: unknown,
+                    syncSkewMs: syncSkewMs,
+                    unverifiedOnCallBreakdown: {
+                        transitionLt120s: onCallInsufficientEvidence,
+                        noLiveCallInFeed: onCallNoEvidence,
+                        phoneDisconnected: onCallConflicting,
+                        suspectedStaleOver2h: onCallSuspectedStale
+                    },
+                    unverifiedOnCallAgents: unverifiedOnCallAgents,
+                    availableWithActiveCallAgents: availableWithActiveCallAgents,
+                    unclassifiedAgents: unclassifiedAgents,
+                    preCampaignNotReadyAgents: preCampaignNotReadyAgents
+                },
                 webPhoneInvestigation: {
                     rule: "Web Phone Status = Registered AND Actual Agent Status = Available AND Available Duration > 60s (Ready irrelevant)",
                     eligibleCount: webPhoneEligibleAgents.length,
@@ -7120,6 +9941,8 @@
                     availableWithActiveCall: availableWithActiveCall,
                     postCall: postCall,
                     paused: paused,
+                    explicitPaused: explicitPaused,
+                    lobbyNotReady: lobbyNotReady,
                     unknown: unknown,
                     onCallPct: loggedIn > 0 ? Number(((confirmedOnCall / loggedIn) * 100).toFixed(1)) : 0
                 },
@@ -7134,7 +9957,7 @@
                     over30m: over30m,
                     over60m: over60m
                 },
-                livePhoneCalls: liveCallsMeta,
+                livePhoneCalls: enrichedLiveCallsMeta,
                 availableZeroCall: {
                     total: availZeroCallAgents.length,
                     readyTrueCount: readyTrueAgents.length,
@@ -7157,6 +9980,68 @@
                 dataQualityWarnings: dataQualityWarnings,
                 reconciliation: recon
             };
+
+            // Zero False Update Publication Gate:
+            // Validate completeness, freshness, synchronization, conservation, and monotonic generation.
+            const rejectionReasons = [];
+            const incomingSeq = Number((ctx.larAgentsMeta && ctx.larAgentsMeta.snapshotSeq) || 0);
+            const lastVerifiedSeq = this.lastVerifiedWorkforceSnapshot ? Number(this.lastVerifiedWorkforceSnapshot.snapshotSeq || 0) : 0;
+            if (larComp === "PARTIAL" || larComp === "TRUNCATED" || larComp === "UNAVAILABLE") {
+                rejectionReasons.push("Agent statuses feed " + larComp);
+            }
+            if (lpcComp === "PARTIAL" || lpcComp === "TRUNCATED" || lpcComp === "UNAVAILABLE") {
+                rejectionReasons.push("Live phone calls feed " + lpcComp);
+            }
+            if (isStale) {
+                rejectionReasons.push("Snapshot stale");
+            }
+            if (isMixedSnapshot) {
+                rejectionReasons.push("Split-instant feed skew (" + Math.round(syncSkewMsPre / 1000) + "s)");
+            }
+            if (!resultSnapshot.reconcilesExact) {
+                rejectionReasons.push("Population conservation mismatch (" + loggedIn + " != " + reconciledSum + ")");
+            }
+            const incomingStartedAt = Number((ctx.larAgentsMeta && (ctx.larAgentsMeta.fetchStartedAt || ctx.larAgentsMeta.fetchCompletedAt)) || 0);
+            const lastVerifiedStartedAt = this.lastVerifiedWorkforceSnapshot ? Number(this.lastVerifiedWorkforceSnapshot.fetchStartedAt || 0) : 0;
+            const isOlderByTime = (incomingStartedAt > 0 && lastVerifiedStartedAt > 0) ? (incomingStartedAt < lastVerifiedStartedAt) : (incomingSeq > 0 && lastVerifiedSeq > 0 && incomingSeq < lastVerifiedSeq);
+            if (isOlderByTime) {
+                rejectionReasons.push("Out-of-order snapshotSeq (" + incomingSeq + " < " + lastVerifiedSeq + ")");
+            }
+
+            if (rejectionReasons.length === 0) {
+                this.lastVerifiedWorkforceSnapshot = Object.assign({}, resultSnapshot, {
+                    snapshotSeq: incomingSeq || (lastVerifiedSeq + 1),
+                    fetchStartedAt: incomingStartedAt || 0,
+                    acceptedAt: normNow
+                });
+                resultSnapshot.gateStatus = "VERIFIED_ACCEPTED";
+                resultSnapshot.preservedLastVerified = false;
+                resultSnapshot.rejectionReasons = [];
+                return resultSnapshot;
+            }
+
+            if (this.lastVerifiedWorkforceSnapshot && ctx.enforcePublicationGate !== false) {
+                const prev = this.lastVerifiedWorkforceSnapshot;
+                const preservedAgeMs = prev.observedAt ? Math.max(0, normNow - Number(prev.observedAt)) : ageMs;
+                return Object.assign({}, prev, {
+                    calculatedAt: normNow,
+                    observedAt: prev.observedAt,
+                    ageMs: preservedAgeMs,
+                    isStale: true,
+                    isIncomplete: isIncomplete,
+                    freshnessStatus: isUnavailable ? "UNAVAILABLE" : (isIncomplete ? (isTruncated ? "TRUNCATED" : "PARTIAL") : "STALE"),
+                    evidenceStatus: "DEGRADED",
+                    gateStatus: "REJECTED_PRESERVED_LAST_VERIFIED",
+                    preservedLastVerified: true,
+                    rejectionReasons: rejectionReasons,
+                    dataQualityWarnings: Array.from(new Set((prev.dataQualityWarnings || []).concat(rejectionReasons)))
+                });
+            }
+
+            resultSnapshot.gateStatus = "DEGRADED_NO_VERIFIED_BASELINE";
+            resultSnapshot.preservedLastVerified = false;
+            resultSnapshot.rejectionReasons = rejectionReasons;
+            return resultSnapshot;
         }
 
         /**
@@ -7196,9 +10081,18 @@
                         return true;
                     });
 
+                    const formatAgentDisplay = (nm, idVal) => {
+                        const n = String(nm || "").trim();
+                        const i = String(idVal || "").trim();
+                        if (!n) return i || "Agent";
+                        if (!i || n.toLowerCase() === i.toLowerCase()) return n;
+                        return n + " (" + i + ")";
+                    };
                     combinedExceptions.forEach(ex => {
                         const condKey = "workforce_" + ex.type + "_" + String(ex.agentKey || ex.agentName).toLowerCase().replace(/[^a-z0-9_]+/g, "_");
                         activeKeys.add(condKey);
+                        const agentDisplay = formatAgentDisplay(ex.agentName, ex.agentId);
+                        const cleanSummary = agentDisplay + ": " + ex.diagnosis + " · Status: " + ex.status + " · Ready: " + ex.readyState + " · " + ex.durationText;
 
                         const existingIdx = this.activeAlerts.findIndex(a => a && a.conditionKey === condKey && !a.acknowledged && a.incidentState !== "DISMISSED" && a.incidentState !== "RESOLVED");
                         if (existingIdx !== -1) {
@@ -7207,7 +10101,7 @@
                             prev.lastObservedTimestamp = normNow;
                             prev.current = ex.durationText;
                             prev.severity = ex.severity;
-                            prev.message = ex.agentName + " (" + ex.agentId + "): " + ex.diagnosis;
+                            prev.message = cleanSummary;
                             prev.incidentCount = (prev.incidentCount || 1) + 1;
                             updated++;
                             return;
@@ -7224,15 +10118,17 @@
                             category: "AGENT_WORKFORCE",
                             severity: ex.severity,
                             status: ex.classification || "VERIFIED",
+                            identityConfidence: ex.identityConfidence || "UNVERIFIED_NAME",
+                            originalIdentity: ex.originalIdentity || null,
                             targetId: ex.agentId || ex.agentName,
                             targetName: ex.agentName,
                             campaignName: ex.campaignName || "Agent Workforce",
                             metric: "Agent Workforce Exception",
-                            previous: ex.status + " (Ready=" + ex.readyState + ", Phone=" + (ex.phone || "Unknown") + ")",
+                            previous: ex.status + " · Ready=" + ex.readyState + " · Phone=" + (ex.phone || "Unknown"),
                             current: ex.durationText,
-                            message: ex.agentName + " (" + ex.agentId + "): " + ex.diagnosis + " [Status=" + ex.status + ", Ready=" + ex.readyState + ", Phone=" + (ex.phone || "Unknown") + ", Duration=" + ex.durationText + "]",
+                            message: cleanSummary,
                             impact: "Agent Workforce exception affecting " + (ex.campaignName || "active dialer seat") + " verified from live agent status & phone telemetry.",
-                            recommendedAction: "Inspect " + ex.agentName + " (" + ex.agentId + ") session, Ready toggle, WebPhone registration, and campaign assignment in CallTools Live Agent Report (read-only monitor — manual operator action required).",
+                            recommendedAction: "Inspect " + agentDisplay + " session, Ready toggle, WebPhone registration, and campaign assignment in CallTools Live Agent Report (read-only monitor — manual operator action required).",
                             firstDetectedAt: timeStr,
                             confirmedAt: timeStr,
                             lastObservedAt: timeStr,
@@ -7241,17 +10137,18 @@
                         raised++;
                     });
 
-                    // Resolve ONLY when fresh feed confirms the exception cleared
+                    // Resolve ONLY when fresh, non-incomplete feed confirms the exception cleared
                     const beforeLen = this.activeAlerts.length;
                     const resolvedIds = [];
-                    this.activeAlerts = this.activeAlerts.filter(a => {
-                        if (!a || a.category !== "AGENT_WORKFORCE" || a.dialer !== this.dialer || a.acknowledged) return true;
+                    const wfCompleteness = workforceIntel.isIncomplete ? "PARTIAL" : "COMPLETE";
+                    (this.activeAlerts || []).slice().forEach(a => {
+                        if (!a || a.category !== "AGENT_WORKFORCE" || a.dialer !== this.dialer || a.acknowledged) return;
                         if (!activeKeys.has(a.conditionKey)) {
-                            resolvedIds.push(a.id);
-                            resolved++;
-                            return false;
+                            if (this.resolveIncident(a.conditionKey, { completeness: wfCompleteness, now: normNow, reason: "Verified agent workforce recovery" })) {
+                                resolvedIds.push(a.id);
+                                resolved++;
+                            }
                         }
-                        return true;
                     });
                     if (resolvedIds.length > 0 && Array.isArray(this.history)) {
                         this.history.forEach(h => {
@@ -7263,7 +10160,64 @@
                             }
                         });
                     }
-                    if (this.activeAlerts.length !== beforeLen || updated > 0) {
+                    const wfActiveCount = Number(workforceIntel && workforceIntel.primary && workforceIntel.primary.loggedIn || 0);
+                    const wfUnknownCount = Number(workforceIntel && workforceIntel.primary && workforceIntel.primary.unknown || 0);
+                    const unclassAgentsList = (workforceIntel && workforceIntel.reconciliationSummary && Array.isArray(workforceIntel.reconciliationSummary.unclassifiedAgents))
+                        ? workforceIntel.reconciliationSummary.unclassifiedAgents
+                        : [];
+                    const hasUnclassifiedDegraded = Boolean(
+                        wfUnknownCount > 0 ||
+                        workforceIntel.classificationDegraded
+                    );
+                    const unclassCondKey = "WORKFORCE:STATUS_CLASSIFICATION_DEGRADED";
+                    if (hasUnclassifiedDegraded && wfUnknownCount > 0) {
+                        const unclassRatioPct = wfActiveCount > 0 ? Math.round((wfUnknownCount / wfActiveCount) * 100) : 100;
+                        const agentSummaryStr = unclassAgentsList.slice(0, 5).map(a =>
+                            (a.agentName || a.agentId) + " [" + (a.agentStatusId ? ("status#" + a.agentStatusId) : "agent_status=null") + ", Ready=" + (a.readyState || "?") + ", " + (a.webPhoneStatus || "Unknown") + "]"
+                        ).join("; ");
+                        const agentSig = unclassAgentsList.map(a => String(a.appUserId || a.agentId || a.agentName)).sort().join(",");
+                        const nextUnclassSig = "UNCLASS|" + wfUnknownCount + "|" + agentSig;
+                        const prevUnclassInc = (this.incidentRegistry && Array.isArray(this.incidentRegistry.active))
+                            ? this.incidentRegistry.active.find(i => i && (i.conditionKey === unclassCondKey || i.fingerprint === unclassCondKey))
+                            : null;
+                        const unclassChangedAfterDismiss = Boolean(prevUnclassInc && (prevUnclassInc.state === "DISMISSED" || prevUnclassInc.state === "ACKNOWLEDGED") && prevUnclassInc.signature && prevUnclassInc.signature !== nextUnclassSig);
+                        const isMassSeverity = wfUnknownCount >= 5 || unclassRatioPct >= 15;
+                        const diagUpsert = this.upsertIncident({
+                            conditionKey: unclassCondKey,
+                            category: "SYSTEM_DIAGNOSTIC",
+                            ruleOwner: "syncWorkforceAlerts",
+                            severity: isMassSeverity ? "critical" : "warning",
+                            campaignId: "WORKFORCE",
+                            campaignName: "Agent Workforce Telemetry",
+                            label: "Workforce Status Classification Degraded",
+                            metric: "Unclassified Agents",
+                            threshold: "0 unclassified",
+                            current: wfUnknownCount + " / " + wfActiveCount + " unclassified (" + unclassRatioPct + "%)",
+                            previous: "0 unclassified",
+                            signature: nextUnclassSig,
+                            forceRecurrenceOnDismissed: unclassChangedAfterDismiss,
+                            recurrenceReason: unclassChangedAfterDismiss ? "Unclassified agent population changed after dismissal" : undefined,
+                            message: "Workforce classification degraded: " + wfUnknownCount + " of " + wfActiveCount + " logged-in agent(s) unclassifiable (" + (agentSummaryStr || "missing status metadata") + ").",
+                            impact: "Workforce breakdown isolates unclassified session(s) cleanly without guessing status; verify CallTools Live Agent Report or /api/statuses/ catalog.",
+                            recommendedAction: "Inspect listed agent(s) in CallTools Live Agent Report; if CallTools returns agent_status=null for an idle WebPhone session, classification restores once CallTools sets a valid status.",
+                            now: normNow,
+                            evidenceStatus: "DEGRADED",
+                            completeness: wfCompleteness
+                        });
+                        if (diagUpsert && diagUpsert.created) raised++;
+                        else if (diagUpsert && diagUpsert.updated) updated++;
+                    } else if (!workforceIntel.isIncomplete && wfUnknownCount === 0) {
+                        if (this.resolveIncident(unclassCondKey, {
+                            completeness: "COMPLETE",
+                            evidenceStatus: "VERIFIED",
+                            now: normNow,
+                            reason: "Workforce status classification restored (0 unclassified agents)"
+                        })) {
+                            resolved++;
+                        }
+                    }
+
+                    if (this.activeAlerts.length !== beforeLen || updated > 0 || raised > 0 || resolved > 0) {
                         this.saveState();
                     }
                 }
@@ -7886,17 +10840,14 @@
                     }
                 } else if (reviewOverride && reviewOverride.decision === "INCLUDE") {
                     // Rule: A non-qualifying sale cannot become verified merely through supervisor approval!
-                    // Rule: Explicit YES approval still requires genuine supporting evidence where that route requires it!
-                    const isExplicitYesRoute = Boolean(
-                        reviewOverride.evidenceType === "EXPLICIT_YES" ||
-                        (reviewOverride.evidenceRef !== undefined && reviewOverride.evidenceRef !== null)
-                    );
-                    const hasExplicitYesEvidence = Boolean(
+                    // Rule: Supervisor approval of held/non-strictly-verified records requires a valid affirmative evidence type + reference (or explicit YES tag).
+                    const VALID_EVIDENCE_TYPES = ["EXPLICIT_YES", "CLOSER_TRANSFER", "CRM_VERIFIED_ORDER", "SUPERVISOR_AUDIT"];
+                    const hasValidEvidenceType = Boolean(reviewOverride.evidenceType && VALID_EVIDENCE_TYPES.includes(String(reviewOverride.evidenceType).trim().toUpperCase()));
+                    const hasAffirmativeRef = Boolean(
                         hasExplicitYesTag ||
-                        (reviewOverride.evidenceRef && String(reviewOverride.evidenceRef).trim().length > 0) ||
-                        (reviewOverride.reason && /confirmed|verified|consent|recording/i.test(reviewOverride.reason))
+                        (reviewOverride.evidenceRef && String(reviewOverride.evidenceRef).trim().length > 0)
                     );
-                    const explicitYesSatisfied = !isExplicitYesRoute || hasExplicitYesEvidence;
+                    const explicitYesSatisfied = Boolean(hasValidEvidenceType && hasAffirmativeRef);
                     const isEligibleForSupervisorInclusion = Boolean(
                         isVerifiedSaleDisp &&
                         hasValidCid &&
@@ -7917,7 +10868,7 @@
                             ? "Supervisor approval rejected: call disposition is not verified as SALE"
                             : (!hasValidCid
                                 ? "Supervisor approval rejected: missing valid Contact ID"
-                                : "Supervisor approval rejected: explicit YES approval requires genuine supporting evidence (retrievable recording reference or YES tag)");
+                                : "Supervisor approval rejected: valid affirmative evidence type and recording/CRM reference required");
                     }
                 } else if (hasExplicitYesTag) {
                     decision = "INCLUDE";
@@ -8238,23 +11189,41 @@
                         });
                     });
 
-                    // 3. Reconcile Live Agent Report counter signals ONLY as HOLD placeholders when Recent Calls has not yet observed those sales
-                    // Never pair LAR to overwrite an existing Recent Calls row's Campaign/List!
+                    // 3. Reconcile Live Agent Report counter signals ONLY when complete API_CALLS_SALE is unavailable.
+                    // CallTools LAR goalsCount includes ALL goal types (Callbacks, Transfers, Surveys, etc.), not only SALE dispositions.
+                    const rcMetaEff = (feedMeta && feedMeta.recentCallsMeta) ? feedMeta.recentCallsMeta : feedMeta;
+                    const hasCompleteApiSaleFeed = Boolean(
+                        rcMetaEff && rcMetaEff.source === "API_CALLS_SALE" && !rcMetaEff.partialPagination
+                    );
                     const rcCountByAgent = new Map();
+                    const extractOpenerNum = (name) => {
+                        const m = String(name || "").match(/\b(\d{4,10})\b/);
+                        return m ? m[1] : "";
+                    };
                     day.events.filter(e => !e.larSlotOnly && e.agentName).forEach((e) => {
                         const ak = normKey(e.agentName);
                         rcCountByAgent.set(ak, (rcCountByAgent.get(ak) || 0) + 1);
+                        const numId = extractOpenerNum(e.agentName);
+                        if (numId) rcCountByAgent.set("num:" + numId, (rcCountByAgent.get("num:" + numId) || 0) + 1);
                     });
+
+                    if (hasCompleteApiSaleFeed) {
+                        day.events = day.events.filter(e => !e || !(e.larSlotOnly && e.sourceKind === "LIVE_AGENT_REPORT"));
+                    }
 
                     (larAgents || []).forEach((a) => {
                         if (!a || !a.agentName) return;
                         const aKey = normKey(a.agentName);
+                        const aNum = extractOpenerNum(a.agentName);
                         const currGoals = Math.max(0, Number(a.goalsCount) || 0);
                         const prevBase = day.larAgentBaselines[aKey];
                         const prevGoals = prevBase ? Math.max(0, Number(prevBase.goalsCount) || 0) : null;
-                        const observedRcForAgent = rcCountByAgent.get(aKey) || 0;
+                        const observedRcForAgent = Math.max(
+                            rcCountByAgent.get(aKey) || 0,
+                            aNum ? (rcCountByAgent.get("num:" + aNum) || 0) : 0
+                        );
 
-                        if (currGoals > observedRcForAgent) {
+                        if (!hasCompleteApiSaleFeed && currGoals > observedRcForAgent) {
                             const isLiveInc = prevGoals !== null && currGoals > prevGoals;
                             for (let slot = observedRcForAgent + 1; slot <= currGoals; slot++) {
                                 const slotKey = `lar_slot|${dateKey}|${aKey}|#${slot}`;
@@ -8730,6 +11699,7 @@
                         notEligibleCount: notEligibleTotal,
                         heldSalesCount: currentHeldOnly.length,
                         totalSalesCount: evaluated.length,
+                        updatedAt: Number(ledger.updatedAt || 0),
                         unresolvedCount: currentUnresolved.length,
                         candidateCount: evaluated.length,
                         todayHeldCount: currentHeldOnly.length,
@@ -8985,12 +11955,11 @@
                             const feedRaw = this.storage.getItem(this.SALES_FEED_STORAGE_KEY || (this.prefix + "sales_dom_feed_v1"));
                             if (feedRaw) {
                                 const feed = JSON.parse(feedRaw);
-                                if (Array.isArray(feed.larAgents) && feed.larAgents.length > 0) {
-                                    const active = feed.larAgents.filter(a => {
-                                        const st = String(a.agentStatus || "").toLowerCase();
-                                        return st === "waiting" || st === "on call" || st === "post call" || st === "ready";
-                                    });
-                                    currentCount = active.length;
+                                const feedTs = Number(feed.lastWorkforceApiAt || feed.lastUpdatedAt || feed.updatedAt || 0);
+                                const feedSameDay = (feedTs <= 0) || (this.getOperationalDateKey(feedTs) === todayKey);
+                                if (feedSameDay && Array.isArray(feed.larAgents) && feed.larAgents.length > 0) {
+                                    const recon = this.reconcileAgentPopulation(feed.larAgents, now, { usersMap: feed.usersMap || null, statusesMap: feed.statusesMap || null, statusFlags: feed.statusFlags || null });
+                                    currentCount = recon.activeLoggedInCount;
                                 }
                             }
                         } catch (e) { }
@@ -9001,11 +11970,13 @@
                         tracker.lastObservedAt = now;
                         tracker.snapshotsCount = (tracker.snapshotsCount || 0) + 1;
 
-                        if (tracker.peakCount === null || currentCount > tracker.peakCount) {
+                        const needsTrackerHeal = Boolean(tracker.dateKey === todayKey && !tracker.peakFixV2 && tracker.peakCount !== null && currentCount < tracker.peakCount);
+                        if (tracker.peakCount === null || needsTrackerHeal || currentCount > tracker.peakCount) {
                             tracker.peakCount = currentCount;
                             tracker.peakObservedAt = now;
                             tracker.peakTimeStr = fmtTime(now);
                         }
+                        tracker.peakFixV2 = true;
 
                         if (this.storage) {
                             try {
@@ -9096,7 +12067,14 @@
                         };
                     }
 
-                    const calls = feed.recentCalls;
+                    const calls = feed.recentCalls.filter(c => {
+                        if (!c) return false;
+                        const rawTs = c.observedAt || c.callStartAt || c.created || c.startTimeIso || null;
+                        if (!rawTs) return true;
+                        const d = new Date(rawTs);
+                        if (Number.isNaN(d.getTime())) return true;
+                        return this.getOperationalDateKey(d.getTime()) === todayKey;
+                    });
                     let c5m = 0, c10m = 0, c30m = 0, c60m = 0;
                     const seenIds = new Set();
                     let duplicatesCount = 0;
@@ -9151,6 +12129,8 @@
             }
 
             return {
+                BUILD_ID: CT_EAST2_BUILD_ID,
+                CT_EAST2_BUILD_ID,
                 CTDataIntelligenceEngine,
                 METRIC_THRESHOLDS
             };

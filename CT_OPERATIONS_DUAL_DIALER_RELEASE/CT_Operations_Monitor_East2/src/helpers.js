@@ -4,6 +4,121 @@
 // ===============================
 
 window.CT = window.CT || {};
+var CT_EAST2_BUILD_ID = "east2-11.5.0-20261207-final";
+CT.BUILD_ID = CT_EAST2_BUILD_ID;
+CT.DIAGNOSTICS = Array.isArray(CT.DIAGNOSTICS) ? CT.DIAGNOSTICS : [];
+
+CT.isExtensionContextValid = function () {
+    try {
+        return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+    } catch (e) {
+        return false;
+    }
+};
+
+CT.recordDiagnostic = function (component, code, severity, message, extra) {
+    try {
+        const entry = {
+            ts: Date.now(),
+            component: String(component || "UNKNOWN"),
+            code: String(code || "RUNTIME_NOTE"),
+            severity: String(severity || "info"),
+            message: String(message || ""),
+            extra: (extra && typeof extra === "object") ? extra : null
+        };
+        CT.DIAGNOSTICS.unshift(entry);
+        if (CT.DIAGNOSTICS.length > 60) CT.DIAGNOSTICS.length = 60;
+        return entry;
+    } catch (e) {
+        return null;
+    }
+};
+
+CT.getDiagnosticsSummary = function () {
+    const list = Array.isArray(CT.DIAGNOSTICS) ? CT.DIAGNOSTICS.slice() : [];
+    const errors = list.filter(e => e && (e.severity === "error" || e.severity === "critical"));
+    const warnings = list.filter(e => e && e.severity === "warning");
+    return {
+        buildId: CT_EAST2_BUILD_ID,
+        contextValid: CT.isExtensionContextValid(),
+        total: list.length,
+        errorCount: errors.length,
+        warningCount: warnings.length,
+        recent: list.slice(0, 15)
+    };
+};
+
+CT.safeChromeStorageGet = function (keys, callback, component) {
+    if (!CT.isExtensionContextValid() || typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+        return false;
+    }
+    try {
+        chrome.storage.local.get(keys, function (items) {
+            if (!CT.isExtensionContextValid()) {
+                CT.recordDiagnostic(component || "storage", "CONTEXT_INVALIDATED", "warning", "chrome.storage.local.get resolved after context invalidation");
+                return;
+            }
+            if (chrome.runtime && chrome.runtime.lastError) {
+                CT.recordDiagnostic(component || "storage", "CHROME_STORAGE_GET_ERROR", "warning", chrome.runtime.lastError.message);
+                return;
+            }
+            if (typeof callback === "function") callback(items || {});
+        });
+        return true;
+    } catch (err) {
+        CT.recordDiagnostic(component || "storage", /invalidated/i.test(String(err && err.message)) ? "CONTEXT_INVALIDATED" : "CHROME_STORAGE_GET_THROW", "error", err && err.message ? err.message : String(err));
+        return false;
+    }
+};
+
+CT.safeChromeStorageSet = function (payload, callback, component) {
+    if (!CT.isExtensionContextValid() || typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+        CT.recordDiagnostic(component || "storage", "CONTEXT_INVALIDATED", "warning", "Blocked chrome.storage.local.set: extension context invalid");
+        return { ok: false, contextInvalidated: true };
+    }
+    try {
+        chrome.storage.local.set(payload, function () {
+            if (!CT.isExtensionContextValid()) {
+                if (typeof callback === "function") callback({ ok: false, contextInvalidated: true });
+                return;
+            }
+            if (chrome.runtime && chrome.runtime.lastError) {
+                const msg = chrome.runtime.lastError.message || "chrome.storage.local.set failed";
+                CT.recordDiagnostic(component || "storage", "CHROME_STORAGE_SET_ERROR", "error", msg);
+                if (typeof callback === "function") callback({ ok: false, error: msg });
+                return;
+            }
+            if (typeof callback === "function") callback({ ok: true });
+        });
+        return { ok: true, queued: true };
+    } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        const isCtx = /invalidated/i.test(msg);
+        CT.recordDiagnostic(component || "storage", isCtx ? "CONTEXT_INVALIDATED" : "CHROME_STORAGE_SET_THROW", isCtx ? "warning" : "error", msg);
+        return { ok: false, contextInvalidated: isCtx, error: msg };
+    }
+};
+
+CT.safeChromeSendMessage = function (message, callback, component) {
+    if (!CT.isExtensionContextValid() || typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
+        return false;
+    }
+    try {
+        chrome.runtime.sendMessage(message, function (response) {
+            if (!CT.isExtensionContextValid()) return;
+            if (chrome.runtime && chrome.runtime.lastError) {
+                CT.recordDiagnostic(component || "runtime", "CHROME_SEND_MESSAGE_ERROR", "warning", chrome.runtime.lastError.message);
+                if (typeof callback === "function") callback(null, chrome.runtime.lastError.message);
+                return;
+            }
+            if (typeof callback === "function") callback(response, null);
+        });
+        return true;
+    } catch (err) {
+        CT.recordDiagnostic(component || "runtime", /invalidated/i.test(String(err && err.message)) ? "CONTEXT_INVALIDATED" : "CHROME_SEND_MESSAGE_THROW", "warning", err && err.message ? err.message : String(err));
+        return false;
+    }
+};
 
 /**
  * Safely get text from an element.
@@ -1122,7 +1237,7 @@ CT.formatFilterDailyReport = function (reportData) {
 /**
  * Authoritative Central Metric Dictionary defining every KPI, formula, source, and direction.
  */
-_rawMetrics = {
+const _rawMetrics = {
 
     outbound_dials: {
         id: "outbound_dials",

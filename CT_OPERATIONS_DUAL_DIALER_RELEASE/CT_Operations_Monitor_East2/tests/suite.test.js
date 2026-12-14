@@ -3600,17 +3600,25 @@ test("EAST-2 UPGRADE 166: Baseline lead inventory recorded without false alerts 
     assert.strictEqual(engine.baselines["campaign_leads_401"].val, 5000, "Lead baseline must be 5000");
 });
 
-test("EAST-2 UPGRADE 167: Lead additions (+500 leads) trigger NEW LEADS ADDED alert with positive delta", () => {
+test("EAST-2 UPGRADE 167: Lead additions trigger NEW LEADS ADDED only when above default >1,000 threshold (or custom Alert Rules threshold)", () => {
     const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_" });
     engine.baselines["campaign_leads_402"] = { val: 5000, updatedAt: 1000 };
 
-    const campaigns = [{ id: "402", name: "TS FRESH DATA", contacts: 5500, active: true }];
-    engine.evaluateOutbound(campaigns, Date.now());
+    // +257 and +500 additions must NOT trigger below >1,000 default
+    engine.evaluateOutbound([{ id: "402", name: "TS FRESH DATA", contacts: 5500, active: true }], Date.now());
+    assert.strictEqual(engine.activeAlerts.filter(f => f.status === "NEW LEADS ADDED").length, 0, "+500 leads must not trigger NEW LEADS ADDED under >1,000 default");
+    assert.strictEqual(engine.baselines["campaign_leads_402"].val, 5500, "Rolling baseline must still update cleanly");
 
+    // +1,000 exact must also NOT trigger (strictly above 1,000)
+    engine.evaluateOutbound([{ id: "402", name: "TS FRESH DATA", contacts: 6500, active: true }], Date.now() + 5000);
+    assert.strictEqual(engine.activeAlerts.filter(f => f.status === "NEW LEADS ADDED").length, 0, "+1,000 leads exact must not trigger under >1,000 rule");
+
+    // +1,001 leads added MUST trigger NEW LEADS ADDED with positive delta
+    engine.evaluateOutbound([{ id: "402", name: "TS FRESH DATA", contacts: 7501, active: true }], Date.now() + 10000);
     const addAlert = engine.activeAlerts.find(f => f.status === "NEW LEADS ADDED");
-    assert.ok(addAlert, "Adding +500 leads must trigger NEW LEADS ADDED alert");
-    assert.strictEqual(addAlert.absoluteDiff, 500);
-    assert.strictEqual(engine.baselines["campaign_leads_402"].val, 5500, "Baseline must update to new lead count");
+    assert.ok(addAlert, "Adding +1,001 leads (> 1,000) must trigger NEW LEADS ADDED alert");
+    assert.strictEqual(addAlert.absoluteDiff, 1001);
+    assert.strictEqual(engine.baselines["campaign_leads_402"].val, 7501, "Baseline must update to new lead count");
 });
 
 test("EAST-2 UPGRADE 168: Lead reductions below threshold (e.g. -15 leads) do not trigger false alerts", () => {
@@ -3693,19 +3701,19 @@ test("EAST-2 UPGRADE 173: Missing lead column triggers LEAD INVENTORY SOURCE UNA
     assert.strictEqual(status, "LEAD INVENTORY SOURCE UNAVAILABLE");
 });
 
-test("EAST-2 UPGRADE 174: Inventory replenishment resets OUT OF LEADS state", () => {
+test("EAST-2 UPGRADE 174: Inventory replenishment resets OUT OF LEADS state and triggers NEW LEADS ADDED when >1,000", () => {
     const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_" });
     engine.baselines["campaign_leads_409"] = { val: 0, updatedAt: 1000 };
     engine.pendingConfirmations["lead_zero_409"] = { count: 2, timestamp: Date.now() };
 
-    // Replenished with 1000 leads
-    const campaigns = [{ id: "409", name: "Replenished Campaign", contacts: 1000, active: true }];
+    // Replenished with 1,200 leads (> 1,000)
+    const campaigns = [{ id: "409", name: "Replenished Campaign", contacts: 1200, active: true }];
     engine.evaluateOutbound(campaigns, Date.now());
 
     assert.strictEqual(engine.pendingConfirmations["lead_zero_409"], undefined, "Pending confirmation must be cleared");
-    assert.strictEqual(engine.baselines["campaign_leads_409"].val, 1000, "Baseline updated to 1000");
+    assert.strictEqual(engine.baselines["campaign_leads_409"].val, 1200, "Baseline updated to 1200");
     const addAlert = engine.activeAlerts.find(f => f.status === "NEW LEADS ADDED");
-    assert.ok(addAlert, "Replenishment must trigger NEW LEADS ADDED");
+    assert.ok(addAlert, "Replenishment > 1,000 must trigger NEW LEADS ADDED");
 });
 
 test("EAST-2 UPGRADE 175: Lead inventory alerts persist across page reloads until acknowledged", () => {
@@ -7100,7 +7108,7 @@ test("EAST-2 UPGRADE 329: recordTargetingTransition preserves A->B->A reversions
     assert.strictEqual(a2.currentFilter, "Filter A");
     assert.strictEqual(engine.history[0].currentFilter, "Filter A");
     assert.strictEqual(engine.liveFilterChangeHistory[0].currentFilter, "Filter A");
-    assert.strictEqual(engine.activeAlerts.filter(a => a.category === "LIVE_FILTER" && a.targetId === "1716").length, 1, "Must supersede older alert on same campaign");
+    assert.strictEqual(engine.activeAlerts.filter(a => a.category === "LIVE_FILTER" && a.targetId === "1716" && a.severity === "info").length, 2, "Verified A->B and B->A transitions route informational incidents");
 });
 
 test("EAST-2 UPGRADE 330: dashboard.js guards iframe mounting via window.top and detects transitions even when parser pre-hydrates liveFilter", () => {
@@ -9400,7 +9408,7 @@ test("EAST-2 UPGRADE 372: Reports Center Metric Engine & Pre-production governan
     assert.ok(dashboardSrc.includes('Decoupled architecture · Inbound degradation never fails healthy Outbound dialing'), "Must declare decoupled architecture");
 
     // 4. Verify 7-feed health matrix integration
-    assert.ok(dashboardSrc.includes('Seven-Feed Independent Health Matrix'), "Must render 7-feed independent health matrix");
+    assert.ok(dashboardSrc.includes('-Feed Independent Health Matrix'), "Must render dynamic independent health matrix");
     assert.ok(dashboardSrc.includes('Action Center Incident Audit History'), "Must render incident audit history");
 });
 
@@ -9647,16 +9655,8 @@ test("EAST-2 UPGRADE 383: Authoritative 4-Sale Native Operational Reconciliation
     assert.ok(dashSrc.includes('Operational Sales Reconciled') && dashSrc.includes('${totalSalesCount}'), "Group F title must state Operational Sales Reconciled");
     assert.ok(dashSrc.includes('LAR AGENT GOALS'), "Group F must include LAR AGENT GOALS card");
 
-    // 3. Verify all 4 reconciled Contact IDs are documented in the authoritative reconciliation table
-    const requiredCids = [
-        "55995077", // Outbound Sale #1 (Opener 7025004)
-        "55998750", // Outbound Sale #2 (Opener 7025008)
-        "43547325", // Inbound Sale #1 (Opener 5775006)
-        "56428906"  // Held Candidate #1 (Opener 7025006)
-    ];
-    requiredCids.forEach(cid => {
-        assert.ok(dashSrc.includes(cid), "Authoritative reconciliation table must include Contact ID #" + cid);
-    });
+    // 3. Verify prior-shift isolation guarantee is documented without hardcoded Nov 17 Contact IDs
+    assert.ok(dashSrc.includes("Prior Shift Isolation") && dashSrc.includes("Date Isolation Guarantee"), "Sales reconciliation must document prior-shift isolation dynamically");
 
     // 4. Verify mathematical consistency
     assert.ok(
@@ -10389,7 +10389,7 @@ test("EAST-2 P0 FINAL ACCEPTANCE: Agent Monitor tab reuse, Live Alert Rules, Inv
     // P0-1: Agent Monitor tab reuse & tabs permission
     assert.ok(Array.isArray(manifest.permissions) && manifest.permissions.includes("tabs"), "manifest.json must include tabs permission");
     assert.ok(bgSrc.includes("chrome.tabs.query") && bgSrc.includes("reused: true"), "background.js must reuse existing authenticated Live Agent Report tab");
-    assert.ok(dashSrc.includes('a[href*="/manager/live-agent-report"]') && dashSrc.includes("CT_OPEN_ADJACENT_TAB"), "dashboard.js must discover native link and message background.js");
+    assert.ok(dashSrc.includes("openWorkforceExceptionsModal()"), "dashboard.js headerAgentMonitor must open in-dashboard modal without extra tabs/windows");
 
     // P0-2 & P0-3: Live Alert Rules + Live Agent Investigation toggle
     const engine = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_" });
@@ -10487,9 +10487,9 @@ test("EAST-2 ALERT DEDUP & FUNCTIONAL RULES: 100->25->10->5->recovery single-ale
     engineReloaded.saveAlertRules(engineReloaded.getAlertRules().map(r => r.id === "rule_lead_inventory_exhaustion" ? readBack : r));
     assert.strictEqual(engineReloaded.isRuleEnabled("rule_lead_inventory_exhaustion"), true);
 
-    // Reset Defaults restores 500
+    // Reset Defaults restores 2000 (canonical Low Lead Runway threshold)
     const resetRules = engineReloaded.resetAlertRulesToDefault();
-    assert.strictEqual(resetRules.find(r => r.id === "rule_lead_inventory_exhaustion").thresholdValue, 500);
+    assert.strictEqual(resetRules.find(r => r.id === "rule_lead_inventory_exhaustion").thresholdValue, 2000);
 
     // 3. Deterministic 100 -> 25 -> 10 -> 5 -> 100 progression using exact dashboard canonical upsert/dedup logic
     const alerts = [];
@@ -10539,42 +10539,59 @@ test("EAST-2 ALERT RULES ROOT-CAUSE INTEGRATION: real save, storage read-back, h
 
     const eng1 = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
     const rules = eng1.getAlertRules();
-    assert.strictEqual(rules.length, 10, "All 10 alert rules must be present");
+    assert.strictEqual(rules.length, 11, "All 11 alert rules must be present");
 
+    const staffingRule = rules.find(r => r.id === "rule_agent_staffing_movement");
+    assert.ok(staffingRule, "rule_agent_staffing_movement must exist");
+    assert.strictEqual(staffingRule.loginEnabled, true);
+    assert.strictEqual(staffingRule.loginThresholdValue, 5);
+    assert.strictEqual(staffingRule.logoutEnabled, true);
+    assert.strictEqual(staffingRule.logoutThresholdValue, 5);
+    staffingRule.loginEnabled = false;
+    staffingRule.loginThresholdValue = 8;
+    staffingRule.logoutThresholdValue = 4;
+
+    // Disable rule_outbound_wait_sla and customize threshold
     const target = rules.find(r => r.id === "rule_outbound_wait_sla");
     target.enabled = false;
     target.thresholdValue = 25;
     assert.strictEqual(eng1.saveAlertRules(rules), true, "saveAlertRules must succeed and verify read-back");
 
+    // Verify readPersistedAlertRules returns persisted config
     const rb = eng1.readPersistedAlertRules();
     assert.ok(Array.isArray(rb));
     assert.strictEqual(rb.find(r => r.id === "rule_outbound_wait_sla").enabled, false);
     assert.strictEqual(rb.find(r => r.id === "rule_outbound_wait_sla").thresholdValue, 25);
 
+    // Fresh instance hydration (simulates page refresh)
     const eng2 = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage });
     assert.strictEqual(eng2.isRuleEnabled("rule_outbound_wait_sla"), false, "Disabled state must survive refresh");
     assert.strictEqual(eng2.getRuleThreshold("rule_outbound_wait_sla", 44), 25, "Threshold must survive refresh");
     assert.strictEqual(eng2.isRuleEnabled("rule_statutory_abandonment"), true, "Other rules must remain unchanged");
 
+    // Disabled rule suppresses evaluation & records DISABLED
     const t0 = Date.now();
-    eng2.evaluateOperationalMetric("outbound_wait_time", 10, "OUTBOUND", "61210", "REALTIME MAIN", t0, "12:00:00 PM");
-    eng2.evaluateOperationalMetric("outbound_wait_time", 35, "OUTBOUND", "61210", "REALTIME MAIN", t0 + 10000, "12:00:10 PM");
-    eng2.evaluateOperationalMetric("outbound_wait_time", 36, "OUTBOUND", "61210", "REALTIME MAIN", t0 + 20000, "12:00:20 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 10, "OUTBOUND", "1716", "TS FRESH DATA", t0, "12:00:00 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 35, "OUTBOUND", "1716", "TS FRESH DATA", t0 + 10000, "12:00:10 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 36, "OUTBOUND", "1716", "TS FRESH DATA", t0 + 20000, "12:00:20 PM");
     assert.strictEqual(eng2.activeAlerts.filter(a => a.metric === "Agent Wait Time (Now)").length, 0, "Disabled rule must emit 0 alerts");
     assert.strictEqual(eng2.getAlertRules().find(r => r.id === "rule_outbound_wait_sla").lastStatus, "DISABLED");
 
+    // Re-enable rule and verify custom 25s threshold triggers on crossing
     const r2 = eng2.getAlertRules();
     r2.find(r => r.id === "rule_outbound_wait_sla").enabled = true;
     assert.strictEqual(eng2.saveAlertRules(r2), true);
-    eng2.evaluateOperationalMetric("outbound_wait_time", 20, "OUTBOUND", "61210", "REALTIME MAIN", t0 + 30000, "12:00:30 PM");
-    eng2.evaluateOperationalMetric("outbound_wait_time", 28, "OUTBOUND", "61210", "REALTIME MAIN", t0 + 40000, "12:00:40 PM");
-    eng2.evaluateOperationalMetric("outbound_wait_time", 29, "OUTBOUND", "61210", "REALTIME MAIN", t0 + 50000, "12:00:50 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 20, "OUTBOUND", "1716", "TS FRESH DATA", t0 + 30000, "12:00:30 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 28, "OUTBOUND", "1716", "TS FRESH DATA", t0 + 40000, "12:00:40 PM");
+    eng2.evaluateOperationalMetric("outbound_wait_time", 29, "OUTBOUND", "1716", "TS FRESH DATA", t0 + 50000, "12:00:50 PM");
     assert.strictEqual(eng2.activeAlerts.filter(a => a.metric === "Agent Wait Time (Now)").length, 1, "Re-enabled rule with 25s threshold must emit 1 alert on >25s crossing");
 
+    // Storage failure must return false rather than faking success
     const failingStorage = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
     const engFail = new CTDataIntelligenceEngine({ dialer: "EAST-2", prefix: "ct_east2_", storage: failingStorage });
     assert.strictEqual(engFail.saveAlertRules(engFail.getAlertRules()), false, "saveAlertRules must return false when storage write throws");
 
+    // Verify REALTIME lead alerts respect leadRuleEnabled in dashboard.js
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
     assert.ok(dashSrc.includes("if (leadRuleEnabled && realtime.length > 1)"), "REALTIME lead alerts must be gated by leadRuleEnabled");
     assert.ok(dashSrc.includes("readPersistedAlertRules"), "Modal save verification must read back persisted storage");
@@ -10598,13 +10615,13 @@ test("EAST-2 ACTIVE CALLS DURATION BUCKETS & LOW LEAD RUNWAY < 2000: 10m/30m/60m
         { call_uuid: "c-3", app_user: "u-3", answered_on: new Date(now - 600 * 1000).toISOString() }
     ];
     const rec = eng.reconcileLivePhoneCalls(larRows, liveCalls, {}, now);
-    const intel = eng.evaluateAgentWorkforceIntelligence(rec.reconciledRows, now, { lastLarAt: now, liveCallsAvailable: true });
+    const intel = eng.evaluateAgentWorkforceIntelligence(rec.reconciledRows, { lastLarAt: now, liveCallsAvailable: true }, now);
     assert.strictEqual(intel.activeCallDurations.over10m.length, 3, "Agents u-1 (65m), 5775002 (50m56s), u-3 (10m) must be in 10+ min; 2h13m 0-live-call excluded");
     assert.strictEqual(intel.activeCallDurations.over30m.length, 2, "Agents u-1 (65m) and 5775002 (50m56s) must be in 30+ min");
     assert.strictEqual(intel.activeCallDurations.over60m.length, 1, "Only Agent u-1 (65m) must be in 60+ min");
 
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
-    assert.ok(dashSrc.includes("if (verifiedLeads >= 2000 || verifiedLeads === 0)"), "Low Lead Runway must trigger strictly below 2,000 verified leads");
+    assert.ok(dashSrc.includes("if (verifiedLeads >= threshold || verifiedLeads === 0)"), "Low Lead Runway must trigger strictly below threshold (2,000) verified leads");
     assert.ok(dashSrc.includes("clearRunwayForScope"), "Recovered or >=2000 Low Lead Runway alerts must be cleared across both recentAlerts and intelligenceEngine.activeAlerts");
 });
 test("EAST-2 P0 SNAPSHOT RECONCILIATION: zero-live-call stale On-Call rows (02:29:33, 01:01:13) never enter 60+ even with stale livephonecalls", () => {

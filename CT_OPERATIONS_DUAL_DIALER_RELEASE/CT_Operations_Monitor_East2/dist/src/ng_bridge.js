@@ -5,8 +5,13 @@
     "use strict";
 
     if (window.location.hostname !== "east-2.calltools.io") return;
-    if (window.__CT_NG_BRIDGE_EAST2__) return;
+    const CT_EAST2_BUILD_ID = "east2-11.5.0-20261207-final";
+    if (typeof window.__CT_EAST2_NG_BRIDGE_CLEANUP__ === "function") {
+        try { window.__CT_EAST2_NG_BRIDGE_CLEANUP__(); } catch (err) { console.warn("CT ng_bridge prior cleanup warning:", err); }
+    }
     window.__CT_NG_BRIDGE_EAST2__ = true;
+    window.__CT_NG_BRIDGE_EAST2_BUILD_ID__ = CT_EAST2_BUILD_ID;
+    try { if (document && document.documentElement) document.documentElement.setAttribute("data-ct-east2-ng-build", CT_EAST2_BUILD_ID); } catch (err) { console.warn("CT ng_bridge attr warning:", err); }
 
     // Strictly passive DOM-only Angular __ngContext__ bridge (MAIN world, document_idle).
     // IMPORTANT: Never freeze or overwrite window.fetch, Promise, XMLHttpRequest, sendBeacon, or
@@ -265,35 +270,107 @@
     }
 
     let lastTokenSyncAt = 0;
-    function syncAngularAccessToken() {
+    const rejectedBridgeTokenSigs = new Set();
+    function getBridgeTokenSig(t) {
+        if (!t || typeof t !== "string") return "";
+        let h1 = 0x811c9dc5;
+        let h2 = 5381;
+        for (let i = 0; i < t.length; i++) {
+            const c = t.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+            h2 = (((h2 << 5) + h2) ^ c) >>> 0;
+        }
+        return h1.toString(16) + "-" + h2.toString(16) + ":" + t.length;
+    }
+    function syncAngularAccessToken(forceRefresh, rejectedSig) {
         const now = Date.now();
+        if (rejectedSig && typeof rejectedSig === "string") {
+            rejectedBridgeTokenSigs.add(rejectedSig);
+            if (rejectedBridgeTokenSigs.size > 16) {
+                const firstKey = rejectedBridgeTokenSigs.values().next().value;
+                rejectedBridgeTokenSigs.delete(firstKey);
+            }
+        }
         const existingAttr = document.documentElement.getAttribute("data-ct-east2-ng-token") || "";
-        if (existingAttr && (now - lastTokenSyncAt) < 1000) return;
+        if (existingAttr && !forceRefresh && !rejectedBridgeTokenSigs.has(getBridgeTokenSig(existingAttr))) {
+            try {
+                const exPayload = JSON.parse(atob(existingAttr.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+                if (!exPayload || (exPayload.token_type && String(exPayload.token_type).toLowerCase() !== "access") || (exPayload.exp && (exPayload.exp * 1000) <= (now + 5000))) {
+                    document.documentElement.removeAttribute("data-ct-east2-ng-token");
+                } else if ((now - lastTokenSyncAt) < 1000) {
+                    return;
+                }
+            } catch (e) {}
+        } else if ((forceRefresh || (existingAttr && rejectedBridgeTokenSigs.has(getBridgeTokenSig(existingAttr)))) && existingAttr) {
+            document.documentElement.removeAttribute("data-ct-east2-ng-token");
+        }
         lastTokenSyncAt = now;
         try {
+            const parseJwtExp = (t) => {
+                if (typeof t !== "string" || !t.startsWith("eyJ") || t.split(".").length < 3) return null;
+                try {
+                    const p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+                    if (!p) return null;
+                    if (p.token_type && String(p.token_type).toLowerCase() !== "access") return null;
+                    const expMs = p.exp ? (Number(p.exp) * 1000) : (now + 60000);
+                    if (expMs <= (now + 5000)) return null;
+                    if (rejectedBridgeTokenSigs.has(getBridgeTokenSig(t))) return null;
+                    return expMs;
+                } catch (e) { return null; }
+            };
+            let bestTok = null;
+            let bestExp = -1;
+            const considerCandidate = (cand) => {
+                const expMs = parseJwtExp(cand);
+                if (expMs !== null && expMs > bestExp) {
+                    bestExp = expMs;
+                    bestTok = cand;
+                }
+            };
+            // Check sessionStorage & localStorage for all valid JWTs and keep the freshest expiry
+            [window.sessionStorage, window.localStorage].forEach(function (st) {
+                if (!st) return;
+                try {
+                    for (let i = 0; i < Math.min(st.length || 0, 50); i++) {
+                        const k = st.key(i);
+                        if (!k || !/(token|auth|jwt|session)/i.test(k)) continue;
+                        const raw = st.getItem(k) || "";
+                        considerCandidate(raw);
+                        if (raw.startsWith("{")) {
+                            try {
+                                const parsed = JSON.parse(raw);
+                                if (parsed && typeof parsed === "object") {
+                                    considerCandidate(parsed.access_token);
+                                    considerCandidate(parsed.accessToken);
+                                    considerCandidate(parsed.token);
+                                    considerCandidate(parsed.jwt);
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                } catch (_) {}
+            });
             const appRoot = document.querySelector("app-root");
             const rootCtx = appRoot && appRoot.__ngContext__;
-            if (!rootCtx) return;
             const seen = new Set();
-            const queue = [{ obj: rootCtx, depth: 0 }];
-            let found = null;
-            while (queue.length > 0) {
+            const queue = rootCtx ? [{ obj: rootCtx, depth: 0 }] : [];
+            while (queue.length > 0 && seen.size < 600) {
                 const item = queue.shift();
                 const obj = item && item.obj;
                 const depth = item ? item.depth : 99;
-                if (!obj || typeof obj !== "object" || seen.has(obj) || depth > 7) continue;
+                if (!obj || typeof obj !== "object" || seen.has(obj) || depth > 8) continue;
                 seen.add(obj);
-                if (typeof obj.access_token === "string" && obj.access_token.startsWith("eyJ")) {
-                    found = obj.access_token;
-                    break;
-                }
+                considerCandidate(obj.access_token);
+                considerCandidate(obj.accessToken);
+                considerCandidate(obj.jwt);
+                if (typeof obj.token === "string") considerCandidate(obj.token);
                 if (Array.isArray(obj)) {
-                    for (let i = 0; i < Math.min(obj.length, 80); i++) {
+                    for (let i = 0; i < Math.min(obj.length, 60); i++) {
                         if (obj[i] && typeof obj[i] === "object") queue.push({ obj: obj[i], depth: depth + 1 });
                     }
                 } else {
                     const keys = Object.keys(obj);
-                    for (let i = 0; i < Math.min(keys.length, 60); i++) {
+                    for (let i = 0; i < Math.min(keys.length, 50); i++) {
                         const k = keys[i];
                         if (k.startsWith("__") || k === "parent" || k === "ownerDocument" || k === "view") continue;
                         try {
@@ -303,13 +380,9 @@
                     }
                 }
             }
-            if (found) {
-                try {
-                    const payload = JSON.parse(atob(found.split(".")[1]));
-                    if (payload && payload.exp && (payload.exp * 1000) <= (now + 5000)) return;
-                } catch (e) {}
-                if (document.documentElement.getAttribute("data-ct-east2-ng-token") !== found) {
-                    document.documentElement.setAttribute("data-ct-east2-ng-token", found);
+            if (bestTok) {
+                if (document.documentElement.getAttribute("data-ct-east2-ng-token") !== bestTok) {
+                    document.documentElement.setAttribute("data-ct-east2-ng-token", bestTok);
                 }
             }
         } catch (e) {}
@@ -324,29 +397,51 @@
         if (!bgSaleFilterBooted) applyOrRequeryBackgroundSaleFilter(false);
     }
 
-    window.addEventListener("message", function (ev) {
-        if (ev && ev.origin === "https://east-2.calltools.io" && ev.data && ev.data.type === "CT_EAST_2_REQUERY_TODAY_SALES") {
+    let bridgeIntervalId = null;
+    let bridgeObserver = null;
+    let bridgeSyncTimer = null;
+    const onBridgeMessage = function (ev) {
+        if (!ev || ev.origin !== "https://east-2.calltools.io" || !ev.data) return;
+        if (ev.data.type === "CT_EAST_2_REQUERY_TODAY_SALES") {
             applyOrRequeryBackgroundSaleFilter(true);
+        } else if (ev.data.type === "CT_EAST_2_SYNC_TOKEN_ONLY") {
+            if (ev.data.rejectedTokenSig && typeof ev.data.rejectedTokenSig === "string") {
+                rejectedBridgeTokenSigs.add(ev.data.rejectedTokenSig);
+                if (rejectedBridgeTokenSigs.size > 16) {
+                    const firstKey = rejectedBridgeTokenSigs.values().next().value;
+                    rejectedBridgeTokenSigs.delete(firstKey);
+                }
+            }
+            syncAngularAccessToken(true);
         }
-    });
+    };
+    window.addEventListener("message", onBridgeMessage);
+
+    window.__CT_EAST2_NG_BRIDGE_CLEANUP__ = function () {
+        if (bridgeIntervalId) { clearInterval(bridgeIntervalId); bridgeIntervalId = null; }
+        if (bridgeSyncTimer) { clearTimeout(bridgeSyncTimer); bridgeSyncTimer = null; }
+        if (bridgeObserver) { try { bridgeObserver.disconnect(); } catch (err) { console.warn("CT ng_bridge disconnect warning:", err); } bridgeObserver = null; }
+        window.removeEventListener("message", onBridgeMessage);
+        window.__CT_NG_BRIDGE_EAST2__ = false;
+    };
 
     function initBridge() {
         syncActiveRoute();
-        window.setInterval(syncActiveRoute, 1000);
+        if (bridgeIntervalId) clearInterval(bridgeIntervalId);
+        bridgeIntervalId = window.setInterval(syncActiveRoute, 1000);
 
-        let syncTimer = null;
         function scheduleSync() {
-            if (syncTimer) return;
-            syncTimer = window.setTimeout(function () {
-                syncTimer = null;
+            if (bridgeSyncTimer) return;
+            bridgeSyncTimer = window.setTimeout(function () {
+                bridgeSyncTimer = null;
                 syncActiveRoute();
-            }, 60);
+            }, 400);
         }
 
         if (typeof MutationObserver === "function") {
             const obsTarget = document.body || document.documentElement;
             if (obsTarget) {
-                const bridgeObserver = new MutationObserver(function (mutations) {
+                bridgeObserver = new MutationObserver(function (mutations) {
                     for (let i = 0; i < mutations.length; i++) {
                         const t = mutations[i] && mutations[i].target;
                         if (t && t.closest && t.closest("#ct-operations-dashboard-east2")) continue;
