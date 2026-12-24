@@ -231,3 +231,13 @@ test("LOW LEAD RUNWAY 5-case policy: verified 0 & 1999 ALERT; 2000 & 2001 NO ALE
     assert.ok(dashSrc.includes("if (verifiedLeads >= threshold)"), "dashboard.js must trigger Low Lead Runway for verified 0..1999");
     assert.ok(!dashSrc.includes("if (verifiedLeads >= threshold || verifiedLeads === 0)"), "dashboard.js must not suppress verified 0");
 });
+
+test("FINAL CLOSURE: pollReadOnlySalesAndTagsApi honors 90s post-429 cooldown and breaks pagination on rate-limit", () => {
+    const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
+    const sIdx = contentSrc.indexOf("async function pollReadOnlySalesAndTagsApi(forceNow)");
+    assert.ok(sIdx !== -1, "pollReadOnlySalesAndTagsApi must exist");
+    const block = contentSrc.slice(sIdx, sIdx + 2000);
+    assert.ok(block.includes("calls429Consecutive > 0"), "Must guard on calls429Consecutive > 0");
+    assert.ok(block.includes("(now - lastCalls429At) < 90000"), "Must honor 90s post-429 cooldown");
+    assert.ok(block.includes("anyPartial = true;"), "Must mark partial and break pagination if rate-limited mid-loop");
+});

@@ -3524,7 +3524,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         if (!window.CT || typeof window.CT.readOnlyRequest !== "function") return false;
         const now = Date.now();
         if (callsSaleApiInFlight) return false;
-        if (globalCallsRateLimitUntil > now) return false;
+        if (globalCallsRateLimitUntil > now || calls429Consecutive > 0 || (lastCalls429At && (now - lastCalls429At) < 90000)) return false;
         const minSaleGapMs = forceNow ? 15000 : CALLS_SALE_API_INTERVAL_MS;
         if (lastCallsSaleApiAt && (now - lastCallsSaleApiAt) < minSaleGapMs) return false;
         callsSaleApiInFlight = true;
@@ -3544,11 +3544,19 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             let pagesFetched = 0;
             let anyPartial = false;
             for (let dIdx = 0; dIdx < cachedSaleDispositionIds.length; dIdx++) {
+                if (globalCallsRateLimitUntil > Date.now() || calls429Consecutive > 0) {
+                    anyPartial = true;
+                    break;
+                }
                 const dispParam = cachedSaleDispositionIds[dIdx];
                 let nextUrl = "https://east-3.calltools.io/api/calls/?ordering=-pk&page=1&page_size=250&call_disposition_id=" + encodeURIComponent(dispParam) + "&start__date_local_today=true";
                 let pageGuard = 0;
                 let dispTotalAdded = false;
                 while (nextUrl && pageGuard < 40) {
+                    if (globalCallsRateLimitUntil > Date.now() || calls429Consecutive > 0) {
+                        anyPartial = true;
+                        break;
+                    }
                     pageGuard++;
                     pagesFetched++;
                     const callsPayload = await readOnlyJsonGet(nextUrl);
