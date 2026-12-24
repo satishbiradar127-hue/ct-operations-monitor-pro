@@ -2735,8 +2735,32 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     const cachedTailVerifByKey = Object.create(null);
     const rejectedTokensUntil = new Map();
 
+    async function readSharedCallsRlFromStorage() {
+        return new Promise(function (resolve) {
+            try {
+                if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local && isExtCtxValid()) {
+                    chrome.storage.local.get([CALLS_RL_STORAGE_KEY], function (res) {
+                        const st = res && res[CALLS_RL_STORAGE_KEY];
+                        if (st && typeof st === "object") {
+                            if (Number(st.globalCallsRateLimitUntil || 0) > globalCallsRateLimitUntil) globalCallsRateLimitUntil = Number(st.globalCallsRateLimitUntil);
+                            if (Number(st.lastCalls429At || 0) > lastCalls429At) lastCalls429At = Number(st.lastCalls429At);
+                            if (Number(st.lastCallsDispatchAt || 0) > lastCallsDispatchAt) lastCallsDispatchAt = Number(st.lastCallsDispatchAt);
+                            if (Number(st.globalCallsRateLimitUntil || 0) > Date.now() && Number(st.calls429Consecutive || 0) > calls429Consecutive) {
+                                calls429Consecutive = Number(st.calls429Consecutive);
+                            }
+                        }
+                        resolve(st || null);
+                    });
+                    return;
+                }
+            } catch (_) {}
+            resolve(null);
+        });
+    }
+
     async function runSerializedCallsRequest(taskFn, gapMs) {
-        const myTurn = callsThrottleChain.then(async function () {
+        const execSerialized = async function () {
+            await readSharedCallsRlFromStorage();
             const baseGap = Number.isFinite(gapMs) ? gapMs : CALLS_MIN_GAP_MS;
             const jitter = baseGap > 0 ? Math.floor(Math.random() * 250) : 0;
             const effectiveGap = baseGap + jitter;
@@ -2749,7 +2773,14 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 return await taskFn();
             } finally {
                 lastCallsDispatchAt = Date.now();
+                persistCallsRateLimitState();
             }
+        };
+        const myTurn = callsThrottleChain.then(function () {
+            if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+                return navigator.locks.request("ct_east3_calls_dispatch_lock", { mode: "exclusive" }, execSerialized);
+            }
+            return execSerialized();
         });
         callsThrottleChain = myTurn.then(function () {}, function () {});
         return myTurn;
@@ -6467,6 +6498,17 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                             }
                         }
                         const rebuildBaseUrl = "https://east-3.calltools.io/api/calls/?campaign_id=" + encodeURIComponent(cid) + "&live_filter_id=" + encodeURIComponent(fid) + "&start__date_local_today=true&page_size=1000";
+                        const expectedQueryFingerprint = String(cid) + ":" + String(fid) + ":" + String(nyDateStr) + ":ps1000";
+                        if (fCache.queryFingerprint && fCache.queryFingerprint !== expectedQueryFingerprint) {
+                            fCache.callsById.clear();
+                            fCache.maxId = 0;
+                            fCache.nextResumePage = 2;
+                            fCache.nextPageUrl = null;
+                            fCache.lastSuccessfulPage = 0;
+                            fCache.pagesFetched = 0;
+                            fCache.complete = false;
+                        }
+                        fCache.queryFingerprint = expectedQueryFingerprint;
                         const MAX_PASS_PAGES = 300;
                         let pagesDone = Number(fCache.pagesFetched || 0);
                         let pagesFetchedInc = 0;
@@ -6525,6 +6567,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                 fCache.pagesFetched = pagesDone;
                                 fCache.lastSuccessfulPage = Math.max(1, Number(fCache.lastSuccessfulPage || 0));
                                 fCache.nextResumePage = Math.max(2, Number(fCache.nextResumePage || 2));
+                                if (firstPage && typeof firstPage.next === "string" && firstPage.next) {
+                                    fCache.nextPageUrl = firstPage.next;
+                                }
                                 saveLftCallsToIdb(cacheScopeKey, fCache);
                                 const p1Sum = summarizeCompactCallCache(fCache, totalCount || dials, humanConnects, machineConnects, abandoned);
                                 const p1Latest = lftCountsByFilter[fid] || fastObj;
@@ -6585,7 +6630,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                             yieldWaits++;
                                             await new Promise(r => setTimeout(r, 150));
                                         }
-                                        const pageUrl = rebuildBaseUrl + "&page=" + pgNum;
+                                        const pageUrl = (fCache.nextPageUrl && typeof fCache.nextPageUrl === "string" && fCache.nextPageUrl.includes("/api/calls/"))
+                                            ? fCache.nextPageUrl
+                                            : (rebuildBaseUrl + "&page=" + pgNum);
                                         if (visitedPassUrls.has(pageUrl)) {
                                             loopDetected = true;
                                             break;
@@ -6632,6 +6679,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                                 if (pgRows.length === 0) {
                                                     phase2Aborted = true;
                                                     lastPageNext = false;
+                                                    fCache.nextPageUrl = null;
                                                     failErrMsg = "Empty page returned on /api/calls/ page " + pgNum + " (" + fCache.callsById.size + " unique retained)";
                                                     break;
                                                 }
@@ -6640,8 +6688,10 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                                 fCache.nextResumePage = pgNum + 1;
                                                 fCache.lastSuccessfulPage = Math.max(Number(fCache.lastSuccessfulPage || 0), pgNum);
                                                 fCache.lastPageAt = Date.now();
+                                                fCache.nextPageUrl = (typeof pageRes.next === "string" && pageRes.next.includes("/api/calls/")) ? pageRes.next : null;
                                                 lastPageNext = Boolean(pageRes.next);
                                                 if (!lastPageNext) {
+                                                    fCache.nextPageUrl = null;
                                                     fCache.lastProgressNote = "p" + pgNum + " +" + pgNewCount + " new (terminal)";
                                                     break;
                                                 }
@@ -6662,10 +6712,16 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                                 fCache.paginationState = "PAUSED_RATE_LIMIT";
                                             } else if (st === 403) {
                                                 fCache.paginationState = "PERMISSION_DENIED";
+                                            } else if (st === 404) {
+                                                fCache.paginationState = "PARTIAL";
+                                                fCache.nextPageUrl = null;
+                                                lastPageNext = false;
                                             } else {
                                                 fCache.paginationState = "PARTIAL";
                                             }
-                                            failErrMsg = pageErr && pageErr.message ? String(pageErr.message) : ("Failed /api/calls/ page " + pgNum);
+                                            failErrMsg = (st === 404)
+                                                ? ("HTTP 404 pagination boundary on page " + pgNum + " (" + fCache.callsById.size + " unique retained)")
+                                                : (pageErr && pageErr.message ? String(pageErr.message) : ("Failed /api/calls/ page " + pgNum));
                                             break;
                                         }
                                     }

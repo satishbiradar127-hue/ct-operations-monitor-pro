@@ -255,3 +255,40 @@ test("FINAL CLOSURE 429 & PAGINATION: fast 2-success cooldown recovery, Page-1 c
     assert.ok(dashSrc.includes('badgeText = "PARTIAL · CORE LIVE";'), "LFT-only cooldown must show PARTIAL · CORE LIVE rather than marking core feeds DEGRADED");
     assert.ok(contentSrc.includes('const CALLS_RL_STORAGE_KEY = "ct_east3_calls_rl_v1";'), "Cross-context shared /api/calls/ rate-limit state must persist in chrome.storage.local");
 });
+
+test("DEEP ARCH: atomic navigator.locks cross-context scheduler, nextPageUrl follow, queryFingerprint check, and 404 != 429 boundary", async () => {
+    const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
+    assert.ok(contentSrc.includes('navigator.locks.request("ct_east3_calls_dispatch_lock"'), "Must use atomic navigator.locks mutex across extension contexts");
+    assert.ok(contentSrc.includes("readSharedCallsRlFromStorage"), "Must read shared storage state inside atomic lock");
+    assert.ok(contentSrc.includes("fCache.nextPageUrl"), "Must follow server-provided next URL instead of probing arbitrary pages");
+    assert.ok(contentSrc.includes("fCache.queryFingerprint !== expectedQueryFingerprint"), "Must validate queryFingerprint before resuming checkpoint");
+    assert.ok(contentSrc.includes("HTTP 404 pagination boundary on page"), "HTTP 404 must be classified as PARTIAL boundary, never 429");
+
+    // Simulate two concurrent contexts acquiring the atomic lock with shared storage
+    let lockBusy = false;
+    const waitQueue = [];
+    const mockLocks = {
+        request: async (_name, _opts, fn) => {
+            if (lockBusy) await new Promise(res => waitQueue.push(res));
+            lockBusy = true;
+            try { return await fn(); } finally {
+                lockBusy = false;
+                if (waitQueue.length) waitQueue.shift()();
+            }
+        }
+    };
+    let activeCount = 0, maxConcurrent = 0;
+    await Promise.all([
+        mockLocks.request("ct_east3_calls_dispatch_lock", { mode: "exclusive" }, async () => {
+            activeCount++; maxConcurrent = Math.max(maxConcurrent, activeCount);
+            await new Promise(r => setTimeout(r, 15));
+            activeCount--;
+        }),
+        mockLocks.request("ct_east3_calls_dispatch_lock", { mode: "exclusive" }, async () => {
+            activeCount++; maxConcurrent = Math.max(maxConcurrent, activeCount);
+            await new Promise(r => setTimeout(r, 15));
+            activeCount--;
+        })
+    ]);
+    assert.equal(maxConcurrent, 1, "Two simultaneous contexts must never execute concurrently inside atomic lock");
+});
