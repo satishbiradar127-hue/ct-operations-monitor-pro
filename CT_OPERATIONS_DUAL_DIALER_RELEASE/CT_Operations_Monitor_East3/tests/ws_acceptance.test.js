@@ -697,7 +697,7 @@ test("EAST-3 P0 LIVE CALLS API ROOT-CAUSE: 183s API snapshot immune to DOM overw
     // 1. Auth recovery & non-blocking probe
     assert.strictEqual(contentSrc.includes("probeCalls = await readOnlyJsonGet"), false, "Blocking probeCalls pre-flight must be removed");
     assert.ok(contentSrc.includes("if (ngTok && ngTok.startsWith(\"eyJ\") && !isJwtExpired(ngTok))"), "Expired ng-token must not be sent");
-    assert.ok(contentSrc.includes("if (resp && (resp.status === 401 || resp.status === 403))") && contentSrc.includes("const refreshedTok = getCurrentSessionToken();"), "401/403 must wait for refresh and retry with refreshed token/cookie auth");
+    assert.ok(contentSrc.includes("if (resp && resp.status === 401)") && contentSrc.includes("const refreshedTok = getCurrentSessionToken();"), "401 must wait for refresh and retry with refreshed token auth (403 is PERMISSION_DENIED and must not be retried as token expiry)");
     assert.ok(ngSrc.includes("removeAttribute(\"data-ct-east3-ng-token\")"), "ng_bridge must clear expired tokens");
     assert.ok(contentSrc.includes("/api/livephonecalls/?page_size=max"), "live_calls must try ?page_size=max with fallback");
 
@@ -791,7 +791,7 @@ test("EAST-3 P0 GLOBAL DATA TRUTH, SNAPSHOT CONSISTENCY & DASHBOARD INTEGRITY", 
     assert.ok(dashSrc.includes("Degraded Telemetry:"), "Audit banner must report degraded telemetry dynamically");
 
     // 5. Error classification in content.js
-    assert.ok(contentSrc.includes("err.errorCategory = (st === 401 || st === 403) ? \"AUTH\""), "readOnlyJsonGet must classify AUTH/UNSUPPORTED_PARAM/SERVER_ERROR");
+    assert.ok(contentSrc.includes('err.errorCategory = st === 401 ? "AUTH" : (st === 403 ? "PERMISSION_DENIED"'), "readOnlyJsonGet must classify AUTH/PERMISSION_DENIED/UNSUPPORTED_PARAM/SERVER_ERROR");
     assert.ok(contentSrc.includes("availabilityStatus:") && contentSrc.includes("errorStatus:") && contentSrc.includes("freshnessStatus:"), "getApiFeedHealthSnapshot must expose authoritative snapshot contract fields");
 });
 

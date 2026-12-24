@@ -295,7 +295,7 @@
         if (existingAttr && !forceRefresh && !rejectedBridgeTokenSigs.has(getBridgeTokenSig(existingAttr))) {
             try {
                 const exPayload = JSON.parse(atob(existingAttr.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-                if (!exPayload || (exPayload.token_type && String(exPayload.token_type).toLowerCase() !== "access") || (exPayload.exp && (exPayload.exp * 1000) <= (now + 5000))) {
+                if (!exPayload || (exPayload.token_type && String(exPayload.token_type).toLowerCase() !== "access") || (exPayload.exp && (exPayload.exp * 1000) <= (now + 20000))) {
                     document.documentElement.removeAttribute("data-ct-east3-ng-token");
                 } else if ((now - lastTokenSyncAt) < 1000) {
                     return;
@@ -313,7 +313,7 @@
                     if (!p) return null;
                     if (p.token_type && String(p.token_type).toLowerCase() !== "access") return null;
                     const expMs = p.exp ? (Number(p.exp) * 1000) : (now + 60000);
-                    if (expMs <= (now + 5000)) return null;
+                    if (expMs <= (now + 20000)) return null;
                     if (rejectedBridgeTokenSigs.has(getBridgeTokenSig(t))) return null;
                     return expMs;
                 } catch (e) { return null; }

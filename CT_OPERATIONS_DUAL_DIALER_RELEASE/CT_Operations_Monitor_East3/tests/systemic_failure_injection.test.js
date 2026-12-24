@@ -341,7 +341,7 @@ function run() {
     // 28: Issue A - LFT boot hydration, CT_EAST_3_SYNC_TOKEN_ONLY on 401, and fail-closed liveFilterApiError
     assert.ok(ngCode.includes("CT_EAST_3_SYNC_TOKEN_ONLY") && ngCode.includes("syncAngularAccessToken(true)"), "ng_bridge must force-refresh JWT on CT_EAST_3_SYNC_TOKEN_ONLY");
     assert.ok(contentCode.includes("rejectedTokensUntil") && contentCode.includes("liveFilterApiError"), "content.js must blacklist rejected JWTs on 401 and persist explicit liveFilterApiError");
-    assert.ok(dashCode.includes("TARGETING: UNVERIFIED (/api/calls/ HTTP 401)") && dashCode.includes("state.lftHealthState"), "dashboard.js must propagate LFT error state into unified health");
+    assert.ok(dashCode.includes("CALL LOG: UNVERIFIED (/api/calls/ HTTP 401)") && dashCode.includes("state.lftHealthState"), "dashboard.js must propagate LFT error state into unified health");
 
     // 29: Issue B - Available + Registered + Ready=FALSE + 0 live calls exception, active-call isolation & recovery
     const readyFalseRows = [

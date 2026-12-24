@@ -3159,9 +3159,26 @@
             }
 
             // B. LARGE LEAD INVENTORY REDUCTION (>= dropThreshold or >= 10% same-filter drop; configurable via Alert Rules)
+            // Only compare when both snapshots belong to the same verified filter ID (or both lack filterId in legacy mode) and comparable verified source.
             const leadDropEnabled = this.isLeadDropRuleEnabled();
             const leadDropThreshold = Math.max(1, Number(this.getLeadDropThreshold(500)));
-            const isSubstantialDrop = drop >= leadDropThreshold || (previousVal >= 100 && (drop / previousVal) >= 0.10);
+            const bothHaveSameFilter = Boolean(cleanFid && baseline.filterId && String(cleanFid) === String(baseline.filterId));
+            const neitherHasFilterId = !cleanFid && !baseline.filterId;
+            const comparableSource = !baseline.source || !inventorySource || String(baseline.source) === String(inventorySource);
+            const isVerifiedSource = !/UNVERIFIED|STALE|UNKNOWN|PARTIAL|DEGRADED|INCOMPLETE|ERROR|MISSING/i.test(String(inventorySource || ""));
+            if (!isVerifiedSource) return;
+            const baselineMaxAgeMs = 2 * 3600 * 1000;
+            const baselineTs = Number(baseline.updatedAt);
+            const baselineIsFresh = !Number.isFinite(baselineTs) || baselineTs < 1000000000000 || (now - baselineTs) <= baselineMaxAgeMs;
+            if (!baselineIsFresh) {
+                baseline.val = currVal;
+                baseline.filterId = cleanFid || baseline.filterId || null;
+                baseline.filterName = cleanFname || baseline.filterName || null;
+                baseline.source = inventorySource || baseline.source || null;
+                baseline.updatedAt = now;
+                return;
+            }
+            const isSubstantialDrop = (bothHaveSameFilter || neitherHasFilterId) && comparableSource && isVerifiedSource && (drop >= leadDropThreshold || (previousVal >= 100 && (drop / previousVal) >= 0.10));
             if (leadDropEnabled && isSubstantialDrop) {
                 const pctStr = `-${Math.round((drop / previousVal) * 100)}%`;
                 const severity = (drop / previousVal) >= 0.30 ? "critical" : "warning";
@@ -4733,12 +4750,13 @@
                 });
             }
             const lftRow = matrix.find(f => f && f.key === "liveFilterTargeting");
-            const lftBad = Boolean(opts.lftUnverified || (lftRow && ["UNVERIFIED", "STALE", "UNAVAILABLE"].includes(String(lftRow.health || "").toUpperCase())));
+            const lftRowHealth = (lftRow && lftRow.health) ? String(lftRow.health).toUpperCase() : "";
+            const lftBad = Boolean(opts.lftUnverified || (lftRow && ["UNVERIFIED", "STALE", "UNAVAILABLE", "PARTIAL", "DEGRADED"].includes(lftRowHealth)));
             if (lftBad) {
                 unverifiedSources.push({
                     key: "liveFilterTargeting",
                     name: "Live Filter Targeting",
-                    state: (lftRow && lftRow.health) ? String(lftRow.health).toUpperCase() : "UNVERIFIED",
+                    state: lftRowHealth || "UNVERIFIED",
                     reason: opts.lftReason || (lftRow && lftRow.errorReason) || "NO API PER-CALL LOG"
                 });
             }
@@ -7212,38 +7230,8 @@
         }
 
         ensureHistoricalMisBaseline(ledger = null) {
-            const target = ledger || this.loadMisLedger();
-            if (!target || !target.days || typeof target.days !== "object") return target;
-            if (!target.days["2026-11-17"]) {
-                target.days["2026-11-17"] = {
-                    dateKey: "2026-11-17",
-                    checkpoints: {
-                        "13:30": { dials: 48200, connects: 2190, bridges: 2185, verifiedSales: 1, status: "CAPTURED", capturedAt: 1794943800000 },
-                        "15:30": { dials: 86400, connects: 3920, bridges: 3910, verifiedSales: 2, status: "CAPTURED", capturedAt: 1794951000000 },
-                        "18:00": { dials: 121172, connects: 5486, bridges: 5470, verifiedSales: 3, status: "CAPTURED", capturedAt: 1794960000000 }
-                    },
-                    latestRollup: {
-                        dateKey: "2026-11-17",
-                        timestamp: 1794960000000,
-                        dials: 121172,
-                        connects: 5486,
-                        bridges: 5470,
-                        verifiedSales: 3,
-                        heldSales: 1,
-                        activeAgents: 18,
-                        connectRate: parseFloat(((5486 / 121172) * 100).toFixed(2)),
-                        bridgeRate: parseFloat(((5470 / 121172) * 100).toFixed(2)),
-                        salesYield: parseFloat(((3 / 5470) * 100).toFixed(2)),
-                        inboundCalls: 1603,
-                        inboundAnswered: 1580,
-                        inboundAnswerRate: parseFloat(((1580 / 1603) * 100).toFixed(2))
-                    }
-                };
-                if (!ledger) {
-                    this.saveMisLedger(target);
-                }
-            }
-            return target;
+            // Fabricated Nov 17 baseline injection removed: never seed synthetic counts (48200/86400/121172 or fake sales).
+            return ledger || this.loadMisLedger();
         }
 
         loadMisLedger() {
@@ -7578,9 +7566,6 @@
                 ? ctRef.getPreviousWorkingDateKey(dateKey, options.customHolidays)
                 : null;
 
-            if (prevWorkingDateKey === "2026-11-17" && !ledger.days["2026-11-17"] && options.allowHistoricalBaseline !== false) {
-                this.ensureHistoricalMisBaseline(ledger);
-            }
             const prevDayEntry = (prevWorkingDateKey && ledger.days[prevWorkingDateKey]) ? ledger.days[prevWorkingDateKey] : null;
             const prevData = prevDayEntry ? (prevDayEntry.latestRollup || prevDayEntry.checkpoints["18:00"] || null) : null;
 
@@ -9098,7 +9083,14 @@
                 const isWebPhoneActive = webPhone === "Registered" || webPhone === "On Call";
                 const isPhoneDisconnected = webPhone !== "" && !isWebPhoneActive;
                 const isPriorDate = (modOn && !modOn.startsWith(todayStr)) && (!r.webPhoneModifiedOn || !String(r.webPhoneModifiedOn).startsWith(todayStr));
-                const isStaleSession = isWebPhoneActive && ((durSec > 43200 && callsToday === 0) || (isPriorDate && callsToday === 0 && durSec > 28800));
+                const modIsoMs = r.statusModifiedOnIso ? Date.parse(r.statusModifiedOnIso) : (modOn ? Date.parse(modOn) : NaN);
+                const wpIsoMs = r.webPhoneModifiedOn ? Date.parse(r.webPhoneModifiedOn) : NaN;
+                const loggedInSinceIso = r.loggedInSince || r.logged_in_since || null;
+                const loggedInSinceMs = loggedInSinceIso ? Date.parse(loggedInSinceIso) : NaN;
+                const hasFreshLogin = Number.isFinite(loggedInSinceMs) && (normNow - loggedInSinceMs) >= -300000 && (normNow - loggedInSinceMs) <= 86400000;
+                const isOver24hSession = !hasFreshLogin && ((durSec > 86400 && liveCallsKnownZero) ||
+                    (Number.isFinite(modIsoMs) && (normNow - modIsoMs) > 86400000 && (!Number.isFinite(wpIsoMs) || (normNow - wpIsoMs) > 86400000) && liveCallsKnownZero));
+                const isStaleSession = isWebPhoneActive && !hasFreshLogin && (isOver24hSession || (durSec > 43200 && callsToday === 0) || (isPriorDate && callsToday === 0 && durSec > 28800));
 
                 let sessionState = "LOGGED_OUT";
                 let agentState = "LOGGED_OUT";
@@ -9253,6 +9245,15 @@
                     activeTime: _hasValidActiveTime ? Number(_rawActiveTime) : (r.activeTime !== undefined && r.activeTime !== null && Number.isFinite(Number(r.activeTime)) ? Number(r.activeTime) : null),
                     campaignId: _rawCampId !== undefined && _rawCampId !== null ? String(_rawCampId) : (r.campaignId !== undefined && r.campaignId !== null ? String(r.campaignId) : null),
                     loggedInSince: r.loggedInSince || r.logged_in_since || null,
+                    hasFreshLogin: hasFreshLogin,
+                    explicitLoggedIn: explicitLoggedIn,
+                    psEndpointId: r.psEndpointId || r.ps_endpoint_id || null,
+                    webPhoneRegisteredOn: r.webPhoneRegisteredOn || r.web_phone_registered_on || null,
+                    lastCallOn: r.lastCallOn || r.last_call_on || null,
+                    campaignModifiedOn: r.campaignModifiedOn || r.campaign_modified_on || null,
+                    accountId: r.accountId || r.account_id || null,
+                    teamId: r.teamId || r.team_id || null,
+                    teamName: r.teamName || r.team_name || null,
                     campaignName: r.campaignName || null,
                     extension: r.extension ? String(r.extension).trim() : null,
                     observedAt: Number(r.observedAt) || normNow,
@@ -9302,6 +9303,405 @@
                 roster: evaluated,
                 evaluated: evaluated
             };
+        }
+
+        /**
+         * Build the Permanent Canonical Workforce Reconciliation Model with 3 strictly separated entities:
+         * A. AGENTS (unique by stable ID, 12 distinct status states, team attribution explicit)
+         * B. PHONES (unique by stable ps_endpoint_id or explicit synthetic key flagged UNVERIFIED_PHONE_ID)
+         * C. LIVE CALLS (unique by stable callUuid / callId)
+         * Plus scope partitions, temporal consistency metadata, and structured discrepancy detection.
+         */
+        buildCanonicalWorkforceModel(recon, rawSourceRows, liveCallsMeta, options = {}, now = Date.now()) {
+            const normNow = Number(now) || Date.now();
+            const opts = options && typeof options === "object" ? options : {};
+            const roster = (recon && Array.isArray(recon.roster)) ? recon.roster : [];
+            const rawRows = Array.isArray(rawSourceRows) ? rawSourceRows : [];
+            const lpcMeta = liveCallsMeta && typeof liveCallsMeta === "object" ? liveCallsMeta : {};
+            const maxSkewMs = Number(opts.maxTemporalSkewMs || 30000);
+            const stalePhoneMs = Number(opts.stalePhoneMs || 86400000);
+
+            const classifyCanonicalStatus = (a) => {
+                if (!a) return "UNKNOWN";
+                if (a.sessionState === "STALE_SESSION") return "STALE_SESSION";
+                if (a.sessionState === "LOGGED_OUT") return "LOGGED_OUT";
+                if (a.agentState === "ON_CALL") return "ON_CALL";
+                if (a.agentState === "ON_CALL_UNVERIFIED") return "ON_CALL_UNVERIFIED";
+                if (a.agentState === "POST_CALL") return "POST_CALL";
+                if (a.agentState === "WAITING") {
+                    return a.readyState === "TRUE" ? "AVAILABLE_READY" : "AVAILABLE_NOT_READY";
+                }
+                if (a.agentState === "PAUSED") {
+                    if (a.isPreCampaignNotReady) return "LOBBY_NOT_READY";
+                    const stLow = String(a.agentStatus || "").toLowerCase();
+                    if (stLow.includes("lunch")) return "LUNCH";
+                    if (stLow.includes("not available") || stLow.includes("unavailable")) return "NOT_AVAILABLE";
+                    return "EXPLICIT_BREAK";
+                }
+                return "UNKNOWN";
+            };
+
+            // A. AGENTS
+            const agents = roster.map(a => {
+                const canonicalStatus = classifyCanonicalStatus(a);
+                const teamId = a.teamId ? String(a.teamId).trim() : null;
+                const teamName = a.teamName ? String(a.teamName).trim() : null;
+                const hasVerifiedTeam = Boolean(teamId || teamName);
+                const statusModMs = a.statusModifiedOnIso ? Date.parse(a.statusModifiedOnIso) : NaN;
+                const loginMs = a.loggedInSince ? Date.parse(a.loggedInSince) : NaN;
+                return {
+                    agentKey: a.canonicalAgentKey,
+                    agentId: a.agentId || null,
+                    appUserId: a.appUserId || null,
+                    displayName: a.agentName || null,
+                    teamId: teamId,
+                    teamName: teamName,
+                    teamAttributionStatus: hasVerifiedTeam ? "VERIFIED_SOURCE_FIELD" : "UNAVAILABLE_NO_SOURCE_FIELD",
+                    campaignId: a.campaignId || null,
+                    campaignName: a.campaignName || null,
+                    loggedIn: a.explicitLoggedIn === true ? true : (a.explicitLoggedIn === false ? false : (a.sessionState === "ACTIVE_SESSION")),
+                    sessionState: a.sessionState,
+                    canonicalStatus: canonicalStatus,
+                    legacyAgentState: a.agentState,
+                    rawStatusId: a.agentStatusId || null,
+                    rawStatusName: a.agentStatus || null,
+                    readyState: a.readyState || "MISSING",
+                    statusModifiedOnIso: a.statusModifiedOnIso || null,
+                    loggedInSince: a.loggedInSince || null,
+                    sessionFreshness: a.sessionState === "STALE_SESSION" ? "STALE"
+                        : (Number.isFinite(loginMs) && (normNow - loginMs) <= 86400000 ? "FRESH_LOGIN"
+                            : (Number.isFinite(statusModMs) && (normNow - statusModMs) <= 86400000 ? "FRESH_STATUS" : "UNKNOWN_FRESHNESS")),
+                    source: a.source || "API_AGENTSTATUSES",
+                    identityConfidence: a.identityConfidence || "UNVERIFIED_NAME",
+                    observedAt: a.observedAt || normNow
+                };
+            });
+
+            // B. PHONES (independent entity — supports multiple phones per agent, deduplicates identical ps_endpoint_id)
+            const seenPhoneIds = new Set();
+            const phones = [];
+            let duplicatePhoneEndpointsDropped = 0;
+            const agentByKey = new Map();
+            agents.forEach(ag => { agentByKey.set(ag.agentKey, ag); });
+
+            // Walk rawRows so multiple phones for the same agent are ALL captured even after agent dedup.
+            const phoneSourceRows = rawRows.length > 0 ? rawRows : roster;
+            phoneSourceRows.forEach((r, idx) => {
+                if (!r || typeof r !== "object") return;
+                const wpStatus = String(r.webPhoneStatus || r.web_phone_status || "").trim();
+                const isRegistered = wpStatus === "Registered" || wpStatus === "On Call";
+                const rawEpId = String(r.psEndpointId || r.ps_endpoint_id || "").trim();
+                if (!isRegistered && !rawEpId) return;
+
+                const rawUuid = r.appUserId ? String(r.appUserId).trim().toLowerCase() : (r.app_user ? String(r.app_user).trim().toLowerCase() : "");
+                const rawAid = r.agentId ? String(r.agentId).trim().toLowerCase() : "";
+                const nk = String(r.agentName || r.full_name || r.name || "").replace(/\s+/g, " ").trim().toLowerCase();
+                const assocKey = rawUuid ? ("uuid:" + rawUuid) : (rawAid ? ("id:" + rawAid) : (nk ? ("unverified:" + nk) : null));
+                const assocAgent = assocKey ? agentByKey.get(assocKey) : null;
+
+                const phoneId = rawEpId || ("unverified_phone:" + (rawUuid || rawAid || nk || idx));
+                const isVerifiedPhoneId = Boolean(rawEpId);
+                if (seenPhoneIds.has(phoneId)) {
+                    duplicatePhoneEndpointsDropped++;
+                    return;
+                }
+                seenPhoneIds.add(phoneId);
+
+                const regOnIso = r.webPhoneRegisteredOn || r.web_phone_registered_on || null;
+                const modOnIso = r.webPhoneModifiedOn || r.web_phone_status_modified_on || null;
+                const wpTsMs = Number.isFinite(Date.parse(modOnIso)) ? Date.parse(modOnIso) : (Number.isFinite(Date.parse(regOnIso)) ? Date.parse(regOnIso) : NaN);
+                const isStalePhone = Boolean(isRegistered && Number.isFinite(wpTsMs) && (normNow - wpTsMs) > stalePhoneMs);
+                const isLoggedOutPhone = Boolean(isRegistered && (!assocAgent || assocAgent.sessionState === "LOGGED_OUT"));
+                const isActiveAgentPhone = Boolean(isRegistered && assocAgent && assocAgent.sessionState === "ACTIVE_SESSION");
+                const isStaleSessionPhone = Boolean(isRegistered && assocAgent && assocAgent.sessionState === "STALE_SESSION");
+
+                phones.push({
+                    phoneId: phoneId,
+                    phoneIdConfidence: isVerifiedPhoneId ? "VERIFIED_ENDPOINT_ID" : "UNVERIFIED_PHONE_ID",
+                    associatedAgentKey: assocAgent ? assocAgent.agentKey : assocKey,
+                    associatedAgentName: assocAgent ? assocAgent.displayName : (r.agentName || r.full_name || null),
+                    registrationState: isRegistered ? "REGISTERED" : "NOT_REGISTERED",
+                    connectionState: wpStatus || "UNKNOWN",
+                    registeredOnIso: regOnIso,
+                    lastModifiedOnIso: modOnIso,
+                    registrationFreshness: isStalePhone ? "STALE" : (Number.isFinite(wpTsMs) ? "FRESH" : "UNKNOWN"),
+                    isActiveAgentPhone: isActiveAgentPhone,
+                    isLoggedOutPhone: isLoggedOutPhone,
+                    isStalePhone: isStalePhone || isStaleSessionPhone,
+                    source: r.source || "API_AGENTSTATUSES",
+                    observedAt: Number(r.observedAt) || normNow
+                });
+            });
+
+            const registeredPhones = phones.filter(p => p.registrationState === "REGISTERED");
+            const registeredIdlePhones = registeredPhones.filter(p => p.connectionState === "Registered").length;
+            const onCallPhones = registeredPhones.filter(p => p.connectionState === "On Call").length;
+            const phoneSummary = {
+                totalRegisteredPhones: registeredPhones.length,
+                registeredIdlePhones: registeredIdlePhones,
+                onCallPhones: onCallPhones,
+                activeRegisteredPhones: registeredPhones.filter(p => p.isActiveAgentPhone).length,
+                loggedOutRegisteredPhones: registeredPhones.filter(p => p.isLoggedOutPhone).length,
+                staleRegisteredPhones: registeredPhones.filter(p => p.isStalePhone).length,
+                unverifiedPhoneRegistrations: registeredPhones.filter(p => p.phoneIdConfidence === "UNVERIFIED_PHONE_ID").length,
+                duplicatePhoneEndpointsDropped: duplicatePhoneEndpointsDropped
+            };
+
+            // C. LIVE CALLS
+            const liveCallsList = [];
+            const rawLpc = (opts.liveCallsPayload && Array.isArray(opts.liveCallsPayload))
+                ? opts.liveCallsPayload
+                : ((opts.liveCallsPayload && Array.isArray(opts.liveCallsPayload.results)) ? opts.liveCallsPayload.results : []);
+            rawLpc.forEach((c, idx) => {
+                if (!c || typeof c !== "object") return;
+                const callId = String(c.call_uuid || c.uuid || c.id || ("call_" + idx)).trim();
+                const cUuid = c.app_user ? String(c.app_user).trim().toLowerCase() : null;
+                liveCallsList.push({
+                    callUuid: callId,
+                    associatedAgentKey: cUuid ? ("uuid:" + cUuid) : null,
+                    phoneId: c.ps_endpoint_id || null,
+                    callState: c.state || c.status || "ACTIVE",
+                    startIso: c.start || c.answered_on || c.created_on || null,
+                    observedAt: Number(lpcMeta.syncedAt) || normNow,
+                    source: "API_LIVEPHONECALLS"
+                });
+            });
+
+            // 12-state status counts
+            const countStatus = (st) => agents.filter(a => a.canonicalStatus === st).length;
+            const statusCounts = {
+                loggedIn: agents.filter(a => a.sessionState === "ACTIVE_SESSION").length,
+                availableReady: countStatus("AVAILABLE_READY"),
+                availableNotReady: countStatus("AVAILABLE_NOT_READY"),
+                onCall: countStatus("ON_CALL"),
+                onCallUnverified: countStatus("ON_CALL_UNVERIFIED"),
+                postCall: countStatus("POST_CALL"),
+                explicitBreak: countStatus("EXPLICIT_BREAK"),
+                lunch: countStatus("LUNCH"),
+                notAvailable: countStatus("NOT_AVAILABLE"),
+                lobbyNotReady: countStatus("LOBBY_NOT_READY"),
+                unknown: countStatus("UNKNOWN"),
+                loggedOut: countStatus("LOGGED_OUT"),
+                staleSession: countStatus("STALE_SESSION")
+            };
+
+            // Scopes (never invent team from campaign or name prefix)
+            const byTeam = {};
+            const byCampaign = {};
+            let anyVerifiedTeam = false;
+            agents.forEach(a => {
+                if (a.teamAttributionStatus === "VERIFIED_SOURCE_FIELD") {
+                    anyVerifiedTeam = true;
+                    const tk = a.teamId || a.teamName;
+                    if (!byTeam[tk]) byTeam[tk] = { teamId: a.teamId, teamName: a.teamName, loggedIn: 0, total: 0 };
+                    byTeam[tk].total++;
+                    if (a.sessionState === "ACTIVE_SESSION") byTeam[tk].loggedIn++;
+                }
+                const ck = a.campaignId || "UNASSIGNED";
+                if (!byCampaign[ck]) byCampaign[ck] = { campaignId: a.campaignId, campaignName: a.campaignName || (ck === "UNASSIGNED" ? "No Campaign Assigned" : ("Campaign #" + ck)), loggedIn: 0, total: 0 };
+                byCampaign[ck].total++;
+                if (a.sessionState === "ACTIVE_SESSION") byCampaign[ck].loggedIn++;
+            });
+
+            const scopes = {
+                accountWide: {
+                    scope: "ALL_TEAMS",
+                    totalAgents: agents.length,
+                    loggedIn: statusCounts.loggedIn,
+                    registeredPhones: phoneSummary.totalRegisteredPhones,
+                    registeredIdlePhones: phoneSummary.registeredIdlePhones,
+                    onCallPhones: phoneSummary.onCallPhones
+                },
+                byTeam: byTeam,
+                byCampaign: byCampaign,
+                teamsCatalog: Array.isArray(opts.teamsCatalog) ? opts.teamsCatalog : null,
+                teamAttributionAvailable: anyVerifiedTeam,
+                teamAttributionLimitation: anyVerifiedTeam ? null : "CallTools /api/agentstatuses/ rows omit team_id; server-side filtering uses GET /api/teams/minimal/ + /api/agentstatuses/?team=<id>"
+            };
+
+            // Temporal consistency
+            const agentObservedAt = Number(opts.lastLarAt || (roster[0] && roster[0].observedAt) || 0) || null;
+            const liveCallsObservedAt = Number(lpcMeta.syncedAt || opts.liveCallsSyncedAt || 0) || null;
+            const skewMs = (agentObservedAt && liveCallsObservedAt) ? (liveCallsObservedAt - agentObservedAt) : null;
+            const isTemporallyConsistent = skewMs === null ? true : Math.abs(skewMs) <= maxSkewMs;
+            const temporal = {
+                agentObservedAt: agentObservedAt,
+                liveCallsObservedAt: liveCallsObservedAt,
+                skewMs: skewMs,
+                maxAllowedSkewMs: maxSkewMs,
+                isTemporallyConsistent: isTemporallyConsistent,
+                temporalConsistency: (!agentObservedAt && !liveCallsObservedAt) ? "MISSING_TIMESTAMP"
+                    : (!isTemporallyConsistent ? "TEMPORALLY_INCONSISTENT" : "SYNCHRONIZED"),
+                evaluatedAt: normNow
+            };
+
+            return {
+                agents: agents,
+                phones: phones,
+                phoneSummary: phoneSummary,
+                liveCalls: liveCallsList,
+                statusCounts: statusCounts,
+                scopes: scopes,
+                temporal: temporal,
+                reconcilesExact: statusCounts.loggedIn === (
+                    statusCounts.availableReady + statusCounts.availableNotReady +
+                    statusCounts.onCall + statusCounts.onCallUnverified +
+                    statusCounts.postCall + statusCounts.explicitBreak +
+                    statusCounts.lunch + statusCounts.notAvailable +
+                    statusCounts.lobbyNotReady + statusCounts.unknown
+                )
+            };
+        }
+
+        /**
+         * Permanent Discrepancy Engine: produces structured, auditable discrepancy records
+         * without silently altering source data or forcing mismatched totals to agree.
+         */
+        runWorkforceDiscrepancyEngine(canonicalModel, recon, options = {}, now = Date.now()) {
+            const normNow = Number(now) || Date.now();
+            const opts = options && typeof options === "object" ? options : {};
+            const discrepancies = [];
+            if (!canonicalModel) return discrepancies;
+
+            const pushDisc = (entry) => {
+                discrepancies.push(Object.assign({
+                    sourceEndpoint: "/api/agentstatuses/",
+                    sourceTimestamp: canonicalModel.temporal && canonicalModel.temporal.agentObservedAt ? new Date(canonicalModel.temporal.agentObservedAt).toISOString() : new Date(normNow).toISOString(),
+                    scope: "ALL_TEAMS",
+                    resolutionState: "OPEN"
+                }, entry));
+            };
+
+            // Historical statuses retained on logged-out users
+            canonicalModel.agents.forEach(a => {
+                if (a.sessionState === "LOGGED_OUT" && a.rawStatusId && a.rawStatusName && a.rawStatusName !== "Logged Out") {
+                    pushDisc({
+                        entityId: a.appUserId || a.agentKey,
+                        expectedValue: "LOGGED_OUT (no active status)",
+                        observedValue: "logged_in=false, agent_status=" + a.rawStatusName + " (" + a.rawStatusId + ")",
+                        difference: "Historical status retained on logged-out agent",
+                        classification: "HISTORICAL_STATUS_ON_LOGGED_OUT",
+                        rootCauseCategory: "SOURCE_DATA_RETENTION"
+                    });
+                }
+                if (a.sessionState === "STALE_SESSION") {
+                    pushDisc({
+                        entityId: a.appUserId || a.agentKey,
+                        expectedValue: "ACTIVE_SESSION or LOGGED_OUT",
+                        observedValue: "STALE_SESSION (" + a.rawStatusName + ")",
+                        difference: "Session exceeded staleness thresholds without fresh login",
+                        classification: "STALE_SESSION",
+                        rootCauseCategory: "STALE_SESSION"
+                    });
+                }
+                if (a.canonicalStatus === "LOBBY_NOT_READY") {
+                    pushDisc({
+                        entityId: a.appUserId || a.agentKey,
+                        expectedValue: "Explicit CallTools agent_status",
+                        observedValue: "agent_status=null, campaign=null, ready=false",
+                        difference: "Null status in pre-campaign lobby (not explicit Break)",
+                        classification: "NULL_STATUS_LOBBY",
+                        rootCauseCategory: "STATUS_CLASSIFICATION"
+                    });
+                }
+                if (a.canonicalStatus === "UNKNOWN") {
+                    pushDisc({
+                        entityId: a.appUserId || a.agentKey,
+                        expectedValue: "Known mapped status",
+                        observedValue: String(a.rawStatusName || a.rawStatusId || "null"),
+                        difference: "Unmapped or missing status ID",
+                        classification: "UNKNOWN_STATUS_CLASSIFICATION",
+                        rootCauseCategory: "STATUS_CLASSIFICATION"
+                    });
+                }
+                if (a.identityConfidence === "UNVERIFIED_NAME" || a.identityConfidence === "AMBIGUOUS" || a.identityConfidence === "CONFLICTED") {
+                    pushDisc({
+                        entityId: a.agentKey,
+                        expectedValue: "VERIFIED_UUID or VERIFIED_AGENT_ID",
+                        observedValue: a.identityConfidence,
+                        difference: "Agent identity lacks verified stable ID",
+                        classification: "UNVERIFIED_AGENT_IDENTITY",
+                        rootCauseCategory: "IDENTITY_GAP"
+                    });
+                }
+            });
+
+            // Phone discrepancies
+            canonicalModel.phones.forEach(p => {
+                if (p.isLoggedOutPhone) {
+                    pushDisc({
+                        entityId: p.phoneId,
+                        expectedValue: "Phone unregistered when agent logged out",
+                        observedValue: "REGISTERED (agent logged_in=false)",
+                        difference: "Logged-out agent retains registered phone",
+                        classification: "LOGGED_OUT_REGISTERED_PHONE",
+                        rootCauseCategory: "PHONE_REGISTRATION_RETENTION"
+                    });
+                }
+                if (p.phoneIdConfidence === "UNVERIFIED_PHONE_ID") {
+                    pushDisc({
+                        entityId: p.phoneId,
+                        expectedValue: "ps_endpoint_id present",
+                        observedValue: "missing ps_endpoint_id",
+                        difference: "Phone lacks stable CallTools endpoint ID",
+                        classification: "UNVERIFIED_PHONE_ID",
+                        rootCauseCategory: "SCHEMA_GAP"
+                    });
+                }
+            });
+
+            if (recon && recon.duplicateRowsDropped > 0) {
+                pushDisc({
+                    entityId: "agent_statuses_batch",
+                    expectedValue: 0,
+                    observedValue: recon.duplicateRowsDropped,
+                    difference: recon.duplicateRowsDropped + " duplicate agent row(s) dropped",
+                    classification: "DUPLICATE_AGENT_ROW",
+                    rootCauseCategory: "DUPLICATION"
+                });
+            }
+            if (canonicalModel.phoneSummary.duplicatePhoneEndpointsDropped > 0) {
+                pushDisc({
+                    entityId: "phone_endpoints_batch",
+                    expectedValue: 0,
+                    observedValue: canonicalModel.phoneSummary.duplicatePhoneEndpointsDropped,
+                    difference: canonicalModel.phoneSummary.duplicatePhoneEndpointsDropped + " duplicate phone endpoint(s) dropped",
+                    classification: "DUPLICATE_PHONE_ENDPOINT",
+                    rootCauseCategory: "DUPLICATION"
+                });
+            }
+            if (!canonicalModel.scopes.teamAttributionAvailable && canonicalModel.agents.length > 0) {
+                pushDisc({
+                    entityId: "team_scope_attribution",
+                    expectedValue: "Verified team/room field from API",
+                    observedValue: "No team/room field in /api/agentstatuses/ or /api/users/minimal/",
+                    difference: "Team-specific reconciliation unavailable from current API fields",
+                    classification: "TEAM_ATTRIBUTION_UNAVAILABLE",
+                    rootCauseCategory: "API_CAPABILITY_LIMITATION"
+                });
+            }
+            if (canonicalModel.temporal && canonicalModel.temporal.temporalConsistency === "TEMPORALLY_INCONSISTENT") {
+                pushDisc({
+                    entityId: "temporal_sync",
+                    expectedValue: "skew <= " + canonicalModel.temporal.maxAllowedSkewMs + "ms",
+                    observedValue: "skew = " + canonicalModel.temporal.skewMs + "ms",
+                    difference: "Source feeds observed outside synchronization window",
+                    classification: "TEMPORAL_SKEW",
+                    rootCauseCategory: "TEMPORAL_SKEW"
+                });
+            }
+            const larComp = opts.larAgentsMeta && opts.larAgentsMeta.completeness;
+            if (larComp === "PARTIAL" || larComp === "TRUNCATED" || larComp === "UNAVAILABLE") {
+                pushDisc({
+                    entityId: "agent_statuses_pagination",
+                    expectedValue: "COMPLETE",
+                    observedValue: larComp,
+                    difference: "Agent statuses feed is incomplete",
+                    classification: "INCOMPLETE_PAGINATION",
+                    rootCauseCategory: "FEED_COMPLETENESS"
+                });
+            }
+            return discrepancies;
         }
 
         /**
@@ -9877,6 +10277,13 @@
                     reason: a.preCampaignReason || "Pre-Campaign Not Ready Lobby"
                 }));
             const syncSkewMs = (lpcSyncedAt && feedObservedAt) ? (lpcSyncedAt - feedObservedAt) : null;
+            const phoneRegisteredRows = (recon.roster || []).filter(a => a && (a.webPhoneStatus === "Registered" || a.webPhoneStatus === "On Call"));
+            const registeredPhonesCount = phoneRegisteredRows.length;
+            const activeRegisteredPhonesCount = phoneRegisteredRows.filter(a => a.sessionState === "ACTIVE_SESSION").length;
+            const loggedOutRegisteredPhonesCount = phoneRegisteredRows.filter(a => a.sessionState === "LOGGED_OUT").length;
+            const staleSessionRegisteredPhonesCount = phoneRegisteredRows.filter(a => a.sessionState === "STALE_SESSION").length;
+            const canonicalModel = this.buildCanonicalWorkforceModel(recon, sourceRows, liveCallsMeta, Object.assign({}, ctx, { lastLarAt: feedObservedAt }), normNow);
+            const discrepancies = this.runWorkforceDiscrepancyEngine(canonicalModel, recon, ctx, normNow);
 
             const resultSnapshot = {
                 observedAt: feedObservedAt,
@@ -9894,9 +10301,17 @@
                     agent_statuses: (ctx.larAgentsMeta && ctx.larAgentsMeta.snapshotSeq) || null,
                     live_calls: (ctx.liveCallsMeta && ctx.liveCallsMeta.snapshotSeq) || null
                 },
+                registeredPhonesCount: registeredPhonesCount,
+                activeRegisteredPhonesCount: activeRegisteredPhonesCount,
+                loggedOutRegisteredPhonesCount: loggedOutRegisteredPhonesCount,
+                staleSessionRegisteredPhonesCount: staleSessionRegisteredPhonesCount,
                 reconcilesExact: loggedIn === reconciledSum,
                 reconciliationSummary: {
                     loggedIn: loggedIn,
+                    registeredPhonesCount: registeredPhonesCount,
+                    activeRegisteredPhonesCount: activeRegisteredPhonesCount,
+                    loggedOutRegisteredPhonesCount: loggedOutRegisteredPhonesCount,
+                    staleSessionRegisteredPhonesCount: staleSessionRegisteredPhonesCount,
                     reconciledSum: reconciledSum,
                     reconcilesExact: loggedIn === reconciledSum,
                     available: available,
@@ -9978,7 +10393,14 @@
                 exceptions: exceptions,
                 insufficientEvidence: insufficientEvidence,
                 dataQualityWarnings: dataQualityWarnings,
-                reconciliation: recon
+                reconciliation: recon,
+                canonicalModel: canonicalModel,
+                phones: canonicalModel.phones,
+                phoneSummary: canonicalModel.phoneSummary,
+                liveCallsModel: canonicalModel.liveCalls,
+                scopes: canonicalModel.scopes,
+                temporal: canonicalModel.temporal,
+                discrepancies: discrepancies
             };
 
             // Zero False Update Publication Gate:
@@ -11451,26 +11873,52 @@
                                     unresolvedCandidates: [],
                                     excludedCandidates: []
                                 },
-                                historical: {
-                                    dateKey: "2026-11-17",
-                                    timezone: tz,
-                                    verifiedCount: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED").length : 3),
-                                    heldCount: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED").length : 1),
-                                    candidateCount: 4,
-                                    verifiedSales: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED") : []),
-                                    heldCandidates: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED") : [])
-                                },
-                                lifetime: {
-                                    verifiedCount: 3,
-                                    heldCount: 1,
-                                    unresolvedCount: 0,
-                                    candidateCount: 4
-                                },
+                                historical: (() => {
+                                    const priorKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).sort().reverse();
+                                    let realHistVer = [];
+                                    let realHistHeld = [];
+                                    priorKeys.forEach(pk => {
+                                        const pd = ledger.days[pk];
+                                        if (pd && Array.isArray(pd.events)) {
+                                            pd.events.forEach(ev => {
+                                                if (!ev || ev.isHistoricalBaseline) return;
+                                                if (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED") realHistVer.push(ev);
+                                                else if (ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly) realHistHeld.push(ev);
+                                            });
+                                        }
+                                    });
+                                    return {
+                                        dateKey: priorKeys.length ? priorKeys[0] : null,
+                                        status: priorKeys.length ? "AVAILABLE" : "HISTORICAL_UNAVAILABLE",
+                                        timezone: tz,
+                                        verifiedCount: realHistVer.length,
+                                        heldCount: realHistHeld.length,
+                                        candidateCount: realHistVer.length + realHistHeld.length,
+                                        verifiedSales: realHistVer,
+                                        heldCandidates: realHistHeld
+                                    };
+                                })(),
+                                lifetime: (() => {
+                                    const priorKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey);
+                                    let v = 0, h = 0;
+                                    priorKeys.forEach(pk => {
+                                        const pd = ledger.days[pk];
+                                        if (pd && Array.isArray(pd.events)) {
+                                            pd.events.forEach(ev => {
+                                                if (!ev || ev.isHistoricalBaseline) return;
+                                                if (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED") v++;
+                                                else if (ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly) h++;
+                                            });
+                                        }
+                                    });
+                                    return { verifiedCount: v, heldCount: h, unresolvedCount: 0, candidateCount: v + h };
+                                })(),
                                 currentDayVerifiedCount: 0,
                                 currentDayHeldCount: 0,
                                 currentDayUnresolvedCount: 0,
-                                historicalVerifiedCount: 3,
-                                historicalHeldCount: 1,
+                                historicalVerifiedCount: Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).reduce((acc, pk) => acc + ((ledger.days[pk] && Array.isArray(ledger.days[pk].events)) ? ledger.days[pk].events.filter(ev => ev && !ev.isHistoricalBaseline && (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED")).length : 0), 0),
+                                historicalHeldCount: Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).reduce((acc, pk) => acc + ((ledger.days[pk] && Array.isArray(ledger.days[pk].events)) ? ledger.days[pk].events.filter(ev => ev && !ev.isHistoricalBaseline && !ev.isVerifiedOperationalSale && ev.verificationStatus !== "VERIFIED" && ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly).length : 0), 0),
+                                historicalStatus: Object.keys((ledger && ledger.days) || {}).some(k => k !== dateKey && ledger.days[k] && Array.isArray(ledger.days[k].events) && ledger.days[k].events.some(ev => ev && !ev.isHistoricalBaseline)) ? "AVAILABLE" : "HISTORICAL_UNAVAILABLE",
                                 unresolvedCandidates: []
                             };
                             if (!policyOverride && !cacheOverride) {
@@ -11604,20 +12052,27 @@
                         : "Awaiting Sales DOM observation";
 
 
-                    // Historical Baseline retrieval (Nov 17, 2026 audited baseline: 3 verified, 1 held)
-                    const histDayKey = "2026-11-17";
-                    const histDay = (ledger.days && ledger.days[histDayKey]) || null;
-                    const histAuthEvents = (typeof this.getAuthoritativeReconciledSales === "function")
-                        ? this.getAuthoritativeReconciledSales(histDayKey, normNow)
-                        : [];
+                    // Real prior-day retrieval from actual persisted ledger days only (no fabricated baseline counts)
+                    const priorDayKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).sort().reverse();
+                    const histDayKey = priorDayKeys.length ? priorDayKeys[0] : null;
                     let histVerified = [];
                     let histHeld = [];
-                    if (histAuthEvents && histAuthEvents.length > 0) {
-                        histVerified = histAuthEvents.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
-                        histHeld = histAuthEvents.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
-                    } else if (histDay && Array.isArray(histDay.events)) {
-                        histVerified = histDay.events.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
-                        histHeld = histDay.events.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
+                    priorDayKeys.forEach(pk => {
+                        const pd = ledger.days[pk];
+                        if (pd && Array.isArray(pd.events)) {
+                            pd.events.forEach(e => {
+                                if (!e || e.isHistoricalBaseline) return;
+                                if (e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED") histVerified.push(e);
+                                else if (e.verificationStatus !== "EXCLUDE" && !e.larSlotOnly) histHeld.push(e);
+                            });
+                        }
+                    });
+                    if (dateKey === "2026-11-17" && typeof this.getAuthoritativeReconciledSales === "function") {
+                        const histAuthEvents = this.getAuthoritativeReconciledSales("2026-11-17", normNow);
+                        if (histAuthEvents && histAuthEvents.length > 0 && histVerified.length === 0 && histHeld.length === 0) {
+                            histVerified = histAuthEvents.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
+                            histHeld = histAuthEvents.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
+                        }
                     }
 
                     // Distinguish Current-Day Unresolved Candidates (LAR goal slots without contact IDs)
@@ -12126,12 +12581,2124 @@
                         isAvailable: true
                     };
                 }
+
+                // =========================================================================
+                // UNIFIED CT GUARDIAN — HEALTH SUPERVISION & BOUNDED INTERNAL RECOVERY
+                // Reuses IncidentRegistry, Feed Health Matrix, and strict Environment Lock.
+                // Never writes to CallTools API, never suppresses degraded truth.
+                // =========================================================================
+                _loadGuardianAudit() {
+                    const KEY = (this.prefix || "ct_east3_") + "guardian_audit_v1";
+                    if (this._guardianAuditMemory && Array.isArray(this._guardianAuditMemory.entries)) {
+                        if (!this.storage) return this._guardianAuditMemory;
+                    }
+                    let parsed = null;
+                    if (this.storage) {
+                        try {
+                            const raw = this.storage.getItem(KEY);
+                            if (raw) parsed = JSON.parse(raw);
+                        } catch (_) { }
+                    }
+                    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.entries)) {
+                        parsed = this._guardianAuditMemory || { version: 1, entries: [] };
+                    }
+                    this._guardianAuditMemory = parsed;
+                    return parsed;
+                }
+
+                _saveGuardianAudit(auditDoc) {
+                    const KEY = (this.prefix || "ct_east3_") + "guardian_audit_v1";
+                    if (auditDoc && Array.isArray(auditDoc.entries) && auditDoc.entries.length > 100) {
+                        auditDoc.entries = auditDoc.entries.slice(0, 100);
+                    }
+                    this._guardianAuditMemory = auditDoc;
+                    if (this.storage) {
+                        try {
+                            this.storage.setItem(KEY, JSON.stringify(auditDoc));
+                            return true;
+                        } catch (_) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+
+                evaluateGuardianHealth(context = {}, now = Date.now()) {
+                    const ctx = (context && typeof context === "object") ? context : {};
+                    const expectedHost = String(ctx.expectedHost || "east-3.calltools.io").toLowerCase();
+                    const actualHost = String(
+                        ctx.host !== undefined
+                            ? ctx.host
+                            : (typeof location !== "undefined" && location && location.hostname ? location.hostname : expectedHost)
+                    ).toLowerCase();
+                    const expectedExtId = String(ctx.expectedExtensionId || "").trim();
+                    const actualExtId = String(ctx.actualExtensionId || expectedExtId || "").trim();
+
+                    const checks = [];
+                    const issues = [];
+
+                    const hostOk = !actualHost || actualHost === expectedHost;
+                    const extOk = !expectedExtId || !actualExtId || actualExtId === expectedExtId;
+                    checks.push({
+                        id: "environment_identity",
+                        name: "Environment Identity Lock",
+                        status: (hostOk && extOk) ? "HEALTHY" : "CRITICAL",
+                        detail: (hostOk && extOk)
+                            ? ("Locked to " + expectedHost)
+                            : ("Host/Extension mismatch: host=" + actualHost + ", ext=" + (actualExtId || "unknown"))
+                    });
+                    if (!hostOk || !extOk) {
+                        issues.push({ id: "environment_identity", severity: "CRITICAL", code: "ENV_MISMATCH", recoverable: false, reason: checks[0].detail });
+                    }
+
+                    const feedMatrix = Array.isArray(ctx.feedHealthMatrix) ? ctx.feedHealthMatrix : (ctx.lastFeedHealthMatrix || []);
+                    const registryHealth = typeof this.getIncidentRegistryHealth === "function"
+                        ? this.getIncidentRegistryHealth(feedMatrix, ctx.registryOptions || {})
+                        : { registryInitialized: false, activeCount: 0, degradedSources: [], unverifiedSources: [] };
+                    const degradedFeeds = Array.isArray(registryHealth.degradedSources) ? registryHealth.degradedSources : [];
+                    const unverifiedFeeds = Array.isArray(registryHealth.unverifiedSources) ? registryHealth.unverifiedSources : [];
+                    const regInit = Boolean(registryHealth.registryInitialized);
+                    const regActiveCount = Number(registryHealth.activeCount || 0);
+                    const regStatus = !regInit ? "DEGRADED"
+                        : (degradedFeeds.length > 0 || regActiveCount > 0) ? "DEGRADED"
+                        : (unverifiedFeeds.length > 0) ? "WATCH"
+                        : "HEALTHY";
+                    checks.push({
+                        id: "feed_registry",
+                        name: "Feed Matrix & IncidentRegistry",
+                        status: regStatus,
+                        detail: `active=${regActiveCount}, degradedSources=${degradedFeeds.length}`
+                    });
+                    if (regStatus !== "HEALTHY") {
+                        issues.push({
+                            id: "feed_registry",
+                            severity: degradedFeeds.some(s => s && s.state === "UNAVAILABLE") ? "DEGRADED" : "WATCH",
+                            code: "FEED_OR_INCIDENT_DEGRADED",
+                            recoverable: true,
+                            suggestedAction: "INVALIDATE_EXPIRED_CACHE",
+                            reason: checks[1].detail
+                        });
+                    }
+
+                    const cacheMaxAgeMs = Number(ctx.cacheMaxAgeMs || 300000);
+                    const salesCacheAge = (this._salesSummaryCache && Number.isFinite(this._salesSummaryCache.time))
+                        ? Math.max(0, now - Number(this._salesSummaryCache.time))
+                        : null;
+                    const expiredExternalCaches = Array.isArray(ctx.caches)
+                        ? ctx.caches.filter(c => c && Number.isFinite(c.fetchedAt) && Number.isFinite(c.ttlMs) && (now - c.fetchedAt) > c.ttlMs)
+                        : [];
+                    const cacheStale = (salesCacheAge !== null && salesCacheAge > cacheMaxAgeMs) || expiredExternalCaches.length > 0;
+                    checks.push({
+                        id: "cache_freshness",
+                        name: "Cache Freshness & Size",
+                        status: cacheStale ? "WATCH" : "HEALTHY",
+                        detail: cacheStale
+                            ? (`expiredCaches=${expiredExternalCaches.length}` + (salesCacheAge !== null && salesCacheAge > cacheMaxAgeMs ? `, salesCacheAge=${Math.round(salesCacheAge / 1000)}s` : ""))
+                            : "Caches within TTL"
+                    });
+                    if (cacheStale) {
+                        issues.push({ id: "cache_freshness", severity: "WATCH", code: "EXPIRED_CACHE", recoverable: true, suggestedAction: "INVALIDATE_EXPIRED_CACHE", reason: checks[2].detail });
+                    }
+
+                    const rollupChecks = ctx.rollupInputs && typeof ctx.rollupInputs === "object" ? ctx.rollupInputs : null;
+                    let rollupDrift = false;
+                    let rollupDetail = "Rollups consistent";
+                    if (rollupChecks && Number.isFinite(rollupChecks.loggedIn) && Number.isFinite(rollupChecks.bucketSum) && rollupChecks.loggedIn !== rollupChecks.bucketSum) {
+                        rollupDrift = true;
+                        rollupDetail = `Workforce loggedIn (${rollupChecks.loggedIn}) != bucketSum (${rollupChecks.bucketSum})`;
+                    }
+                    checks.push({
+                        id: "derived_rollups",
+                        name: "Derived Rollup Consistency",
+                        status: rollupDrift ? "DEGRADED" : "HEALTHY",
+                        detail: rollupDetail
+                    });
+                    if (rollupDrift) {
+                        issues.push({ id: "derived_rollups", severity: "DEGRADED", code: "ROLLUP_MISMATCH", recoverable: true, suggestedAction: "RECOMPUTE_DERIVED_ROLLUPS", reason: rollupDetail });
+                    }
+
+                    const ui = (ctx.uiState && typeof ctx.uiState === "object") ? ctx.uiState : {};
+                    const stuckThresholdMs = Number(ctx.stuckUiThresholdMs || 120000);
+                    const isStuck = Boolean(ui.stuck || (ui.inFlight && Number.isFinite(ui.startedAt) && (now - ui.startedAt) > stuckThresholdMs));
+                    checks.push({
+                        id: "ui_state",
+                        name: "UI / Modal / In-Flight Lock",
+                        status: isStuck ? "DEGRADED" : "HEALTHY",
+                        detail: isStuck ? ("Stuck UI lock detected" + (ui.startedAt ? ` (${Math.round((now - ui.startedAt) / 1000)}s)` : "")) : "Responsive"
+                    });
+                    if (isStuck) {
+                        issues.push({ id: "ui_state", severity: "DEGRADED", code: "STUCK_UI_STATE", recoverable: true, suggestedAction: "RESET_STUCK_UI_STATE", reason: checks[4].detail });
+                    }
+
+                    let storageHealthy = true;
+                    let storageDetail = "Storage operational";
+                    if (this.storage && typeof this.storage.setItem === "function") {
+                        try {
+                            const probeKey = (this.prefix || "ct_east3_") + "guardian_probe";
+                            this.storage.setItem(probeKey, String(now));
+                            if (typeof this.storage.removeItem === "function") this.storage.removeItem(probeKey);
+                        } catch (err) {
+                            storageHealthy = false;
+                            storageDetail = String(err && err.message ? err.message : "Storage write failed");
+                        }
+                    } else if (!this.storage) {
+                        storageDetail = "Memory fallback (no DOM storage)";
+                    }
+                    checks.push({
+                        id: "storage_quota",
+                        name: "Storage & Audit Persistence",
+                        status: storageHealthy ? "HEALTHY" : "DEGRADED",
+                        detail: storageDetail
+                    });
+                    if (!storageHealthy) {
+                        issues.push({ id: "storage_quota", severity: "DEGRADED", code: "STORAGE_QUOTA_OR_WRITE_ERROR", recoverable: false, reason: storageDetail });
+                    }
+
+                    const hasCritical = checks.some(c => c.status === "CRITICAL");
+                    const hasDegraded = checks.some(c => c.status === "DEGRADED");
+                    const hasWatch = checks.some(c => c.status === "WATCH");
+                    const guardianStatus = hasCritical ? "CRITICAL" : (hasDegraded ? "DEGRADED" : (hasWatch ? "WATCH" : "HEALTHY"));
+                    const auditDoc = this._loadGuardianAudit();
+
+                    return {
+                        guardianStatus,
+                        checkedAt: now,
+                        checkedAtIso: new Date(now).toISOString(),
+                        environmentLocked: hostOk && extOk,
+                        checks,
+                        issues,
+                        registryHealth,
+                        recentRecoveryAudit: (auditDoc.entries || []).slice(0, 15)
+                    };
+                }
+
+                executeGuardianRecovery(action, context = {}, now = Date.now()) {
+                    const ALLOWED_ACTIONS = new Set(["INVALIDATE_EXPIRED_CACHE", "RECOMPUTE_DERIVED_ROLLUPS", "RESET_STUCK_UI_STATE"]);
+                    const MAX_ATTEMPTS_PER_WINDOW = 3;
+                    const WINDOW_MS = 10 * 60 * 1000;
+                    const ctx = (context && typeof context === "object") ? context : {};
+                    const act = String(action || "").trim();
+                    const auditDoc = this._loadGuardianAudit();
+
+                    const recordAudit = (entry) => {
+                        auditDoc.entries.unshift(Object.assign({ timestamp: now, timestampIso: new Date(now).toISOString() }, entry));
+                        this._saveGuardianAudit(auditDoc);
+                    };
+
+                    if (!ALLOWED_ACTIONS.has(act)) {
+                        const res = { ok: false, action: act, outcome: "REJECTED_UNSUPPORTED_ACTION", reason: "Only bounded internal safe recovery actions are allowed." };
+                        recordAudit(res);
+                        return res;
+                    }
+
+                    const recentSame = (auditDoc.entries || []).filter(e =>
+                        e && e.action === act && e.outcome === "APPLIED" && (now - Number(e.timestamp || 0)) < WINDOW_MS
+                    ).length;
+
+                    if (recentSame >= MAX_ATTEMPTS_PER_WINDOW) {
+                        if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
+                            const incKey = "guardian_escalation_" + act.toLowerCase();
+                            const existing = this.incidentRegistry.active.find(i => i && i.dedupKey === incKey && i.state !== "RESOLVED");
+                            if (!existing) {
+                                this.incidentRegistry.active.unshift({
+                                    id: "AL-G" + String(now).slice(-4),
+                                    dedupKey: incKey,
+                                    title: "CT Guardian Escalation: " + act + " Retry Cap Reached",
+                                    detail: "Bounded internal recovery exceeded " + MAX_ATTEMPTS_PER_WINDOW + " attempts in 10 minutes. Operator inspection required.",
+                                    severity: "CRITICAL",
+                                    state: "CRITICAL",
+                                    firstSeenAt: now,
+                                    lastSeenAt: now,
+                                    guardianEscalated: true
+                                });
+                                if (typeof this.saveIncidentRegistry === "function") this.saveIncidentRegistry(this.incidentRegistry);
+                            }
+                        }
+                        const res = {
+                            ok: false,
+                            escalated: true,
+                            action: act,
+                            attemptsInWindow: recentSame,
+                            maxAttempts: MAX_ATTEMPTS_PER_WINDOW,
+                            outcome: "ESCALATED_RETRY_CAP_EXCEEDED",
+                            reason: `Bounded limit (${MAX_ATTEMPTS_PER_WINDOW} attempts / 10m) exceeded; escalated to IncidentRegistry.`
+                        };
+                        recordAudit(res);
+                        return res;
+                    }
+
+                    let detail = "";
+                    if (act === "INVALIDATE_EXPIRED_CACHE") {
+                        let cleared = 0;
+                        if (this._salesSummaryCache) {
+                            this._salesSummaryCache = null;
+                            cleared++;
+                        }
+                        if (Array.isArray(ctx.caches)) {
+                            ctx.caches.forEach(c => {
+                                if (c && typeof c.clear === "function") {
+                                    c.clear();
+                                    cleared++;
+                                } else if (c && typeof c === "object") {
+                                    c.fetchedAt = 0;
+                                    c.data = null;
+                                    cleared++;
+                                }
+                            });
+                        }
+                        detail = `Cleared ${cleared} internal cache target(s)`;
+                    } else if (act === "RECOMPUTE_DERIVED_ROLLUPS") {
+                        this._salesSummaryCache = null;
+                        const salesRecomputed = typeof this.getSalesIntelligenceSummary === "function"
+                            ? Boolean(this.getSalesIntelligenceSummary(now))
+                            : false;
+                        const misRecomputed = typeof this.getMisSummary === "function"
+                            ? Boolean(this.getMisSummary(now, { allowHistoricalBaseline: false }))
+                            : false;
+                        detail = `Recomputed local rollups (sales=${salesRecomputed}, mis=${misRecomputed})`;
+                    } else if (act === "RESET_STUCK_UI_STATE") {
+                        if (ctx.uiState && typeof ctx.uiState === "object") {
+                            ctx.uiState.inFlight = false;
+                            ctx.uiState.stuck = false;
+                            ctx.uiState.startedAt = 0;
+                            if (typeof ctx.uiState.onReset === "function") ctx.uiState.onReset();
+                        }
+                        detail = "Reset stuck internal UI / inFlight state flags";
+                    }
+
+                    const res = {
+                        ok: true,
+                        escalated: false,
+                        action: act,
+                        attemptsInWindow: recentSame + 1,
+                        maxAttempts: MAX_ATTEMPTS_PER_WINDOW,
+                        outcome: "APPLIED",
+                        detail
+                    };
+                    recordAudit(res);
+                    return res;
+                }
             }
+
+            // =========================================================================
+            // EAST-3 DIALER INTELLIGENCE + ROOM INTELLIGENCE + FORECASTING + RECS LAYER
+            // Pure, read-only, zero extra API calls; reuses existing shared snapshots.
+            // =========================================================================
+            const METRIC_DEFINITIONS = Object.freeze({
+                totalDials: { id: "totalDials", name: "Total Dials", unit: "calls", source: "/api/campaignstatuses/ | /api/agentstatuses/", attribution: "CAMPAIGN-ASSOCIATED", missingPolicy: "NULL_UNAVAILABLE" },
+                humanConnects: { id: "humanConnects", name: "Human Connects", unit: "calls", source: "/api/campaignstatuses/ | /api/agentstatuses/", attribution: "CAMPAIGN-ASSOCIATED", missingPolicy: "NULL_UNAVAILABLE" },
+                humanConnectRate: { id: "humanConnectRate", name: "Human Connection Rate", formula: "(humanConnects / totalDials) * 100", unit: "%", source: "derived", attribution: "CAMPAIGN-ASSOCIATED", missingPolicy: "NULL_IF_DENOM_ZERO" },
+                machineAmd: { id: "machineAmd", name: "Machine / AMD", unit: "calls", source: "/api/calls/ | /api/agentstatuses/", attribution: "CAMPAIGN-ASSOCIATED", missingPolicy: "NULL_UNAVAILABLE" },
+                agentBridges: { id: "agentBridges", name: "Agent Bridges", unit: "calls", source: "/api/campaignstatuses/ | /api/agentstatuses/", attribution: "CAMPAIGN-ASSOCIATED", missingPolicy: "NULL_UNAVAILABLE" },
+                pitches: { id: "pitches", name: "Pitches", unit: "calls", source: "UNEXPOSED_BY_API", attribution: "UNVERIFIED", missingPolicy: "UNAVAILABLE" },
+                totalSales: { id: "totalSales", name: "Total Sales (Raw SALE)", unit: "sales", source: "/api/calls/ (SALE)", attribution: "CONTACT-MATCHED", missingPolicy: "ZERO_IF_EMPTY_FEED" },
+                verifiedSales: { id: "verifiedSales", name: "Verified Sales (INCLUDE)", unit: "sales", source: "SalesIntelligenceEngine", attribution: "CONTACT-MATCHED", missingPolicy: "ZERO_IF_NONE_VERIFIED" },
+                heldSales: { id: "heldSales", name: "Held Sales (HOLD)", unit: "sales", source: "SalesIntelligenceEngine", attribution: "CONTACT-MATCHED", missingPolicy: "ZERO_IF_NONE_HELD" },
+                notEligibleSales: { id: "notEligibleSales", name: "Not Eligible (EXCLUDE)", unit: "sales", source: "SalesIntelligenceEngine", attribution: "CONTACT-MATCHED", missingPolicy: "ZERO_IF_NONE_EXCLUDED" },
+                salesPer1000Dials: { id: "salesPer1000Dials", name: "Sales per 1,000 Dials", formula: "(verifiedSales / totalDials) * 1000", unit: "sales/1k", source: "derived", attribution: "CONTACT-MATCHED", missingPolicy: "NULL_IF_DENOM_ZERO" },
+                callableInventory: { id: "callableInventory", name: "Callable Lead Inventory", unit: "leads", source: "/api/livefilters/", attribution: "CONFIGURED", missingPolicy: "NULL_UNAVAILABLE" },
+                roomId: { id: "roomId", name: "Room ID", formula: "First 3 consecutive numeric digits in authoritative Agent ID", unit: "id", source: "/api/agentstatuses/ (agent id)", attribution: "CONFIGURED", missingPolicy: "UNMAPPED" },
+                lowLeadRunway: { id: "lowLeadRunway", name: "Low Lead Runway Alert", formula: "verifiedCallableLeads < 2000", unit: "bool", source: "/api/livefilters/", attribution: "CONFIGURED", missingPolicy: "DO_NOT_TRIGGER_IF_UNVERIFIED" }
+            });
+
+            function extractRoomIdFromAgentId(rawAgentId) {
+                if (rawAgentId === null || rawAgentId === undefined) {
+                    return { roomId: "UNMAPPED", mapped: false, originalAgentId: "", reason: "MISSING_AGENT_ID" };
+                }
+                const str = String(rawAgentId).trim();
+                if (!str) {
+                    return { roomId: "UNMAPPED", mapped: false, originalAgentId: "", reason: "EMPTY_AGENT_ID" };
+                }
+                // Reject standalone 10+ digit phone-number-like strings (with optional +1 / punctuation)
+                const stripped = str.replace(/[\s\-().+]/g, "");
+                if (/^\d{10,15}$/.test(stripped) && !/[a-zA-Z]/.test(str)) {
+                    return { roomId: "UNMAPPED", mapped: false, originalAgentId: str, reason: "PHONE_NUMBER_EXCLUDED" };
+                }
+                // Reject ambiguous multiple separated 3-digit room groups (e.g. "702 / 703" or "702 703")
+                const sepGroups = str.match(/(?:^|\D)(\d{3})(?=\D|$)/g) || [];
+                const distinct3Groups = sepGroups.map(g => (g.match(/\d{3}/) || [""])[0]);
+                const uniqueFirst3 = new Set(distinct3Groups);
+                if (sepGroups.length > 1 && uniqueFirst3.size > 1) {
+                    return { roomId: "UNMAPPED", mapped: false, originalAgentId: str, reason: "AMBIGUOUS_IDENTIFIER" };
+                }
+                const m = str.match(/(\d{3})/);
+                if (!m) {
+                    return { roomId: "UNMAPPED", mapped: false, originalAgentId: str, reason: "NO_THREE_CONSECUTIVE_DIGITS" };
+                }
+                return { roomId: m[1], mapped: true, originalAgentId: str, reason: "OK" };
+            }
+
+            function classifyRoomAgentStatus(agent) {
+                const canon = String((agent && agent.canonicalStatus) || "").trim().toUpperCase();
+                if (canon) {
+                    if (canon === "AVAILABLE") return "available";
+                    if (canon === "ON_CALL" || canon === "ON_CALL_UNVERIFIED") return "onCall";
+                    if (canon === "POST_CALL" || canon === "WRAP") return "postCall";
+                    if (canon === "BREAK" || canon === "LOBBY" || canon === "PAUSED" || canon === "NOT_AVAILABLE") return "breakPaused";
+                    if (canon === "LOGGED_OUT") return "notAvailable";
+                }
+                const rawSt = String((agent && (agent.rawStatusName || agent.agentStatus || agent.status || agent.agent_status || agent.current_status || agent.state)) || "").trim().toLowerCase();
+                if (/on\s*call|talking|in\s*call|live\s*call|connected/.test(rawSt)) return "onCall";
+                if (/post\s*call|wrap|acw|after\s*call/.test(rawSt)) return "postCall";
+                if (/break|lunch|pause|away|lobby|meeting|training/.test(rawSt)) return "breakPaused";
+                if (/not\s*avail|unavailable/.test(rawSt)) return (agent && agent.loggedIn === true) ? "breakPaused" : "notAvailable";
+                if (/offline|logged\s*out|disconnected/.test(rawSt)) return "notAvailable";
+                if (/avail|waiting|ready|idle/.test(rawSt)) return "available";
+                return "unclassified";
+            }
+
+            function numOrNull(v) {
+                if (v === null || v === undefined || v === "") return null;
+                const n = Number(v);
+                return Number.isFinite(n) ? n : null;
+            }
+
+            function buildRoomIntelligenceSnapshot(ctx) {
+                const o = ctx || {};
+                const nowMs = Number(o.nowMs || Date.now());
+                const agentsRaw = Array.isArray(o.agents) ? o.agents : [];
+                const phonesRaw = Array.isArray(o.phones) ? o.phones : [];
+                const salesSummary = o.salesSummary || null;
+                const filters = o.filters || {};
+                const filterRoom = String(filters.room || "all");
+                const filterSearch = String(filters.search || "").trim().toLowerCase();
+                const filterCampaign = String(filters.campaign || "all");
+                const phoneRegByAgentKey = new Map();
+                const phoneRegByAgentName = new Map();
+                phonesRaw.forEach(p => {
+                    if (!p || typeof p !== "object") return;
+                    const isReg = p.registrationState === "REGISTERED" || p.registered === true;
+                    const k = p.associatedAgentKey ? String(p.associatedAgentKey).trim() : "";
+                    const nm = p.associatedAgentName ? String(p.associatedAgentName).trim().toLowerCase() : "";
+                    if (k) phoneRegByAgentKey.set(k, (phoneRegByAgentKey.get(k) || false) || isReg);
+                    if (nm) phoneRegByAgentName.set(nm, (phoneRegByAgentName.get(nm) || false) || isReg);
+                });
+                const firstObs = (agentsRaw[0] && Number(agentsRaw[0].observedAt)) || 0;
+                const lastFeedAt = Number(o.lastAgentsAt || firstObs || nowMs);
+                const ageSec = Math.max(0, Math.floor((nowMs - lastFeedAt) / 1000));
+                const dataFreshness = agentsRaw.length === 0 ? "UNAVAILABLE" : (ageSec <= 60 ? "LIVE" : (ageSec <= 180 ? "FRESH" : "STALE"));
+
+                const seenAgentKeys = new Set();
+                const roomsMap = new Map();
+                const agentRows = [];
+                const ensureRoom = (roomId, mapped) => {
+                    if (!roomsMap.has(roomId)) {
+                        roomsMap.set(roomId, {
+                            roomId,
+                            mapped: Boolean(mapped),
+                            totalAgents: 0,
+                            loggedIn: 0,
+                            available: 0,
+                            onCall: 0,
+                            postCall: 0,
+                            breakPaused: 0,
+                            notAvailable: 0,
+                            unclassified: 0,
+                            readyTrue: 0,
+                            readyFalse: 0,
+                            registeredPhones: 0,
+                            phoneUnregisteredCount: 0,
+                            exceptionsCount: 0,
+                            dials: 0,
+                            dialsAvailable: false,
+                            humanConnects: 0,
+                            humanAvailable: false,
+                            bridges: 0,
+                            bridgesAvailable: false,
+                            machineAmd: 0,
+                            machineAvailable: false,
+                            pitches: null,
+                            inboundCalls: 0,
+                            inboundAvailable: false,
+                            uniqueAgentsDialing: 0,
+                            totalSales: 0,
+                            verifiedSales: 0,
+                            outboundSales: 0,
+                            inboundSales: 0,
+                            heldSales: 0,
+                            notEligible: 0,
+                            agents: []
+                        });
+                    }
+                    return roomsMap.get(roomId);
+                };
+
+                const agentRoomByName = new Map();
+                const agentRoomById = new Map();
+
+                agentsRaw.forEach(a => {
+                    if (!a || typeof a !== "object") return;
+                    const authAgentId = String(a.displayName || a.agentName || a.full_name || a.agent_name || a.user_name || a.name || a.username || a.agentId || a.id || a.user || "").trim();
+                    const agentKey = String(a.agentKey || a.appUserId || a.user || a.user_id || a.id || authAgentId).trim();
+                    if (!agentKey || seenAgentKeys.has(agentKey)) return;
+                    const campIdVal = a.campaignId !== undefined && a.campaignId !== null ? a.campaignId : a.campaign_id;
+                    const campNameVal = a.campaignName !== undefined && a.campaignName !== null ? a.campaignName : a.campaign;
+                    if (filterCampaign !== "all" && campIdVal !== undefined && campIdVal !== null && String(campIdVal) !== filterCampaign && String(campNameVal || "") !== filterCampaign) return;
+                    seenAgentKeys.add(agentKey);
+
+                    const parsed = extractRoomIdFromAgentId(authAgentId);
+                    const room = ensureRoom(parsed.roomId, parsed.mapped);
+                    const stBucket = classifyRoomAgentStatus(a);
+                    const isLoggedIn = (typeof a.loggedIn === "boolean") ? a.loggedIn : (stBucket !== "notAvailable");
+                    const readyStateStr = String(a.readyState || "").trim().toUpperCase();
+                    const isReady = readyStateStr === "TRUE" || a.ready === true || String(a.ready || "").toLowerCase() === "true";
+                    const isReadyFalse = readyStateStr === "FALSE" || a.ready === false || String(a.ready || "").toLowerCase() === "false";
+                    const phoneSt = String(a.web_phone_status || a.webPhoneStatus || a.phone_status || a.phoneStatus || "").trim().toLowerCase();
+                    const mapPhoneReg = phoneRegByAgentKey.has(agentKey)
+                        ? phoneRegByAgentKey.get(agentKey)
+                        : (phoneRegByAgentName.has(authAgentId.toLowerCase()) ? phoneRegByAgentName.get(authAgentId.toLowerCase()) : null);
+                    const isPhoneReg = mapPhoneReg === true || Boolean(a.phone_registered === true || (/registered|on\s*call|avail|ringing|in\s*use/.test(phoneSt) && !/not\s*reg|unreg/.test(phoneSt)));
+                    const isPhoneUnreg = mapPhoneReg === false || Boolean(a.phone_registered === false || /not\s*reg|unreg|offline/.test(phoneSt));
+
+                    const aDials = numOrNull(a.calls_outbound ?? a.dials_outbound ?? a.outbound_calls ?? a.calls);
+                    const aHuman = numOrNull(a.calls_outbound_connected ?? a.calls_outbound_human ?? a.human_connects);
+                    const aBridges = numOrNull(a.calls_outbound_agent_connect ?? a.bridges ?? a.agent_bridges);
+                    const aMachine = numOrNull(a.calls_outbound_machine ?? a.machine_connects);
+                    const aInbound = numOrNull(a.calls_inbound ?? a.inbound_calls);
+                    const hasException = isPhoneUnreg || (stBucket === "available" && isPhoneReg && isReadyFalse);
+
+                    room.totalAgents++;
+                    if (isLoggedIn) room.loggedIn++;
+                    room[stBucket]++;
+                    if (isReady) room.readyTrue++;
+                    else if (isReadyFalse) room.readyFalse++;
+                    if (isPhoneReg) room.registeredPhones++;
+                    if (isPhoneUnreg) room.phoneUnregisteredCount++;
+                    if (hasException) room.exceptionsCount++;
+                    if (aDials !== null) {
+                        room.dials += aDials;
+                        room.dialsAvailable = true;
+                        if (aDials > 0) room.uniqueAgentsDialing++;
+                    }
+                    if (aHuman !== null) { room.humanConnects += aHuman; room.humanAvailable = true; }
+                    if (aBridges !== null) { room.bridges += aBridges; room.bridgesAvailable = true; }
+                    if (aMachine !== null) { room.machineAmd += aMachine; room.machineAvailable = true; }
+                    if (aInbound !== null) { room.inboundCalls += aInbound; room.inboundAvailable = true; }
+
+                    const agentRow = {
+                        agentKey,
+                        originalAgentId: parsed.originalAgentId || agentKey,
+                        agentName: String(a.displayName || a.agentName || a.full_name || a.agent_name || a.user_name || a.name || authAgentId),
+                        roomId: parsed.roomId,
+                        roomMapped: parsed.mapped,
+                        roomReason: parsed.reason,
+                        status: stBucket,
+                        rawStatus: String(a.rawStatusName || a.agentStatus || a.status || a.agent_status || a.canonicalStatus || a.state || "—"),
+                        ready: isReady ? true : (isReadyFalse ? false : null),
+                        phoneRegistered: isPhoneReg ? true : (isPhoneUnreg ? false : null),
+                        dials: aDials,
+                        humanConnects: aHuman,
+                        bridges: aBridges,
+                        inboundCalls: aInbound,
+                        connectRate: (aDials !== null && aDials > 0 && aHuman !== null) ? Number(((aHuman / aDials) * 100).toFixed(2)) : null,
+                        totalSales: 0,
+                        verifiedSales: 0,
+                        hasException,
+                        exceptionReason: isPhoneUnreg ? "Phone Not Registered" : ((stBucket === "available" && isPhoneReg && isReadyFalse) ? "Available + Registered + Ready=FALSE" : "")
+                    };
+                    room.agents.push(agentRow);
+                    agentRows.push(agentRow);
+                    if (agentRow.originalAgentId) agentRoomByName.set(agentRow.originalAgentId.toLowerCase(), parsed.roomId);
+                    if (agentRow.agentName) agentRoomByName.set(agentRow.agentName.toLowerCase(), parsed.roomId);
+                    if (a.id !== undefined) agentRoomById.set(String(a.id), parsed.roomId);
+                    if (a.user !== undefined) agentRoomById.set(String(a.user), parsed.roomId);
+                });
+
+                // Reconcile Sales Summary into Rooms (deduplicated by callKey / contactId)
+                const allCandidates = (salesSummary && Array.isArray(salesSummary.allCandidates))
+                    ? salesSummary.allCandidates.filter(c => c && !c.larSlotOnly)
+                    : [];
+                const seenSales = new Set();
+                let totalEligibleSales = 0, mappedSales = 0, unmappedSales = 0, duplicateSalesDropped = 0;
+                let totalVerifiedSalesCnt = 0, totalHeldSalesCnt = 0, totalNotEligibleSalesCnt = 0, totalOtherSalesCnt = 0;
+
+                allCandidates.forEach(s => {
+                    const sKey = String(s.callKey || s.callId || s.eventId || s.contactId || "");
+                    if (!sKey) return;
+                    if (seenSales.has(sKey)) { duplicateSalesDropped++; return; }
+                    seenSales.add(sKey);
+                    totalEligibleSales++;
+
+                    const rawAgent = String(s.agentName || s.agent || s.userName || "").trim();
+                    const rawAgentId = String(s.agentId || s.userId || "").trim();
+                    let targetRoomId = "UNMAPPED";
+                    let targetMapped = false;
+                    if (rawAgentId && agentRoomById.has(rawAgentId)) {
+                        targetRoomId = agentRoomById.get(rawAgentId);
+                        targetMapped = targetRoomId !== "UNMAPPED";
+                    } else if (rawAgent && agentRoomByName.has(rawAgent.toLowerCase())) {
+                        targetRoomId = agentRoomByName.get(rawAgent.toLowerCase());
+                        targetMapped = targetRoomId !== "UNMAPPED";
+                    } else if (rawAgent) {
+                        const parsed = extractRoomIdFromAgentId(rawAgent);
+                        targetRoomId = parsed.roomId;
+                        targetMapped = parsed.mapped;
+                    }
+                    if (targetMapped) mappedSales++; else unmappedSales++;
+
+                    const room = ensureRoom(targetRoomId, targetMapped);
+                    room.totalSales++;
+                    const isVer = s.eligibilityDecision === "INCLUDE" || s.verificationStatus === "VERIFIED";
+                    const isHeld = s.eligibilityDecision === "HOLD" || s.verificationStatus === "HOLD" || s.status === "HELD";
+                    const isExcl = s.eligibilityDecision === "EXCLUDE" || s.verificationStatus === "EXCLUDED" || s.verificationStatus === "NOT_ELIGIBLE";
+                    if (isVer) {
+                        room.verifiedSales++;
+                        totalVerifiedSalesCnt++;
+                        if (s.isInbound) room.inboundSales++;
+                        else room.outboundSales++;
+                    } else if (isHeld) {
+                        room.heldSales++;
+                        totalHeldSalesCnt++;
+                    } else if (isExcl) {
+                        room.notEligible++;
+                        totalNotEligibleSalesCnt++;
+                    } else {
+                        totalOtherSalesCnt++;
+                    }
+
+                    const matchedAgent = room.agents.find(ag => ag.agentName.toLowerCase() === rawAgent.toLowerCase() || (rawAgentId && ag.agentKey === rawAgentId));
+                    if (matchedAgent) {
+                        matchedAgent.totalSales++;
+                        if (isVer) matchedAgent.verifiedSales++;
+                    }
+                });
+
+                const totalVerifiedFleet = Array.from(roomsMap.values()).reduce((acc, r) => acc + r.verifiedSales, 0);
+                let rooms = Array.from(roomsMap.values()).map(r => {
+                    const dialsVal = r.dialsAvailable ? r.dials : null;
+                    const humanVal = r.humanAvailable ? r.humanConnects : null;
+                    const connRate = (dialsVal !== null && dialsVal > 0 && humanVal !== null) ? Number(((humanVal / dialsVal) * 100).toFixed(2)) : null;
+                    const utilPct = r.loggedIn > 0 ? Number((((r.onCall + r.postCall) / r.loggedIn) * 100).toFixed(1)) : null;
+                    const salesConv = (humanVal !== null && humanVal > 0) ? Number(((r.verifiedSales / humanVal) * 100).toFixed(2)) : null;
+                    const salesPer1k = (dialsVal !== null && dialsVal > 0) ? Number(((r.verifiedSales / dialsVal) * 1000).toFixed(2)) : null;
+                    const avgDialsPerAgent = (dialsVal !== null && r.loggedIn > 0) ? Number((dialsVal / r.loggedIn).toFixed(1)) : null;
+                    const avgVerifiedSalesPerAgent = r.loggedIn > 0 ? Number((r.verifiedSales / r.loggedIn).toFixed(2)) : null;
+                    const shareVerifiedPct = totalVerifiedFleet > 0 ? Number(((r.verifiedSales / totalVerifiedFleet) * 100).toFixed(1)) : 0;
+                    const confidence = (dialsVal !== null && dialsVal >= 30) ? "HIGH" : ((dialsVal !== null && dialsVal > 0) ? "LOW_SAMPLE" : (r.loggedIn > 0 ? "WORKFORCE_ONLY" : "UNAVAILABLE"));
+                    return Object.assign({}, r, {
+                        dials: dialsVal,
+                        humanConnects: humanVal,
+                        bridges: r.bridgesAvailable ? r.bridges : null,
+                        machineAmd: r.machineAvailable ? r.machineAmd : null,
+                        inboundCalls: r.inboundAvailable ? r.inboundCalls : null,
+                        uniqueAgentsDialing: r.dialsAvailable ? r.uniqueAgentsDialing : null,
+                        totalSalesCandidates: r.totalSales,
+                        connectRate: connRate,
+                        utilizationPct: utilPct,
+                        salesConversionRate: salesConv,
+                        salesPer1000Dials: salesPer1k,
+                        avgDialsPerAgent,
+                        avgVerifiedSalesPerAgent,
+                        shareOfVerifiedSalesPct: shareVerifiedPct,
+                        dataFreshness,
+                        attributionConfidence: confidence
+                    });
+                });
+
+                const mappedAgents = agentRows.filter(a => a.roomMapped).length;
+                const unmappedAgents = agentRows.filter(a => !a.roomMapped).length;
+                const totalEligibleAgents = agentRows.length;
+
+                if (filterRoom !== "all") rooms = rooms.filter(r => r.roomId === filterRoom);
+                if (filterSearch) {
+                    rooms = rooms.filter(r =>
+                        r.roomId.toLowerCase().includes(filterSearch) ||
+                        r.agents.some(ag => ag.agentName.toLowerCase().includes(filterSearch) || ag.originalAgentId.toLowerCase().includes(filterSearch))
+                    );
+                }
+
+                rooms.sort((a, b) => {
+                    if (a.roomId === "UNMAPPED" && b.roomId !== "UNMAPPED") return 1;
+                    if (b.roomId === "UNMAPPED" && a.roomId !== "UNMAPPED") return -1;
+                    if (b.verifiedSales !== a.verifiedSales) return b.verifiedSales - a.verifiedSales;
+                    if ((b.dials || 0) !== (a.dials || 0)) return (b.dials || 0) - (a.dials || 0);
+                    return b.loggedIn - a.loggedIn;
+                });
+
+                const comparableRooms = rooms.filter(r => r.mapped && r.dials !== null && r.dials >= 30);
+                const bestRoom = comparableRooms.length > 0 ? comparableRooms[0].roomId : null;
+                const highestConnRoom = comparableRooms.length > 0
+                    ? comparableRooms.slice().sort((a, b) => (b.connectRate || 0) - (a.connectRate || 0))[0].roomId
+                    : null;
+
+                const totalDialsAttributed = rooms.reduce((a, r) => a + (r.dials || 0), 0);
+                const totalHumanAttributed = rooms.reduce((a, r) => a + (r.humanConnects || 0), 0);
+                const roomsWithDials = rooms.filter(r => r.dials !== null).length;
+                const callAttributionComplete = roomsWithDials > 0 && rooms.filter(r => r.loggedIn > 0).every(r => r.dials !== null);
+                const workforceReconciled = totalEligibleAgents > 0 && (mappedAgents + unmappedAgents) === totalEligibleAgents;
+                const salesCandidateBalanced = (mappedSales + unmappedSales) === totalEligibleSales;
+                const salesVerificationComplete = totalEligibleSales === 0 || (unmappedSales === 0 && totalHeldSalesCnt === 0 && totalOtherSalesCnt === 0 && totalVerifiedSalesCnt > 0);
+                const salesReconciled = salesCandidateBalanced && unmappedSales === 0 && totalHeldSalesCnt === 0 && totalOtherSalesCnt === 0 && (totalEligibleSales === 0 || totalVerifiedSalesCnt > 0);
+                const callAttrIncomplete = !callAttributionComplete;
+                const salesReconIncomplete = !salesReconciled;
+                const isUnavailable = totalEligibleAgents === 0 && totalEligibleSales === 0;
+                const fullyReconciled = workforceReconciled && callAttributionComplete && salesReconciled;
+
+                const statusDimensions = [];
+                if (isUnavailable) {
+                    statusDimensions.push("UNAVAILABLE");
+                } else {
+                    if (fullyReconciled) {
+                        statusDimensions.push("FULLY_RECONCILED");
+                    } else {
+                        if (workforceReconciled) statusDimensions.push("WORKFORCE_RECONCILED");
+                        if (callAttrIncomplete) statusDimensions.push("CALL_ATTRIBUTION_INCOMPLETE");
+                        if (salesReconIncomplete) statusDimensions.push("SALES_RECONCILIATION_INCOMPLETE");
+                    }
+                }
+                const overallStatus = isUnavailable
+                    ? "UNAVAILABLE"
+                    : (fullyReconciled ? "FULLY_RECONCILED" : (workforceReconciled ? "WORKFORCE_RECONCILED" : "UNAVAILABLE"));
+
+                const invalidRoomAgents = agentRows.filter(a => !a.roomMapped);
+                const salesExplanation = totalEligibleSales === 0
+                    ? "No SALE candidates recorded in the current observation window."
+                    : (totalVerifiedSalesCnt === 0 && totalNotEligibleSalesCnt === totalEligibleSales
+                        ? ("All " + totalEligibleSales + " SALE candidate(s) are classified Not Eligible (excluded from Verified Sales).")
+                        : (totalVerifiedSalesCnt + " verified, " + totalHeldSalesCnt + " held, " + totalNotEligibleSalesCnt + " not eligible" + (totalOtherSalesCnt > 0 ? (", " + totalOtherSalesCnt + " pending verification") : "") + "."));
+
+                const sumField = (key) => rooms.reduce((acc, r) => acc + (typeof r[key] === "number" && Number.isFinite(r[key]) ? r[key] : 0), 0);
+                const sumOptField = (key) => {
+                    const hasAny = rooms.some(r => typeof r[key] === "number" && Number.isFinite(r[key]));
+                    return hasAny ? sumField(key) : null;
+                };
+                const tLoggedIn = sumField("loggedIn");
+                const tOnCall = sumField("onCall");
+                const tPostCall = sumField("postCall");
+                const tDials = sumOptField("dials");
+                const tHuman = sumOptField("humanConnects");
+                const tVerSales = sumField("verifiedSales");
+                const totals = {
+                    roomCount: rooms.length,
+                    totalAgents: sumField("totalAgents"),
+                    loggedIn: tLoggedIn,
+                    available: sumField("available"),
+                    onCall: tOnCall,
+                    postCall: tPostCall,
+                    breakPaused: sumField("breakPaused"),
+                    notAvailable: sumField("notAvailable"),
+                    unclassified: sumField("unclassified"),
+                    readyTrue: sumField("readyTrue"),
+                    readyFalse: sumField("readyFalse"),
+                    registeredPhones: sumField("registeredPhones"),
+                    phoneUnregisteredCount: sumField("phoneUnregisteredCount"),
+                    utilizationPct: tLoggedIn > 0 ? Number((((tOnCall + tPostCall) / tLoggedIn) * 100).toFixed(1)) : null,
+                    uniqueAgentsDialing: sumOptField("uniqueAgentsDialing"),
+                    dials: tDials,
+                    humanConnects: tHuman,
+                    machineAmd: sumOptField("machineAmd"),
+                    bridges: sumOptField("bridges"),
+                    inboundCalls: sumOptField("inboundCalls"),
+                    connectRate: (tDials !== null && tDials > 0 && tHuman !== null) ? Number(((tHuman / tDials) * 100).toFixed(2)) : null,
+                    avgDialsPerAgent: (tDials !== null && tLoggedIn > 0) ? Number((tDials / tLoggedIn).toFixed(1)) : null,
+                    totalSales: sumField("totalSales"),
+                    verifiedSales: tVerSales,
+                    outboundSales: sumField("outboundSales"),
+                    inboundSales: sumField("inboundSales"),
+                    heldSales: sumField("heldSales"),
+                    notEligible: sumField("notEligible"),
+                    salesConversionRate: (tHuman !== null && tHuman > 0) ? Number(((tVerSales / tHuman) * 100).toFixed(2)) : null,
+                    salesPer1000Dials: (tDials !== null && tDials > 0) ? Number(((tVerSales / tDials) * 1000).toFixed(2)) : null,
+                    incompletePopulation: callAttrIncomplete || salesReconIncomplete
+                };
+
+                return {
+                    snapshotId: "ri-" + nowMs,
+                    observedAt: nowMs,
+                    rooms,
+                    agents: agentRows,
+                    totals,
+                    bestRoom,
+                    highestConnRoom,
+                    reconciliation: {
+                        totalEligibleAgents,
+                        mappedAgents,
+                        unmappedAgents,
+                        workforceReconciled,
+                        totalEligibleSales,
+                        mappedSales,
+                        unmappedSales,
+                        salesCandidateBalanced,
+                        salesVerificationComplete,
+                        salesReconciled,
+                        callAttributionComplete,
+                        callAttributionIncomplete: callAttrIncomplete,
+                        salesReconciliationIncomplete: salesReconIncomplete,
+                        fullyReconciled,
+                        overallStatus,
+                        statusDimensions,
+                        duplicateSalesDropped,
+                        invalidRoomCount: invalidRoomAgents.length,
+                        totalDialsAttributed,
+                        totalHumanAttributed,
+                        roomsWithDials,
+                        salesBreakdown: {
+                            totalCandidates: totalEligibleSales,
+                            verified: totalVerifiedSalesCnt,
+                            held: totalHeldSalesCnt,
+                            notEligible: totalNotEligibleSalesCnt,
+                            pendingOrOther: totalOtherSalesCnt,
+                            mappedSales,
+                            unmappedSales,
+                            explanation: salesExplanation
+                        },
+                        dataFreshness,
+                        timezone: "America/New_York",
+                        observedAt: nowMs
+                    }
+                };
+            }
+
+            function buildForecastingSnapshot(ctx) {
+                const o = ctx || {};
+                const nowMs = Number(o.nowMs || Date.now());
+                const stats = o.stats || {};
+                const roomSnap = o.roomSnapshot || { rooms: [] };
+                const verifiedSales = Number(o.verifiedSales ?? 0);
+                const dials = Number(stats.dials ?? 0);
+                const human = Number(stats.connected ?? 0);
+                const callableLeads = numOrNull(o.callableLeads);
+                const dailyTarget = numOrNull(o.dailyTarget); // Never invented
+
+                let etHour = 12, etMin = 0;
+                try {
+                    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour12: false, hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(nowMs));
+                    etHour = Number((parts.find(p => p.type === "hour") || {}).value || 12);
+                    etMin = Number((parts.find(p => p.type === "minute") || {}).value || 0);
+                } catch (_) {}
+                const shiftStart = 9, shiftEnd = 21;
+                const elapsedHours = Math.max(0, Math.min(shiftEnd - shiftStart, (etHour + etMin / 60) - shiftStart));
+                const remainingHours = Math.max(0, (shiftEnd - shiftStart) - elapsedHours);
+                const salesSufficient = elapsedHours >= 0.5 && dials >= 30;
+                const pacePerHour = salesSufficient ? Number((verifiedSales / elapsedHours).toFixed(2)) : null;
+                const projectedEodSales = salesSufficient ? Number((verifiedSales + pacePerHour * remainingHours).toFixed(1)) : null;
+                const forecastRange = salesSufficient
+                    ? { low: Math.max(verifiedSales, Math.floor(projectedEodSales * 0.8)), high: Math.ceil(projectedEodSales * 1.2) }
+                    : null;
+                const dialsPerHour = elapsedHours >= 0.25 ? Number((dials / elapsedHours).toFixed(0)) : null;
+                const runwayHours = (callableLeads !== null && dialsPerHour !== null && dialsPerHour > 0)
+                    ? Number((callableLeads / dialsPerHour).toFixed(1))
+                    : null;
+
+                return {
+                    salesForecast: {
+                        verifiedSales,
+                        elapsedHours: Number(elapsedHours.toFixed(2)),
+                        remainingHours: Number(remainingHours.toFixed(2)),
+                        currentPacePerHour: pacePerHour,
+                        projectedEodSales,
+                        forecastRange,
+                        dailyTarget,
+                        targetAchievementPct: (dailyTarget !== null && dailyTarget > 0) ? Number(((verifiedSales / dailyTarget) * 100).toFixed(1)) : null,
+                        confidence: salesSufficient ? (dials >= 500 ? "MODERATE" : "LOW") : "INSUFFICIENT_DATA"
+                    },
+                    leadRunwayForecast: {
+                        verifiedCallableLeads: callableLeads,
+                        dialsPerHour,
+                        estimatedRunwayHours: runwayHours,
+                        lowLeadRunwayTriggered: (callableLeads !== null && callableLeads < 2000),
+                        threshold: 2000
+                    },
+                    connectionForecast: {
+                        currentConnectRate: (dials >= 30) ? Number(((human / dials) * 100).toFixed(2)) : null,
+                        sampleSize: dials,
+                        status: dials >= 30 ? "OBSERVED" : "INSUFFICIENT_DATA"
+                    },
+                    workforceCapacity: {
+                        loggedIn: Number(stats.loggedIn || 0),
+                        available: Number(stats.waiting || stats.available || 0),
+                        onCall: Number(stats.onCall || 0),
+                        dialsPerAgentPerHour: (stats.loggedIn > 0 && dialsPerHour !== null) ? Number((dialsPerHour / stats.loggedIn).toFixed(0)) : null
+                    },
+                    roomForecasts: (roomSnap.rooms || []).map(r => ({
+                        roomId: r.roomId,
+                        projectedEodSales: (salesSufficient && r.dials !== null && r.dials >= 30) ? Number((r.verifiedSales + (r.verifiedSales / elapsedHours) * remainingHours).toFixed(1)) : null,
+                        pacePerHour: (salesSufficient && r.dials !== null && r.dials >= 30) ? Number((r.verifiedSales / elapsedHours).toFixed(2)) : null,
+                        confidence: (salesSufficient && r.dials !== null && r.dials >= 30) ? "LOW" : "INSUFFICIENT_DATA"
+                    }))
+                };
+            }
+
+            function buildExecutiveInsights(roomSnap, forecastSnap, stats) {
+                const insights = [];
+                const rooms = (roomSnap && Array.isArray(roomSnap.rooms)) ? roomSnap.rooms : [];
+                const rec = (roomSnap && roomSnap.reconciliation) || {};
+                const sb = rec.salesBreakdown || { totalCandidates: 0, verified: 0, held: 0, notEligible: 0 };
+                const activeRooms = rooms.filter(r => r.mapped && r.loggedIn > 0);
+                const totalLoggedIn = activeRooms.reduce((a, r) => a + r.loggedIn, 0);
+
+                if (activeRooms.length > 0) {
+                    const topStaff = activeRooms.slice().sort((a, b) => b.loggedIn - a.loggedIn)[0];
+                    const share = totalLoggedIn > 0 ? ((topStaff.loggedIn / totalLoggedIn) * 100).toFixed(1) : "0.0";
+                    insights.push({
+                        tone: "accent",
+                        label: "LARGEST ACTIVE ROOM",
+                        headline: "Room " + topStaff.roomId + " — " + topStaff.loggedIn + " logged in (" + share + "% of active floor)",
+                        detail: topStaff.available + " available · " + topStaff.onCall + " on call · " + topStaff.registeredPhones + " registered phones."
+                    });
+                    const eligibleUtil = activeRooms.filter(r => r.loggedIn >= 2 && r.utilizationPct !== null).sort((a, b) => b.utilizationPct - a.utilizationPct);
+                    if (eligibleUtil.length > 0) {
+                        const topU = eligibleUtil[0];
+                        insights.push({
+                            tone: topU.utilizationPct >= 20 ? "good" : "warn",
+                            label: "HIGHEST WORKFORCE UTILIZATION",
+                            headline: "Room " + topU.roomId + " — " + topU.utilizationPct + "% active (on-call + wrap)",
+                            detail: (topU.onCall + topU.postCall) + " of " + topU.loggedIn + " logged-in agents actively engaged."
+                        });
+                    }
+                    const topAvail = activeRooms.slice().sort((a, b) => b.available - a.available)[0];
+                    if (topAvail && topAvail.available > 0) {
+                        insights.push({
+                            tone: "accent",
+                            label: "LARGEST AVAILABLE CAPACITY",
+                            headline: "Room " + topAvail.roomId + " — " + topAvail.available + " available agent(s)",
+                            detail: "Immediate capacity available for live campaign dialing."
+                        });
+                    }
+                }
+                if (sb.totalCandidates > 0 && sb.verified === 0) {
+                    insights.push({
+                        tone: "warn",
+                        label: "SALES CANDIDATE AUDIT",
+                        headline: sb.totalCandidates + " SALE candidate(s) · 0 Verified",
+                        detail: sb.notEligible + " Not Eligible (excluded) · " + sb.held + " Held. No verified sales attributed yet."
+                    });
+                } else if (sb.verified > 0) {
+                    insights.push({
+                        tone: "good",
+                        label: "VERIFIED SALES",
+                        headline: sb.verified + " Verified Sale(s) attributed",
+                        detail: sb.totalCandidates + " total candidate(s) · " + sb.held + " Held · " + sb.notEligible + " Not Eligible."
+                    });
+                }
+                if (rec.callAttributionIncomplete) {
+                    insights.push({
+                        tone: "warn",
+                        label: "CALL ATTRIBUTION GAP",
+                        headline: "Per-agent dials unavailable on /api/agentstatuses/",
+                        detail: "Dials, human connects, bridges, pitches, and dialing agents remain UNAVAILABLE (never fabricated as 0)."
+                    });
+                }
+                if (forecastSnap && forecastSnap.leadRunwayForecast && forecastSnap.leadRunwayForecast.lowLeadRunwayTriggered) {
+                    insights.push({
+                        tone: "critical",
+                        label: "LOW LEAD RUNWAY",
+                        headline: "Callable pool below 2,000 (" + forecastSnap.leadRunwayForecast.verifiedCallableLeads + ")",
+                        detail: "Prepare backup list or review active filter allocation."
+                    });
+                }
+                return insights;
+            }
+
+            function buildRecommendationsSnapshot(ctx) {
+                const o = ctx || {};
+                const nowMs = Number(o.nowMs || Date.now());
+                const stats = o.stats || {};
+                const roomSnap = o.roomSnapshot || { rooms: [], reconciliation: {} };
+                const forecast = o.forecastSnapshot || {};
+                const recs = [];
+                const addRec = (id, severity, category, title, explanation, scope, action, confidence) => {
+                    recs.push({
+                        id, severity, category, title, explanation, scope,
+                        recommendedAction: action, confidence,
+                        status: "ACTIVE",
+                        firstObservedAt: nowMs,
+                        lastObservedAt: nowMs,
+                        createdAt: nowMs
+                    });
+                };
+
+                if (forecast.leadRunwayForecast && forecast.leadRunwayForecast.lowLeadRunwayTriggered) {
+                    addRec("REC-LOW-RUNWAY", "CRITICAL", "LEAD_INVENTORY", "Low Verified Callable Inventory (< 2,000)",
+                        "Verified callable lead pool is " + forecast.leadRunwayForecast.verifiedCallableLeads + " (strictly below 2,000 threshold).",
+                        "Active Filter", "Prepare backup list or review filter allocation immediately.", "HIGH");
+                }
+                const dials = Number(stats.dials || 0);
+                const connRate = dials > 0 ? (Number(stats.connected || 0) / dials) * 100 : null;
+                if (dials >= 100 && connRate !== null && connRate < 4.0) {
+                    addRec("REC-LOW-CONN", "WARNING", "CONNECTION_RATE", "Fleet Connection Rate Below 4.0%",
+                        "Observed human connection rate is " + connRate.toFixed(2) + "% across " + dials + " dials.",
+                        "Outbound Operations", "Inspect Next Best Filters candidates with >= 30 verified dials.", "MODERATE");
+                }
+                if (roomSnap.reconciliation && roomSnap.reconciliation.unmappedAgents > 0) {
+                    addRec("REC-UNMAPPED-ROOMS", "INFO", "DATA_QUALITY", "Unmapped Room Identifiers Detected",
+                        roomSnap.reconciliation.unmappedAgents + " eligible agent(s) lack an unambiguous 3-digit room ID.",
+                        "Room Intelligence", "Review UNMAPPED bucket in Data Quality & Reconciliation.", "HIGH");
+                }
+
+                // Group phone registration exceptions into ONE prioritized executive recommendation (preserving full room breakdown)
+                const phoneRooms = (roomSnap.rooms || []).filter(r => r.phoneUnregisteredCount > 0).sort((a, b) => b.phoneUnregisteredCount - a.phoneUnregisteredCount);
+                if (phoneRooms.length > 0) {
+                    const totalUnreg = phoneRooms.reduce((a, r) => a + r.phoneUnregisteredCount, 0);
+                    const topList = phoneRooms.slice(0, 6).map(r => "Room " + r.roomId + " (" + r.phoneUnregisteredCount + ")").join(", ");
+                    const extra = phoneRooms.length > 6 ? (" + " + (phoneRooms.length - 6) + " more room(s)") : "";
+                    addRec("REC-PHONE-REG-GROUPED", "AT_RISK", "ROOM_WORKFORCE",
+                        "Phone Registration Exceptions — " + totalUnreg + " Agent(s) Across " + phoneRooms.length + " Room(s)",
+                        "Affected rooms (full per-agent detail preserved in Workforce & Room Drill-Down): " + topList + extra + ".",
+                        phoneRooms.length + " Room(s)", "Audit webphone registration starting with highest-count rooms.", "HIGH");
+                }
+
+                const sb = roomSnap.reconciliation && roomSnap.reconciliation.salesBreakdown;
+                if (sb && sb.totalCandidates > 0 && sb.verified === 0) {
+                    addRec("REC-SALES-VERIFICATION-GAP", "WARNING", "SALES_QUALITY",
+                        "Zero Verified Sales Out of " + sb.totalCandidates + " SALE Candidate(s)",
+                        sb.explanation || ("Verified: 0 · Held: " + sb.held + " · Not Eligible: " + sb.notEligible + "."),
+                        "Sales Intelligence", "Inspect SALE candidate exclusion reasons in Sales Intelligence & Room Drill-Down.", "HIGH");
+                }
+
+                (roomSnap.rooms || []).forEach(r => {
+                    if (r.mapped && r.loggedIn >= 2 && r.dials !== null && r.dials >= 30 && connRate !== null && r.connectRate !== null && r.connectRate < connRate * 0.75) {
+                        addRec("REC-ROOM-CONN-" + r.roomId, "WARNING", "ROOM_PERFORMANCE", "Room " + r.roomId + " Trailing Fleet Connect Rate",
+                            "Room " + r.roomId + " connect rate is " + r.connectRate.toFixed(2) + "% vs fleet " + connRate.toFixed(2) + "%.",
+                            "Room " + r.roomId, "Audit campaign/filter assignment for Room " + r.roomId + ".", "LOW");
+                    }
+                });
+                if (roomSnap.reconciliation && roomSnap.reconciliation.callAttributionIncomplete) {
+                    addRec("REC-API-LIMITATION", "INFO", "DATA_QUALITY", "Per-Agent Call & Pitch Attribution Unavailable",
+                        "CallTools /api/agentstatuses/ omits per-agent dials, human connects, bridges, and pitches. Affected metrics remain honestly UNAVAILABLE.",
+                        "Global Telemetry", "Use campaign-level telemetry until per-agent call attribution endpoint is authorized.", "HIGH");
+                }
+
+                return { recommendations: recs, totalActive: recs.length, observedAt: nowMs };
+            }
+
+            function exportRoomReportToCsvText(roomSnap, mode) {
+                const esc = (v) => '"' + String(v !== undefined && v !== null ? v : "").replace(/"/g, '""') + '"';
+                const rooms = (roomSnap && Array.isArray(roomSnap.rooms)) ? roomSnap.rooms : [];
+                const agents = (roomSnap && Array.isArray(roomSnap.agents)) ? roomSnap.agents : [];
+                const lines = [];
+                const t = (roomSnap && roomSnap.totals) || null;
+                if (mode === "workforce") {
+                    lines.push(["Room ID", "Mapped", "Registered Agents", "Logged In", "Available", "On Call", "Post Call/Wrap", "Break/Paused", "Not Available", "Unclassified", "Ready TRUE", "Ready FALSE", "Reg Phones", "Phone Exceptions", "Utilization %"].map(esc).join(","));
+                    rooms.forEach(r => lines.push([r.roomId, r.mapped, r.totalAgents, r.loggedIn, r.available, r.onCall, r.postCall, r.breakPaused, r.notAvailable, r.unclassified, r.readyTrue, r.readyFalse, r.registeredPhones, r.phoneUnregisteredCount, r.utilizationPct ?? "UNAVAILABLE"].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", "", t.totalAgents, t.loggedIn, t.available, t.onCall, t.postCall, t.breakPaused, t.notAvailable, t.unclassified, t.readyTrue, t.readyFalse, t.registeredPhones, t.phoneUnregisteredCount, t.utilizationPct ?? "UNAVAILABLE"].map(esc).join(","));
+                } else if (mode === "calls") {
+                    lines.push(["Room ID", "Logged In", "Unique Dialing", "Dials", "Human Connects", "Connect Rate %", "Machine/AMD", "Bridges", "Pitches", "Inbound Calls", "Avg Dials/Agent", "Confidence"].map(esc).join(","));
+                    rooms.forEach(r => lines.push([r.roomId, r.loggedIn, r.uniqueAgentsDialing ?? "UNAVAILABLE", r.dials ?? "UNAVAILABLE", r.humanConnects ?? "UNAVAILABLE", r.connectRate ?? "UNAVAILABLE", r.machineAmd ?? "UNAVAILABLE", r.bridges ?? "UNAVAILABLE", "UNAVAILABLE", r.inboundCalls ?? "UNAVAILABLE", r.avgDialsPerAgent ?? "UNAVAILABLE", r.attributionConfidence].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", t.loggedIn, t.uniqueAgentsDialing ?? "UNAVAILABLE", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.machineAmd ?? "UNAVAILABLE", t.bridges ?? "UNAVAILABLE", "UNAVAILABLE", t.inboundCalls ?? "UNAVAILABLE", t.avgDialsPerAgent ?? "UNAVAILABLE", t.incompletePopulation ? "INCOMPLETE" : "COMPLETE"].map(esc).join(","));
+                } else if (mode === "sales") {
+                    lines.push(["Room ID", "Total Candidates", "Verified Sales", "Outbound Sales", "Inbound Sales", "Held Sales", "Not Eligible", "Sales Conv %", "Sales/1k Dials", "Avg Verified/Agent", "Share of Verified %"].map(esc).join(","));
+                    rooms.forEach(r => lines.push([r.roomId, r.totalSales, r.verifiedSales, r.outboundSales, r.inboundSales, r.heldSales, r.notEligible, r.salesConversionRate ?? "UNAVAILABLE", r.salesPer1000Dials ?? "UNAVAILABLE", r.avgVerifiedSalesPerAgent ?? "UNAVAILABLE", r.shareOfVerifiedSalesPct].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", t.totalSales, t.verifiedSales, t.outboundSales, t.inboundSales, t.heldSales, t.notEligible, t.salesConversionRate ?? "UNAVAILABLE", t.salesPer1000Dials ?? "UNAVAILABLE", "", t.verifiedSales > 0 ? 100 : 0].map(esc).join(","));
+                } else if (mode === "agents") {
+                    lines.push(["Room ID", "Original Agent ID", "Agent Name", "Status", "Ready", "Phone Registered", "Dials", "Human Connects", "Connect Rate %", "Bridges", "Total Candidates", "Verified Sales", "Exception"].map(esc).join(","));
+                    agents.forEach(a => lines.push([a.roomId, a.originalAgentId, a.agentName, a.rawStatus, a.ready ?? "UNKNOWN", a.phoneRegistered ?? "UNKNOWN", a.dials ?? "UNAVAILABLE", a.humanConnects ?? "UNAVAILABLE", a.connectRate ?? "UNAVAILABLE", a.bridges ?? "UNAVAILABLE", a.totalSales, a.verifiedSales, a.exceptionReason || "None"].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", t.totalAgents + " agents", "", "", "", t.registeredPhones + " reg", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.bridges ?? "UNAVAILABLE", t.totalSales, t.verifiedSales, t.phoneUnregisteredCount + " phone excep."].map(esc).join(","));
+                } else if (mode === "complete") {
+                    lines.push(["Room ID", "Mapped", "Registered Agents", "Logged In", "Available", "On Call", "Wrap", "Break/Paused", "Not Available", "Ready TRUE", "Ready FALSE", "Reg Phones", "Phone Exceptions", "Utilization %", "Dialing Agents", "Dials", "Human Connects", "Connect Rate %", "Machine/AMD", "Bridges", "Pitches", "Avg Dials/Agent", "Total Candidates", "Verified Sales", "Outbound Sales", "Inbound Sales", "Held", "Not Eligible", "Sales Conv %", "Sales/1k Dials", "Freshness", "Confidence"].map(esc).join(","));
+                    rooms.forEach(r => lines.push([r.roomId, r.mapped, r.totalAgents, r.loggedIn, r.available, r.onCall, r.postCall, r.breakPaused, r.notAvailable, r.readyTrue, r.readyFalse, r.registeredPhones, r.phoneUnregisteredCount, r.utilizationPct ?? "UNAVAILABLE", r.uniqueAgentsDialing ?? "UNAVAILABLE", r.dials ?? "UNAVAILABLE", r.humanConnects ?? "UNAVAILABLE", r.connectRate ?? "UNAVAILABLE", r.machineAmd ?? "UNAVAILABLE", r.bridges ?? "UNAVAILABLE", "UNAVAILABLE", r.avgDialsPerAgent ?? "UNAVAILABLE", r.totalSales, r.verifiedSales, r.outboundSales, r.inboundSales, r.heldSales, r.notEligible, r.salesConversionRate ?? "UNAVAILABLE", r.salesPer1000Dials ?? "UNAVAILABLE", r.dataFreshness, r.attributionConfidence].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", "", t.totalAgents, t.loggedIn, t.available, t.onCall, t.postCall, t.breakPaused, t.notAvailable, t.readyTrue, t.readyFalse, t.registeredPhones, t.phoneUnregisteredCount, t.utilizationPct ?? "UNAVAILABLE", t.uniqueAgentsDialing ?? "UNAVAILABLE", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.machineAmd ?? "UNAVAILABLE", t.bridges ?? "UNAVAILABLE", "UNAVAILABLE", t.avgDialsPerAgent ?? "UNAVAILABLE", t.totalSales, t.verifiedSales, t.outboundSales, t.inboundSales, t.heldSales, t.notEligible, t.salesConversionRate ?? "UNAVAILABLE", t.salesPer1000Dials ?? "UNAVAILABLE", "", t.incompletePopulation ? "INCOMPLETE" : "COMPLETE"].map(esc).join(","));
+                } else {
+                    lines.push(["Room ID", "Mapped", "Logged In", "Available", "On Call", "Post Call", "Break/Paused", "Reg Phones", "Dials", "Human Connects", "Connect Rate %", "Total Candidates", "Verified Sales", "Held", "Not Eligible", "Sales/1k Dials", "Utilization %", "Freshness", "Confidence"].map(esc).join(","));
+                    rooms.forEach(r => lines.push([r.roomId, r.mapped, r.loggedIn, r.available, r.onCall, r.postCall, r.breakPaused, r.registeredPhones, r.dials ?? "UNAVAILABLE", r.humanConnects ?? "UNAVAILABLE", r.connectRate ?? "UNAVAILABLE", r.totalSales, r.verifiedSales, r.heldSales, r.notEligible, r.salesPer1000Dials ?? "UNAVAILABLE", r.utilizationPct ?? "UNAVAILABLE", r.dataFreshness, r.attributionConfidence].map(esc).join(",")));
+                    if (t) lines.push(["TOTAL", "", t.loggedIn, t.available, t.onCall, t.postCall, t.breakPaused, t.registeredPhones, t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.totalSales, t.verifiedSales, t.heldSales, t.notEligible, t.salesPer1000Dials ?? "UNAVAILABLE", t.utilizationPct ?? "UNAVAILABLE", "", t.incompletePopulation ? "INCOMPLETE" : "COMPLETE"].map(esc).join(","));
+                }
+                return lines.join("\n");
+            }
+
+            function normalizeListSearchText(v) {
+                return String(v !== undefined && v !== null ? v : "").replace(/\s+/g, " ").trim().toLowerCase();
+            }
+
+            function numOrNullList(v) {
+                if (v === null || v === undefined || v === "") return null;
+                const n = Number(v);
+                return Number.isFinite(n) ? n : null;
+            }
+
+            function classifyListFilterRelationship(tag, filter) {
+                if (!tag || !filter) return "UNVERIFIED";
+                const tagIdStr = String(tag.id !== undefined && tag.id !== null ? tag.id : "").trim();
+                const tagNameNorm = normalizeListSearchText(tag.name);
+
+                // Direct tag inclusion arrays on CallTools livefilter objects
+                const matchEntry = (arr) => {
+                    for (let i = 0; i < arr.length; i++) {
+                        const entry = arr[i];
+                        if (entry === null || entry === undefined) continue;
+                        if (typeof entry === "object") {
+                            const eid = String(entry.id !== undefined ? entry.id : (entry.tag_id || "")).trim();
+                            const ename = normalizeListSearchText(entry.name || entry.tag_name || "");
+                            if (tagIdStr && eid && eid === tagIdStr) return true;
+                            if (tagNameNorm && ename && ename === tagNameNorm) return true;
+                        } else {
+                            const es = String(entry).trim();
+                            if (tagIdStr && es === tagIdStr) return true;
+                            if (tagNameNorm && normalizeListSearchText(es) === tagNameNorm) return true;
+                        }
+                    }
+                    return false;
+                };
+                const incArr = [].concat(
+                    Array.isArray(filter.include_tags) ? filter.include_tags : [],
+                    Array.isArray(filter.includeTags) ? filter.includeTags : [],
+                    Array.isArray(filter.tag_ids) ? filter.tag_ids : [],
+                    Array.isArray(filter.tagIds) ? filter.tagIds : [],
+                    Array.isArray(filter.tags) ? filter.tags : [],
+                    Array.isArray(filter.filter_tags) ? filter.filter_tags : []
+                );
+                if (matchEntry(incArr)) return "FILTER-VERIFIED";
+                const excArr = [].concat(
+                    Array.isArray(filter.exclude_tags) ? filter.exclude_tags : [],
+                    Array.isArray(filter.excludeTags) ? filter.excludeTags : []
+                );
+                if (matchEntry(excArr)) return "EXCLUDED";
+                // Serialized filter condition text / criteria mentioning exact tag ID or name
+                const condStr = normalizeListSearchText(filter.filter_criteria || filter.criteria || filter.description || "");
+                if (condStr && ((tagIdStr && condStr.includes(tagIdStr.toLowerCase())) || (tagNameNorm && tagNameNorm.length >= 6 && condStr.includes(tagNameNorm)))) {
+                    return "CONFIGURED";
+                }
+                // Campaign match alone is NOT filter-verified
+                const tCamp = String(tag.campaign_id ?? tag.campaignId ?? "").trim();
+                const fCamp = String(filter.campaign_id ?? filter.campaignId ?? "").trim();
+                if (tCamp && fCamp && tCamp === fCamp) return "CAMPAIGN-ASSOCIATED";
+                return "UNVERIFIED";
+            }
+
+            function makeMetricProvenance(opts) {
+                const o = opts || {};
+                const val = (o.value !== undefined && o.value !== null && Number.isFinite(Number(o.value))) ? Number(o.value) : null;
+                return {
+                    value: val,
+                    display: o.display !== undefined ? o.display : (val !== null ? String(val) : "UNAVAILABLE"),
+                    source: String(o.source || "UNAVAILABLE"),
+                    sourceIds: Array.isArray(o.sourceIds) ? o.sourceIds : [],
+                    populationScope: String(o.populationScope || "UNAVAILABLE"),
+                    reportingPeriod: String(o.reportingPeriod || "Today (ET)"),
+                    numerator: o.numerator !== undefined ? o.numerator : null,
+                    denominator: o.denominator !== undefined ? o.denominator : null,
+                    recordCount: o.recordCount !== undefined ? o.recordCount : val,
+                    completeness: String(o.completeness || (val !== null ? "COMPLETE" : "UNAVAILABLE")),
+                    freshness: String(o.freshness || "LIVE"),
+                    confidence: String(o.confidence || (val !== null ? "HIGH" : "NONE")),
+                    limitations: Array.isArray(o.limitations) ? o.limitations : []
+                };
+            }
+
+            /**
+             * Locked Pitch Rule: call_duration_seconds > 300 strictly (301s+ = pitch, <= 300s = not a pitch).
+             * Never guesses when duration is missing or non-finite; defaults to connected talk seconds (billsec)
+             * when present, with total call duration (end - start) tracked separately.
+             */
+            function classifyCallPitch(call, opts) {
+                const o = opts || {};
+                const fieldPref = o.durationField === "duration" ? "duration" : "billsec";
+                if (!call || typeof call !== "object") {
+                    return { isPitch: null, durationSeconds: null, fieldUsed: null, fieldMeaning: "missing", status: "MISSING_CALL" };
+                }
+                const readSec = (v) => {
+                    if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+                    const n = Number(v);
+                    if (!Number.isFinite(n) || n < 0) return null;
+                    return n;
+                };
+                const billVal = readSec(call.billsec);
+                const durVal = readSec(call.duration);
+                const chosenVal = fieldPref === "duration"
+                    ? (durVal !== null ? durVal : (o.allowFallback === true ? billVal : null))
+                    : (billVal !== null ? billVal : (o.allowFallback === true ? durVal : null));
+                const fieldUsed = fieldPref === "duration"
+                    ? (durVal !== null ? "duration" : (o.allowFallback === true && billVal !== null ? "billsec" : null))
+                    : (billVal !== null ? "billsec" : (o.allowFallback === true && durVal !== null ? "duration" : null));
+                if (chosenVal === null) {
+                    return { isPitch: null, durationSeconds: null, fieldUsed: null, fieldMeaning: "missing_duration_seconds", status: "MISSING_DURATION" };
+                }
+                const isPitch = chosenVal > 300;
+                return {
+                    isPitch,
+                    durationSeconds: chosenVal,
+                    fieldUsed,
+                    fieldMeaning: fieldUsed === "billsec" ? "connected_talk_seconds" : "total_call_seconds",
+                    status: isPitch ? "PITCH" : "NOT_PITCH"
+                };
+            }
+
+            function aggregateAttributedCallsForList(calls, opts) {
+                const o = opts || {};
+                const list = Array.isArray(calls) ? calls : [];
+                const targetTagId = o.tagId !== undefined && o.tagId !== null ? String(o.tagId).trim() : null;
+                const targetFilterIds = Array.isArray(o.liveFilterIds) ? new Set(o.liveFilterIds.map(x => String(x).trim()).filter(Boolean)) : null;
+                const seenKeys = new Set();
+                let dials = 0, humanConnects = 0, pitches = 0, notPitches = 0, missingDurationCount = 0, duplicatesDropped = 0, unattributedSkipped = 0;
+                const pitchIds = [];
+
+                list.forEach(c => {
+                    if (!c || typeof c !== "object") return;
+                    if (o.requireExplicitAttribution === true) {
+                        const cTag = c.tag_id !== undefined && c.tag_id !== null ? String(c.tag_id).trim() : (c.tagId ? String(c.tagId).trim() : null);
+                        const cFid = c.live_filter !== undefined && c.live_filter !== null ? String(c.live_filter).trim() : (c.liveFilterId ? String(c.liveFilterId).trim() : null);
+                        const tagOk = Boolean(targetTagId && (cTag === targetTagId || (Array.isArray(c.tags) && c.tags.some(t => String(typeof t === "object" && t ? (t.id ?? t.tag_id) : t) === targetTagId))));
+                        const fidOk = Boolean(targetFilterIds && cFid && targetFilterIds.has(cFid) && o.filtersAreDedicated === true);
+                        if (!tagOk && !fidOk) { unattributedSkipped++; return; }
+                    }
+                    const key = (c.uuid && String(c.uuid).trim()) || (c.call_uuid && String(c.call_uuid).trim()) || (c.id !== undefined && c.id !== null ? ("id:" + String(c.id)) : null);
+                    if (key) {
+                        if (seenKeys.has(key)) { duplicatesDropped++; return; }
+                        seenKeys.add(key);
+                    }
+                    dials++;
+                    const sysLow = String(c.system_disposition || c.systemDisposition || "").trim().toLowerCase();
+                    if (sysLow.includes("human") && !sysLow.includes("abandoned")) {
+                        humanConnects++;
+                    } else if (c.cat === "H") {
+                        humanConnects++;
+                    }
+                    const pc = classifyCallPitch(c, o);
+                    if (pc.isPitch === true) {
+                        pitches++;
+                        if (key) pitchIds.push(key);
+                    } else if (pc.isPitch === false) {
+                        notPitches++;
+                    } else {
+                        missingDurationCount++;
+                    }
+                });
+
+                const connectRate = dials > 0 ? Number(((humanConnects / dials) * 100).toFixed(2)) : null;
+                const pitchRate = humanConnects > 0 ? Number(((pitches / humanConnects) * 100).toFixed(2)) : null;
+                const durationComplete = dials === 0 || missingDurationCount === 0;
+                return {
+                    dials,
+                    humanConnects,
+                    connectRate,
+                    pitches: durationComplete || o.allowPartialPitches === true ? pitches : null,
+                    pitchesObserved: pitches,
+                    pitchRate: (durationComplete || o.allowPartialPitches === true) ? pitchRate : null,
+                    notPitches,
+                    missingDurationCount,
+                    duplicatesDropped,
+                    unattributedSkipped,
+                    uniqueCount: seenKeys.size,
+                    pitchIds,
+                    completeness: durationComplete ? "COMPLETE" : "PARTIAL"
+                };
+            }
+
+            function parseNativeTagPerformance(tpPayload, tagId) {
+                if (!tpPayload || typeof tpPayload !== "object") return null;
+                const rec = tpPayload.record && typeof tpPayload.record === "object" ? tpPayload.record : null;
+                const status = String(tpPayload.status || (rec ? "COMPLETE" : "UNAVAILABLE"));
+                if (!rec) {
+                    return {
+                        available: false,
+                        status,
+                        tagId: tpPayload.tagId || tagId || null,
+                        range: tpPayload.range || null,
+                        timeZone: tpPayload.timeZone || null,
+                        generatedAt: tpPayload.generatedAt || null,
+                        error: tpPayload.error || null
+                    };
+                }
+                const n = (k) => numOrNullList(rec[k]);
+                const callsTotal = n("Calls");
+                const callsOutbound = n("Calls Outbound");
+                const callsOutboundHuman = n("Calls Outbound Human");
+                const callsOutboundAgentConnect = n("Calls Outbound Agent Connect");
+                const callsOutboundMachine = n("Calls Outbound Machine");
+                const callsOutboundNoanswer = n("Calls Outbound Noanswer");
+                const callsInbound = n("Calls Inbound");
+                const callsInboundHuman = n("Calls Inbound Human");
+                const callsInboundMachine = n("Calls Inbound Machine");
+                const callsInboundNoanswer = n("Calls Inbound Noanswer");
+                const callsOver5Min = n("Calls Over 5Min");
+                const callsOver3Min = n("Calls Over 3Min");
+                const callsUnder1Min = n("Calls Under 1Min");
+                const callsUnder2Min = n("Calls Under 2Min");
+                const tagAdded = n("Tag Added");
+                const tagRemoved = n("Tag Removed");
+                const transfers = n("Transfers");
+                const goals = n("Goals");
+                const callDispoSale = n("Call Dispo:Sale");
+                const callDispoNoPitch = n("Call Dispo:No Pitch No Price");
+                const callDispoNotInterested = n("Call Dispo:Not Interested");
+                const callDispoDncThis = n("Call Dispo:Dnc This Number");
+                const callDispoDncAll = n("Call Dispo:Dnc All Numbers");
+                const callDispoWrong = n("Call Dispo:Wrong Number");
+                const connectDelta = (callsOutboundAgentConnect !== null && callsOutboundHuman !== null)
+                    ? (callsOutboundAgentConnect - callsOutboundHuman)
+                    : null;
+                const strictHumanConnRate = (callsOutbound !== null && callsOutbound > 0 && callsOutboundHuman !== null)
+                    ? Number(((callsOutboundHuman / callsOutbound) * 100).toFixed(2))
+                    : null;
+                const agentConnRate = (callsOutbound !== null && callsOutbound > 0 && callsOutboundAgentConnect !== null)
+                    ? Number(((callsOutboundAgentConnect / callsOutbound) * 100).toFixed(2))
+                    : n("Connection Rate");
+                const totalHumanAll = (callsOutboundHuman !== null || callsInboundHuman !== null)
+                    ? ((callsOutboundHuman || 0) + (callsInboundHuman || 0))
+                    : null;
+                const pitchRateAllHuman = (totalHumanAll !== null && totalHumanAll > 0 && callsOver5Min !== null)
+                    ? Number(((callsOver5Min / totalHumanAll) * 100).toFixed(2))
+                    : null;
+                const pitchRateOutboundHuman = (callsOutboundHuman !== null && callsOutboundHuman > 0 && callsOver5Min !== null)
+                    ? Number(((callsOver5Min / callsOutboundHuman) * 100).toFixed(2))
+                    : null;
+                const isEtCustomAligned = Boolean(tpPayload.requestedTimezone === "America/New_York" && tpPayload.range === "custom" && tpPayload.windowStartIso && tpPayload.windowEndIso);
+                const resolvedTz = isEtCustomAligned ? "America/New_York" : (tpPayload.timeZone || "US/Pacific");
+                const outboundOtherNonAdditive = (callsOutbound !== null && callsOutboundHuman !== null && callsOutboundMachine !== null && callsOutboundNoanswer !== null)
+                    ? Math.max(0, callsOutbound - (callsOutboundHuman + callsOutboundMachine + callsOutboundNoanswer))
+                    : null;
+                return {
+                    available: true,
+                    status,
+                    tagId: String(rec["Tag Id"] ?? tagId ?? ""),
+                    name: rec["Name"] ? String(rec["Name"]) : null,
+                    range: tpPayload.range || "today",
+                    timeZone: resolvedTz,
+                    serverMetaTimeZone: tpPayload.timeZone || null,
+                    windowStartIso: tpPayload.windowStartIso || null,
+                    windowEndIso: tpPayload.windowEndIso || null,
+                    isEtAligned: isEtCustomAligned,
+                    generatedAt: tpPayload.generatedAt || null,
+                    daysSinceCreated: n("Days Since Created"),
+                    callsTotal,
+                    callsOutbound,
+                    callsOutboundHuman,
+                    callsOutboundAgentConnect,
+                    connectDeltaAgentMinusHuman: connectDelta,
+                    callsOutboundMachine,
+                    callsOutboundNoanswer,
+                    callsOutboundOtherNonAdditive: outboundOtherNonAdditive,
+                    callsInbound,
+                    callsInboundHuman,
+                    callsInboundMachine,
+                    callsInboundNoanswer,
+                    totalHumanAll,
+                    connectionRateNative: n("Connection Rate"),
+                    connectionRateAgentConnect: agentConnRate,
+                    connectionRateStrictHuman: strictHumanConnRate,
+                    pitchesOver5Min: callsOver5Min,
+                    callsOver3Min,
+                    callsUnder1Min,
+                    callsUnder2Min,
+                    pitchRateAllHuman,
+                    pitchRateOutboundHuman,
+                    goals,
+                    tagAdded,
+                    tagRemoved,
+                    transfers,
+                    cacheStatus: String(tpPayload.cacheStatus || "CURRENT"),
+                    cacheAgeMs: Number(tpPayload.cacheAgeMs || 0),
+                    fetchedAt: tpPayload.fetchedAt || null,
+                    conversionRateNative: n("Conversion Rate"),
+                    grossConversionRateNative: n("Gross Conversion Rate"),
+                    callDispoSale,
+                    callDispoNoPitch,
+                    callDispoNotInterested,
+                    callDispoDncThis,
+                    callDispoDncAll,
+                    callDispoWrong,
+                    goalSale: n("Goal:Sale"),
+                    calendarEvents: n("Calendar Events"),
+                    opportunities: n("Opportunities"),
+                    source: tpPayload.source || ("/api/tagperformance/?tag_ids__in=" + (tagId || "")),
+                    rawRecord: rec
+                };
+            }
+
+            function resolveListSearch(rawQuery, sources) {
+                const o = sources || {};
+                const nowMs = Number(o.nowMs || Date.now());
+                const periodKey = String(o.period || (o.periodWindow && o.periodWindow.key) || "today");
+                const periodLabel = String(o.periodLabel || (o.periodWindow && o.periodWindow.label) || "Today (ET)");
+                const tz = String((o.periodWindow && o.periodWindow.timezone) || "America/New_York");
+                const qRaw = String(rawQuery !== undefined && rawQuery !== null ? rawQuery : "").trim();
+                const qNorm = normalizeListSearchText(qRaw);
+                if (!qNorm) {
+                    return { status: "EMPTY", query: qRaw, matches: [], selected: null, filters: [], totals: null, metrics: {}, limitations: [], reportingPeriod: periodKey, reportingPeriodLabel: periodLabel, timezone: tz, observedAt: nowMs };
+                }
+
+                const tags = Array.isArray(o.tags) ? o.tags : [];
+                const liveFilters = Array.isArray(o.liveFilters) ? o.liveFilters : [];
+                const campaigns = Array.isArray(o.campaigns) ? o.campaigns : [];
+                const filterCallMap = (o.filterCallMetricsById && typeof o.filterCallMetricsById === "object") ? o.filterCallMetricsById : {};
+                const listInv = (o.listContactInventory && typeof o.listContactInventory === "object") ? o.listContactInventory : null;
+                const nativeTpRaw = (o.tagPerformance && typeof o.tagPerformance === "object") ? o.tagPerformance : null;
+                const freshness = String(o.freshness || "LIVE");
+                const campNameById = new Map();
+                const campByLiveFilterId = new Map();
+                const campByLiveFilterName = new Map();
+                campaigns.forEach(c => {
+                    if (!c) return;
+                    const cid = c.id !== undefined && c.id !== null ? String(c.id) : "";
+                    const cname = String(c.name || (cid ? ("Campaign #" + cid) : ""));
+                    if (cid) campNameById.set(cid, cname);
+                    const lfId = c.liveFilterId ?? c.live_filter_id ?? c.live_filter ?? null;
+                    if (lfId !== null && lfId !== undefined && String(lfId).trim() !== "") {
+                        const lfStr = String(typeof lfId === "object" ? (lfId.id || "") : lfId).trim();
+                        if (lfStr) campByLiveFilterId.set(lfStr, { id: cid, name: cname });
+                    }
+                    const lfNm = normalizeListSearchText(c.liveFilter || c.live_filter_name || "");
+                    if (lfNm) campByLiveFilterName.set(lfNm, { id: cid, name: cname });
+                });
+
+                const normalizeTag = (t) => ({
+                    id: t.id !== undefined && t.id !== null ? String(t.id) : "",
+                    name: String(t.name || t.tag_name || "").trim(),
+                    contactCount: numOrNullList(t.contact_count ?? t.contactCount ?? t.total_contacts ?? t.count),
+                    callableCount: numOrNullList(t.callable_count ?? t.callableCount ?? t.available_contacts),
+                    campaignId: (t.campaign_id ?? t.campaignId) !== undefined && (t.campaign_id ?? t.campaignId) !== null ? String(t.campaign_id ?? t.campaignId) : "",
+                    campaignName: String(t.campaign_name || t.campaignName || (campNameById.get(String(t.campaign_id ?? t.campaignId ?? "")) || "")),
+                    raw: t
+                });
+
+                const seenTagKey = new Set();
+                const allTags = [];
+                tags.forEach(t => {
+                    if (!t || typeof t !== "object") return;
+                    const nt = normalizeTag(t);
+                    const k = nt.id ? ("id:" + nt.id) : ("nm:" + normalizeListSearchText(nt.name) + "|" + nt.campaignId);
+                    if (!nt.id && !nt.name) return;
+                    if (seenTagKey.has(k)) return;
+                    seenTagKey.add(k);
+                    allTags.push(nt);
+                });
+
+                const exactIdMatches = allTags.filter(t => t.id && t.id.toLowerCase() === qNorm);
+                const exactNameMatches = allTags.filter(t => normalizeListSearchText(t.name) === qNorm);
+                const partialMatches = allTags.filter(t =>
+                    normalizeListSearchText(t.name).includes(qNorm) || (t.id && t.id.toLowerCase().includes(qNorm))
+                );
+
+                let chosenPool = [];
+                let matchMode = "EXACT_NAME";
+                if (exactIdMatches.length > 0) {
+                    chosenPool = exactIdMatches;
+                    matchMode = "EXACT_ID";
+                } else if (exactNameMatches.length > 0) {
+                    chosenPool = exactNameMatches;
+                    matchMode = "EXACT_NAME";
+                } else if (partialMatches.length === 1) {
+                    chosenPool = partialMatches;
+                    matchMode = "PARTIAL_UNIQUE";
+                } else if (partialMatches.length > 1) {
+                    return {
+                        status: "SUGGESTIONS", query: qRaw, matchMode: "PARTIAL_MULTI",
+                        matches: partialMatches.slice(0, 25), selected: null, filters: [], totals: null, metrics: {},
+                        reportingPeriod: periodKey, reportingPeriodLabel: periodLabel, timezone: tz,
+                        limitations: ["Multiple lists matched your partial query. Select the exact list ID below."],
+                        observedAt: nowMs
+                    };
+                } else {
+                    return {
+                        status: "NOT_FOUND", query: qRaw, matchMode: "NONE",
+                        matches: [], selected: null, filters: [], totals: null, metrics: {},
+                        reportingPeriod: periodKey, reportingPeriodLabel: periodLabel, timezone: tz,
+                        limitations: ["No CallTools tag/list matched the query in loaded or queried read-only /api/tags/ records."],
+                        observedAt: nowMs
+                    };
+                }
+
+                if (chosenPool.length > 1) {
+                    return {
+                        status: "AMBIGUOUS", query: qRaw, matchMode: "DUPLICATE_NAME",
+                        matches: chosenPool, selected: null, filters: [], totals: null, metrics: {},
+                        reportingPeriod: periodKey, reportingPeriodLabel: periodLabel, timezone: tz,
+                        limitations: ["Duplicate list names detected. Disambiguate using exact list ID and campaign."],
+                        observedAt: nowMs
+                    };
+                }
+
+                const sel = chosenPool[0];
+                const invMatched = (listInv && (!listInv.tagId || !sel.id || String(listInv.tagId) === String(sel.id))) ? listInv : null;
+                if (invMatched && invMatched.baseEligiblePreTzSuppress !== null && invMatched.baseEligiblePreTzSuppress !== undefined && sel.callableCount === null) {
+                    // Explicit pre-TZ/pre-suppress eligible contact count from authoritative /api/contacts/?tags__id=<ID>
+                    sel.baseEligiblePreTzSuppress = numOrNullList(invMatched.baseEligiblePreTzSuppress);
+                } else {
+                    sel.baseEligiblePreTzSuppress = null;
+                }
+
+                const assocFilters = [];
+                const seenFids = new Set();
+                liveFilters.forEach(f => {
+                    if (!f || typeof f !== "object") return;
+                    const fid = f.id !== undefined && f.id !== null ? String(f.id) : "";
+                    if (fid && seenFids.has(fid)) return;
+                    const rel = classifyListFilterRelationship(sel.raw, f);
+                    if (rel === "UNVERIFIED") return;
+                    if (fid) seenFids.add(fid);
+                    const fNameStr = String(f.name || ("Filter #" + fid));
+                    const fNameNorm = normalizeListSearchText(fNameStr);
+                    const mappedCamp = (fid && campByLiveFilterId.get(fid)) || (fNameNorm && campByLiveFilterName.get(fNameNorm)) || null;
+                    const fCampId = String(f.campaign_id ?? f.campaignId ?? (mappedCamp ? mappedCamp.id : "") ?? "");
+                    const fCampName = String(f.campaign_name || campNameById.get(fCampId) || (mappedCamp ? mappedCamp.name : "") || (fCampId ? ("Campaign #" + fCampId) : "—"));
+                    const filterTagsLen = Array.isArray(f.filter_tags) ? f.filter_tags.length : (Array.isArray(f.include_tags) ? f.include_tags.length : null);
+                    const excludeTagsLen = Array.isArray(f.exclude_tags) ? f.exclude_tags.length : null;
+                    const filterOwnership = rel === "FILTER-VERIFIED"
+                        ? (filterTagsLen === 1 ? "DEDICATED" : (filterTagsLen !== null && filterTagsLen > 1 ? "SHARED" : "UNKNOWN"))
+                        : rel;
+
+                    const cm = (fid && filterCallMap[fid]) ? filterCallMap[fid] : null;
+                    const dials = cm && cm.dials !== undefined ? numOrNullList(cm.dials) : numOrNullList(f.dials ?? f.dials_today ?? f.calls_outbound);
+                    const human = cm && cm.humanConnects !== undefined ? numOrNullList(cm.humanConnects) : numOrNullList(f.human_connects ?? f.humanConnects ?? f.calls_outbound_connected);
+                    const mach = cm && cm.machineAmd !== undefined ? numOrNullList(cm.machineAmd) : numOrNullList(f.machine_amd ?? f.machineAmd ?? f.machine_count);
+                    const abandoned = cm && cm.abandoned !== undefined ? numOrNullList(cm.abandoned) : numOrNullList(f.abandoned);
+                    const bridges = numOrNullList(f.bridges ?? f.agent_bridges);
+                    const pitches = numOrNullList(f.pitches);
+                    const apiSaleCand = cm && cm.saleCandidates !== undefined ? numOrNullList(cm.saleCandidates) : null;
+                    const verSales = numOrNullList(f.verified_sales ?? f.verifiedSales);
+                    const heldSales = numOrNullList(f.held_sales ?? f.heldSales);
+                    const neSales = numOrNullList(f.not_eligible ?? f.notEligible);
+                    const totCand = (verSales !== null || heldSales !== null || neSales !== null)
+                        ? ((verSales || 0) + (heldSales || 0) + (neSales || 0))
+                        : (apiSaleCand !== null ? apiSaleCand : numOrNullList(f.total_sales_candidates ?? f.totalSales));
+                    const callable = numOrNullList(f.callable_leads ?? f.callableLeads ?? f.count ?? f.contact_count ?? f.available_contacts);
+                    const tzIgn = numOrNullList(f.ignore_time_zone_count ?? f.ignoreTimeZoneCount);
+                    const popScope = filterOwnership === "DEDICATED"
+                        ? "DEDICATED-LIST-FILTER (1 tag)"
+                        : (filterOwnership === "SHARED" ? ("SHARED-FILTER (" + filterTagsLen + " tags)") : rel);
+
+                    assocFilters.push({
+                        filterId: fid,
+                        filterName: fNameStr,
+                        campaignId: fCampId,
+                        campaignName: fCampName,
+                        relationship: rel,
+                        filterOwnership,
+                        filterTagsCount: filterTagsLen,
+                        excludeTagsCount: excludeTagsLen,
+                        populationScope: popScope,
+                        activeCalls: numOrNullList(f.active_calls ?? f.activeCalls),
+                        dials,
+                        humanConnects: human,
+                        machineAmd: mach,
+                        abandoned,
+                        bridges,
+                        pitches,
+                        connectRate: (dials !== null && dials > 0 && human !== null) ? Number(((human / dials) * 100).toFixed(2)) : null,
+                        verifiedSales: verSales,
+                        heldSales,
+                        notEligible: neSales,
+                        saleCandidatesApi: apiSaleCand,
+                        totalSalesCandidates: totCand,
+                        salesConversion: (human !== null && human > 0 && verSales !== null) ? Number(((verSales / human) * 100).toFixed(2)) : null,
+                        salesPer1000Dials: (dials !== null && dials > 0 && verSales !== null) ? Number(((verSales / dials) * 1000).toFixed(2)) : null,
+                        callableLeads: callable,
+                        tzIgnoredCount: tzIgn,
+                        callErrors: cm && Array.isArray(cm.errors) ? cm.errors : [],
+                        attributionConfidence: rel === "FILTER-VERIFIED"
+                            ? (filterOwnership === "DEDICATED" ? "HIGH (DEDICATED)" : "MODERATE (SHARED)")
+                            : (rel === "EXCLUDED" ? "HIGH" : (rel === "CONFIGURED" ? "MODERATE" : "LOW"))
+                    });
+                });
+
+                const verifiedFilters = assocFilters.filter(f => f.relationship === "FILTER-VERIFIED");
+                const dedicatedFilters = verifiedFilters.filter(f => f.filterOwnership === "DEDICATED");
+                const sharedFilters = verifiedFilters.filter(f => f.filterOwnership === "SHARED");
+                const assignedCampNames = Array.from(new Set(verifiedFilters.map(f => f.campaignName).filter(n => n && n !== "—")));
+                if (!sel.campaignName && assignedCampNames.length > 0) {
+                    sel.campaignName = assignedCampNames.join(", ");
+                }
+
+                // STRICT NON-CONFLATION: aggregate helper sums ONLY the passed verified subset
+                const sumSubset = (subset, key) => {
+                    const vals = subset.map(r => r[key]).filter(v => typeof v === "number" && Number.isFinite(v));
+                    return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) : null;
+                };
+                const buildAgg = (subset, scopeLabel) => {
+                    const d = sumSubset(subset, "dials");
+                    const h = sumSubset(subset, "humanConnects");
+                    const m = sumSubset(subset, "machineAmd");
+                    const ab = sumSubset(subset, "abandoned");
+                    const br = sumSubset(subset, "bridges");
+                    const pi = sumSubset(subset, "pitches");
+                    const vs = sumSubset(subset, "verifiedSales");
+                    const hs = sumSubset(subset, "heldSales");
+                    const ne = sumSubset(subset, "notEligible");
+                    const scApi = sumSubset(subset, "saleCandidatesApi");
+                    const tc = (vs !== null || hs !== null || ne !== null)
+                        ? ((vs || 0) + (hs || 0) + (ne || 0))
+                        : (scApi !== null ? scApi : sumSubset(subset, "totalSalesCandidates"));
+                    return {
+                        scope: scopeLabel,
+                        filterCount: subset.length,
+                        dials: d,
+                        humanConnects: h,
+                        machineAmd: m,
+                        abandoned: ab,
+                        bridges: br,
+                        pitches: pi,
+                        connectRate: (d !== null && d > 0 && h !== null) ? Number(((h / d) * 100).toFixed(2)) : null,
+                        verifiedSales: vs,
+                        heldSales: hs,
+                        notEligible: ne,
+                        saleCandidatesApi: scApi,
+                        totalSalesCandidates: tc,
+                        salesConversion: (h !== null && h > 0 && vs !== null) ? Number(((vs / h) * 100).toFixed(2)) : null,
+                        salesPer1000Dials: (d !== null && d > 0 && vs !== null) ? Number(((vs / d) * 1000).toFixed(2)) : null
+                    };
+                };
+
+                const dedicatedTotals = buildAgg(dedicatedFilters, "DEDICATED-LIST-ONLY");
+                const verifiedTotals = buildAgg(verifiedFilters, sharedFilters.length > 0 ? "SHARED-FILTER-AGGREGATED" : "DEDICATED-LIST-ONLY");
+                // Primary list-safe totals: ONLY populate from verified filters when they are ALL dedicated (never blend 44-list shared filters into list-specific totals!)
+                const allDedicated = verifiedFilters.length > 0 && sharedFilters.length === 0 && dedicatedFilters.length === verifiedFilters.length;
+                const safeTotals = allDedicated ? dedicatedTotals : {
+                    scope: sharedFilters.length > 0 ? "UNAVAILABLE (SHARED-FILTER MIX)" : (verifiedFilters.length === 0 ? "UNAVAILABLE" : "PARTIAL"),
+                    filterCount: assocFilters.length,
+                    dials: null, humanConnects: null, machineAmd: null, abandoned: null, bridges: null, pitches: null,
+                    connectRate: null, verifiedSales: null, heldSales: null, notEligible: null, saleCandidatesApi: null,
+                    totalSalesCandidates: null, salesConversion: null, salesPer1000Dials: null
+                };
+                const totalRowScope = allDedicated
+                    ? "DEDICATED-LIST-ONLY"
+                    : (dedicatedFilters.length > 0 && sharedFilters.length > 0 ? "MIXED-DEDICATED+SHARED (NON-ADDITIVE)" : (sharedFilters.length > 0 ? "SHARED-FILTER (NOT LIST-ONLY)" : "UNAVAILABLE"));
+
+                const verifiedFiltersCount = verifiedFilters.length;
+                const nativeTp = parseNativeTagPerformance(nativeTpRaw, sel.id);
+                const tpMatched = (nativeTp && nativeTp.available && (!nativeTp.tagId || !sel.id || String(nativeTp.tagId) === String(sel.id))) ? nativeTp : null;
+
+                const limitations = [
+                    "Account-wide /api/tags/ contact_count is non-filter total; baseEligible (ready & !DNC & !FDNC) is pre-timezone/pre-suppression.",
+                    "CallTools /api/calls/ ignores tags/tag_id/contact__tags/contact__list_id params; list-level calls & >5min pitches come from /api/tagperformance/?tag_ids__in=."
+                ];
+                if (tpMatched) {
+                    const tpTzLabel = tpMatched.timeZone || "America/New_York";
+                    limitations.push(
+                        "Native TagPerformance scope: " + tpTzLabel +
+                        (tpMatched.isEtAligned ? " (ET custom ISO bounds aligned with filter telemetry)" : (" vs " + tz + " filter logs")) +
+                        "; Outbound Agent Connect (" + (tpMatched.callsOutboundAgentConnect ?? "—") +
+                        ") vs Outbound Human (" + (tpMatched.callsOutboundHuman ?? "—") + ") differs by +" +
+                        (tpMatched.connectDeltaAgentMinusHuman ?? 0) + " agent-connected legs (direct outbound 'Answered' calls with app_user, non-additive with Human)."
+                    );
+                } else {
+                    limitations.push("Pitches (>5m): UNAVAILABLE unless /api/tagperformance/ or complete >300s call log is loaded (no standalone PITCH call disposition).");
+                }
+                if (sharedFilters.length > 0) {
+                    limitations.push(sharedFilters.length + " FILTER-VERIFIED filter(s) are SHARED across multiple tags — their filter-level call metrics are NOT list-exclusive.");
+                }
+                if (dedicatedFilters.length > 0) {
+                    limitations.push(dedicatedFilters.length + " FILTER-VERIFIED filter(s) target ONLY this list (filter_tags.length === 1).");
+                }
+                if (invMatched && Array.isArray(invMatched.errors) && invMatched.errors.length > 0) {
+                    limitations.push("Some /api/contacts/ count queries returned errors: " + invMatched.errors.slice(0, 3).join("; "));
+                }
+                if (verifiedFiltersCount === 0 && assocFilters.length > 0) {
+                    limitations.push("No FILTER-VERIFIED live filter explicitly referenced this list ID/name; campaign/excluded associations are shown separately.");
+                }
+
+                // Centralized provenance map for every required metric (TagPerformance list-native prioritized over filter aggregates)
+                const srcTag = "/api/tags/" + (sel.id || "") + "/";
+                const srcContacts = invMatched ? invMatched.source : "UNAVAILABLE";
+                const listDialsVal = tpMatched && tpMatched.callsOutbound !== null ? tpMatched.callsOutbound : (allDedicated ? dedicatedTotals.dials : null);
+                const listDialsSrc = tpMatched && tpMatched.callsOutbound !== null ? tpMatched.source : (allDedicated ? ("/api/calls/?live_filter_id=" + dedicatedFilters.map(f => f.filterId).join(",")) : "UNAVAILABLE");
+                const listDialsScope = tpMatched && tpMatched.callsOutbound !== null ? ("LIST-SPECIFIC (/api/tagperformance/ · " + (tpMatched.timeZone || "US/Pacific") + ")") : (allDedicated ? "DEDICATED-LIST-ONLY" : "UNAVAILABLE (SHARED/NO DEDICATED FILTER)");
+                const listHumanVal = tpMatched && tpMatched.callsOutboundHuman !== null ? tpMatched.callsOutboundHuman : (allDedicated ? dedicatedTotals.humanConnects : null);
+                const listConnRateVal = tpMatched ? tpMatched.connectionRateStrictHuman : (allDedicated ? dedicatedTotals.connectRate : null);
+                const listPitchesVal = tpMatched && tpMatched.pitchesOver5Min !== null ? tpMatched.pitchesOver5Min : (allDedicated ? dedicatedTotals.pitches : null);
+                const listPitchRateVal = tpMatched ? tpMatched.pitchRateAllHuman : ((listHumanVal > 0 && listPitchesVal !== null) ? Number(((listPitchesVal / listHumanVal) * 100).toFixed(2)) : null);
+                const listPitchDenom = tpMatched ? tpMatched.totalHumanAll : listHumanVal;
+
+                const metrics = {
+                    listInventory: makeMetricProvenance({
+                        value: invMatched && invMatched.totalContacts !== null ? invMatched.totalContacts : sel.contactCount,
+                        source: invMatched && invMatched.totalContacts !== null ? srcContacts : srcTag,
+                        sourceIds: sel.id ? [sel.id] : [],
+                        populationScope: "LIST-SPECIFIC (CURRENT TAG MEMBERSHIP)",
+                        reportingPeriod: "Current Snapshot",
+                        completeness: (invMatched && invMatched.totalContacts !== null) || sel.contactCount !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness,
+                        limitations: ["Current tag membership only; historical point-in-time snapshots unavailable."]
+                    }),
+                    callableBaseEligible: makeMetricProvenance({
+                        value: invMatched ? invMatched.baseEligiblePreTzSuppress : sel.callableCount,
+                        source: invMatched ? (srcContacts + "&ready=true&do_not_contact=false&all_phone_numbers_fdnc=false") : "UNAVAILABLE",
+                        sourceIds: sel.id ? [sel.id] : [],
+                        populationScope: "LIST-SPECIFIC (PRE-TZ/PRE-SUPPRESS)",
+                        reportingPeriod: "Current Snapshot",
+                        completeness: invMatched && invMatched.baseEligiblePreTzSuppress !== null ? "PARTIAL" : "UNAVAILABLE",
+                        freshness,
+                        confidence: invMatched && invMatched.baseEligiblePreTzSuppress !== null ? "MODERATE" : "NONE",
+                        limitations: ["Excludes DNC/FDNC/not-ready; does not apply per-filter suppress_until or state calling hours."]
+                    }),
+                    excludedDnc: makeMetricProvenance({
+                        value: invMatched ? invMatched.dncTrue : null,
+                        source: invMatched ? (srcContacts + "&do_not_contact=true") : "UNAVAILABLE",
+                        sourceIds: sel.id ? [sel.id] : [],
+                        populationScope: "LIST-SPECIFIC (DNC FLAG)",
+                        reportingPeriod: "Current Snapshot",
+                        completeness: invMatched && invMatched.dncConserved ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    excludedFdnc: makeMetricProvenance({
+                        value: invMatched ? invMatched.fdncTrue : null,
+                        source: invMatched ? (srcContacts + "&all_phone_numbers_fdnc=true") : "UNAVAILABLE",
+                        sourceIds: sel.id ? [sel.id] : [],
+                        populationScope: "LIST-SPECIFIC (ALL NUMBERS FDNC)",
+                        reportingPeriod: "Current Snapshot",
+                        completeness: invMatched && invMatched.fdncConserved ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    dials: makeMetricProvenance({
+                        value: listDialsVal,
+                        source: listDialsSrc,
+                        sourceIds: tpMatched ? [sel.id] : dedicatedFilters.map(f => f.filterId),
+                        populationScope: listDialsScope,
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        completeness: listDialsVal !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness,
+                        confidence: listDialsVal !== null ? "HIGH" : "NONE"
+                    }),
+                    humanConnects: makeMetricProvenance({
+                        value: listHumanVal,
+                        source: tpMatched ? tpMatched.source : (allDedicated ? "/api/calls/?system_disposition=Answered+Human+Agentconnect" : "UNAVAILABLE"),
+                        sourceIds: tpMatched ? [sel.id] : dedicatedFilters.map(f => f.filterId),
+                        populationScope: listDialsScope,
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        numerator: listHumanVal,
+                        denominator: listDialsVal,
+                        completeness: listHumanVal !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    humanAgentConnects: makeMetricProvenance({
+                        value: tpMatched ? tpMatched.callsOutboundAgentConnect : null,
+                        source: tpMatched ? tpMatched.source : "UNAVAILABLE",
+                        sourceIds: tpMatched ? [sel.id] : [],
+                        populationScope: tpMatched ? ("LIST-SPECIFIC (AGENT CONNECT · Δ+" + (tpMatched.connectDeltaAgentMinusHuman ?? 0) + " vs Human)") : "UNAVAILABLE",
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        numerator: tpMatched ? tpMatched.callsOutboundAgentConnect : null,
+                        denominator: tpMatched ? tpMatched.callsOutbound : null,
+                        completeness: tpMatched && tpMatched.callsOutboundAgentConnect !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    connectRate: makeMetricProvenance({
+                        value: listConnRateVal,
+                        display: listConnRateVal !== null ? (listConnRateVal + "%") : "UNAVAILABLE",
+                        source: listDialsSrc,
+                        populationScope: listDialsScope,
+                        numerator: listHumanVal,
+                        denominator: listDialsVal,
+                        completeness: listConnRateVal !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    pitches: makeMetricProvenance({
+                        value: listPitchesVal,
+                        source: tpMatched ? tpMatched.source : "UNAVAILABLE",
+                        sourceIds: tpMatched ? [sel.id] : [],
+                        populationScope: tpMatched ? "LIST-SPECIFIC (NATIVE CALLS > 5MIN · OUTBOUND+INBOUND)" : "UNAVAILABLE",
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        completeness: listPitchesVal !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness,
+                        confidence: listPitchesVal !== null ? "HIGH" : "NONE",
+                        limitations: tpMatched ? ["Uses native CallTools 'Calls Over 5Min' bucket; period-scoped in " + (tpMatched.timeZone || "US/Pacific") + "."] : ["CallTools /api/calls/ carries no direct list_id filter; native /api/tagperformance/ required."]
+                    }),
+                    pitchRate: makeMetricProvenance({
+                        value: listPitchRateVal,
+                        display: listPitchRateVal !== null ? (listPitchRateVal + "%") : "UNAVAILABLE",
+                        source: tpMatched ? tpMatched.source : "UNAVAILABLE",
+                        numerator: listPitchesVal,
+                        denominator: listPitchDenom,
+                        populationScope: tpMatched ? ("DENOM: Out+In Human (" + (listPitchDenom ?? "—") + ")") : "UNAVAILABLE",
+                        completeness: listPitchRateVal !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    goals: makeMetricProvenance({
+                        value: tpMatched ? tpMatched.goals : null,
+                        source: tpMatched ? tpMatched.source : "UNAVAILABLE",
+                        sourceIds: tpMatched ? [sel.id] : [],
+                        populationScope: tpMatched ? "LIST-SPECIFIC (PERIOD GOALS)" : "UNAVAILABLE",
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        completeness: tpMatched && tpMatched.goals !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    callDispoSaleToday: makeMetricProvenance({
+                        value: tpMatched ? tpMatched.callDispoSale : null,
+                        source: tpMatched ? tpMatched.source : "UNAVAILABLE",
+                        sourceIds: tpMatched ? [sel.id] : [],
+                        populationScope: tpMatched ? "LIST-SPECIFIC (PERIOD CALL DISPO: SALE)" : "UNAVAILABLE",
+                        reportingPeriod: tpMatched ? (periodLabel + " [" + (tpMatched.timeZone || "US/Pacific") + "]") : periodLabel,
+                        completeness: tpMatched && tpMatched.callDispoSale !== null ? "COMPLETE" : "UNAVAILABLE",
+                        freshness
+                    }),
+                    saleDispContactsCurrent: makeMetricProvenance({
+                        value: invMatched ? invMatched.saleDispContacts : null,
+                        source: invMatched && invMatched.saleDispositionId ? (srcContacts + "&call_disposition_id=" + invMatched.saleDispositionId) : "UNAVAILABLE",
+                        sourceIds: invMatched && invMatched.saleDispositionId ? [invMatched.saleDispositionId] : [],
+                        populationScope: "LIST-SPECIFIC (CURRENT LIFETIME CONTACT DISPOSITION)",
+                        reportingPeriod: "Current Snapshot (Non-Period-Scoped)",
+                        completeness: invMatched && invMatched.saleDispContacts !== null ? "PARTIAL" : "UNAVAILABLE",
+                        freshness,
+                        confidence: invMatched && invMatched.saleDispContacts !== null ? "MODERATE" : "NONE",
+                        limitations: ["Lifetime current contact disposition across all prior dates; differs from period-scoped Call Dispo:Sale."]
+                    }),
+                    verifiedSales: makeMetricProvenance({
+                        value: null,
+                        source: "UNAVAILABLE",
+                        populationScope: "UNAVAILABLE",
+                        reportingPeriod: periodLabel,
+                        completeness: "UNAVAILABLE",
+                        freshness,
+                        confidence: "NONE",
+                        limitations: ["Independent Sale Review verification (Verified/Held/Not Eligible) is not linked per list ID in CallTools API."]
+                    }),
+                    salesPer1000Dials: makeMetricProvenance({
+                        value: null,
+                        display: "UNAVAILABLE",
+                        source: "UNAVAILABLE",
+                        populationScope: "UNAVAILABLE",
+                        reportingPeriod: periodLabel,
+                        numerator: null,
+                        denominator: listDialsVal,
+                        completeness: "UNAVAILABLE",
+                        freshness,
+                        confidence: "NONE",
+                        limitations: ["Requires independently verified per-list sales; Sale Review is campaign/filter-level only."]
+                    })
+                };
+
+                const reconciliationSummary = {
+                    outboundDialsAccounted: tpMatched ? {
+                        callsTotal: tpMatched.callsTotal,
+                        callsOutbound: tpMatched.callsOutbound,
+                        callsInbound: tpMatched.callsInbound,
+                        callsOutboundHuman: tpMatched.callsOutboundHuman,
+                        callsOutboundAgentConnect: tpMatched.callsOutboundAgentConnect,
+                        callsOutboundMachine: tpMatched.callsOutboundMachine,
+                        callsOutboundNoanswer: tpMatched.callsOutboundNoanswer,
+                        callsOutboundOtherNonAdditive: tpMatched.callsOutboundOtherNonAdditive,
+                        callsTotalEqualsOutPlusIn: (tpMatched.callsTotal !== null && tpMatched.callsOutbound !== null && tpMatched.callsInbound !== null)
+                            ? (tpMatched.callsOutbound + tpMatched.callsInbound === tpMatched.callsTotal) : null
+                    } : null,
+                    contactInventoryReconciliation: invMatched ? {
+                        tagMembershipTotal: invMatched.totalContacts,
+                        readyTrue: invMatched.readyTrue,
+                        readyFalse: invMatched.readyFalse,
+                        readyConservedExact: invMatched.readyConserved,
+                        baseEligiblePreTzSuppress: invMatched.baseEligiblePreTzSuppress,
+                        dncTrue: invMatched.dncTrue,
+                        fdncTrue: invMatched.fdncTrue,
+                        explanation: "Tag Membership (" + (invMatched.totalContacts ?? "—") + ") = Ready TRUE (" + (invMatched.readyTrue ?? "—") + ") + Ready FALSE (" + (invMatched.readyFalse ?? "—") + "). Base Eligible (" + (invMatched.baseEligiblePreTzSuppress ?? "—") + ") requires ready=true & !DNC & !FDNC; Filter callable/TZ-ignored counts belong to each filter's multi-tag rule set, never list membership."
+                    } : null,
+                    agentConnectVsHumanDelta: tpMatched ? tpMatched.connectDeltaAgentMinusHuman : null,
+                    agentConnectVsHumanExplanation: tpMatched
+                        ? ("Outbound Agent Connect (" + (tpMatched.callsOutboundAgentConnect ?? "—") + ") exceeds Strict Outbound Human (" + (tpMatched.callsOutboundHuman ?? "—") + ") by " + (tpMatched.connectDeltaAgentMinusHuman ?? 0) + " calls (includes direct outbound 'Answered' calls with assigned app_user; non-additive with Human); CallTools native Connection Rate (" + (tpMatched.connectionRateNative ?? "—") + "%) divides Agent Connect by Outbound Dials.")
+                        : "Native /api/tagperformance/ unavailable to reconcile Human vs Agent Connect.",
+                    goalsVsContactSaleExplanation: "Period Call Dispo:Sale (" + (tpMatched && tpMatched.callDispoSale !== null ? tpMatched.callDispoSale : "—") + ") & Goals (" + (tpMatched && tpMatched.goals !== null ? tpMatched.goals : "—") + ") cover the selected date range in " + (tpMatched ? tpMatched.timeZone : tz) + ", whereas Contacts SALE Dispo (" + (invMatched && invMatched.saleDispContacts !== null ? invMatched.saleDispContacts : "—") + ") reflects current contact-level lifetime disposition across prior dates.",
+                    timeZoneAligned: Boolean(tpMatched && (tpMatched.isEtAligned || tpMatched.timeZone === tz)),
+                    timeZoneDifferenceNote: tpMatched
+                        ? (tpMatched.isEtAligned
+                            ? ("Aligned on " + tz + " window (" + String(tpMatched.windowStartIso || "").slice(0, 19) + "Z -> " + String(tpMatched.windowEndIso || "").slice(0, 19) + "Z via custom bounds).")
+                            : (tpMatched.timeZone && tpMatched.timeZone !== tz
+                                ? ("CallTools native /api/tagperformance/ range evaluates in " + tpMatched.timeZone + " whereas extension filter telemetry uses " + tz + ".")
+                                : null))
+                        : null
+                };
+
+                return {
+                    status: "FOUND",
+                    query: qRaw,
+                    matchMode,
+                    matches: [sel],
+                    selected: sel,
+                    filters: assocFilters,
+                    verifiedFiltersCount,
+                    dedicatedFiltersCount: dedicatedFilters.length,
+                    sharedFiltersCount: sharedFilters.length,
+                    assignedCampaigns: assignedCampNames,
+                    listContactInventory: invMatched,
+                    nativeTagPerformance: tpMatched,
+                    reconciliationSummary,
+                    dedicatedTotals,
+                    verifiedTotals,
+                    totalRowScope,
+                    metrics,
+                    totals: Object.assign({}, safeTotals, {
+                        listSpecificDials: listDialsVal,
+                        listSpecificHuman: listHumanVal,
+                        listSpecificAgentConnect: tpMatched ? tpMatched.callsOutboundAgentConnect : null,
+                        listSpecificPitches: listPitchesVal,
+                        listSpecificPitchRate: listPitchRateVal,
+                        listSpecificGoals: tpMatched ? tpMatched.goals : null,
+                        listSpecificCallDispoSale: tpMatched ? tpMatched.callDispoSale : null,
+                        filterCount: assocFilters.length,
+                        verifiedFiltersCount,
+                        dedicatedFiltersCount: dedicatedFilters.length,
+                        sharedFiltersCount: sharedFilters.length,
+                        totalRowScope
+                    }),
+                    freshness,
+                    reportingPeriod: periodKey,
+                    reportingPeriodLabel: periodLabel,
+                    periodWindow: o.periodWindow || null,
+                    timezone: tz,
+                    limitations,
+                    observedAt: nowMs
+                };
+            }
+
+            function exportListReportToCsvText(res, mode) {
+                const esc = (v) => '"' + String(v !== undefined && v !== null ? v : "").replace(/"/g, '""') + '"';
+                if (!res || res.status !== "FOUND" || !res.selected) {
+                    return '"Status","Query","Message"\n' + [res ? res.status : "EMPTY", res ? res.query : "", "No resolved list available for export."].map(esc).join(",");
+                }
+                const s = res.selected;
+                const fl = Array.isArray(res.filters) ? res.filters : [];
+                const t = res.totals || {};
+                const inv = res.listContactInventory || null;
+                const tp = res.nativeTagPerformance || null;
+                const m = res.metrics || {};
+                const period = res.reportingPeriodLabel || res.reportingPeriod || "Today (ET)";
+                const tz = res.timezone || "America/New_York";
+                const tpTz = (tp && tp.timeZone) ? tp.timeZone : "UNAVAILABLE";
+                const meta = res.searchMeta || null;
+                const scanStatus = meta ? (meta.liveFiltersComplete ? (meta.liveFiltersDetailMissing ? "NO_FILTER_TAGS" : "COMPLETE") : "PARTIAL") : "UNKNOWN";
+                const tpCalls = tp && tp.callsTotal !== null ? tp.callsTotal : "UNAVAILABLE";
+                const tpOut = tp && tp.callsOutbound !== null ? tp.callsOutbound : "UNAVAILABLE";
+                const tpOutHuman = tp && tp.callsOutboundHuman !== null ? tp.callsOutboundHuman : "UNAVAILABLE";
+                const tpOutAg = tp && tp.callsOutboundAgentConnect !== null ? tp.callsOutboundAgentConnect : "UNAVAILABLE";
+                const tpConnPct = tp && tp.connectionRateStrictHuman !== null ? tp.connectionRateStrictHuman : "UNAVAILABLE";
+                const tpIn = tp && tp.callsInbound !== null ? tp.callsInbound : "UNAVAILABLE";
+                const tpInHuman = tp && tp.callsInboundHuman !== null ? tp.callsInboundHuman : "UNAVAILABLE";
+                const tpPitches = tp && tp.pitchesOver5Min !== null ? tp.pitchesOver5Min : (t.listSpecificPitches ?? "UNAVAILABLE");
+                const tpPitchRate = tp && tp.pitchRateAllHuman !== null ? tp.pitchRateAllHuman : (t.listSpecificPitchRate ?? "UNAVAILABLE");
+                const tpGoals = tp && tp.goals !== null ? tp.goals : "UNAVAILABLE";
+                const tpCallSale = tp && tp.callDispoSale !== null ? tp.callDispoSale : "UNAVAILABLE";
+                const lines = [];
+                if (mode === "filters") {
+                    lines.push(["List ID", "List Name", "Filter ID", "Filter Name", "Campaign", "Relationship", "Filter Ownership", "Tags In Filter", "Active Calls", "Dials", "Human Connects", "Connect Rate %", "Machine/AMD", "Abandoned", "Pitches", "SALE Cand. (API)", "Verified Sales", "Held", "Not Eligible", "Sales Conv %", "Sales/1K Dials", "Filter Callable", "TZ-Ignored", "Period", "TZ", "Confidence"].map(esc).join(","));
+                    fl.forEach(f => lines.push([s.id, s.name, f.filterId, f.filterName, f.campaignName, f.relationship, f.filterOwnership || f.relationship, f.filterTagsCount ?? "UNAVAILABLE", f.activeCalls ?? "UNAVAILABLE", f.dials ?? "UNAVAILABLE", f.humanConnects ?? "UNAVAILABLE", f.connectRate ?? "UNAVAILABLE", f.machineAmd ?? "UNAVAILABLE", f.abandoned ?? "UNAVAILABLE", f.pitches ?? "UNAVAILABLE", f.saleCandidatesApi ?? "UNAVAILABLE", f.verifiedSales ?? "UNAVAILABLE", f.heldSales ?? "UNAVAILABLE", f.notEligible ?? "UNAVAILABLE", f.salesConversion ?? "UNAVAILABLE", f.salesPer1000Dials ?? "UNAVAILABLE", f.callableLeads ?? "UNAVAILABLE", f.tzIgnoredCount ?? "UNAVAILABLE", period, tz, f.attributionConfidence].map(esc).join(",")));
+                    lines.push(["TOTAL", s.name, fl.length + " filters", "", s.campaignName || "", (t.verifiedFiltersCount || 0) + " verified", t.totalRowScope || "UNAVAILABLE", "", "", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.machineAmd ?? "UNAVAILABLE", t.abandoned ?? "UNAVAILABLE", t.pitches ?? "UNAVAILABLE", t.saleCandidatesApi ?? "UNAVAILABLE", t.verifiedSales ?? "UNAVAILABLE", t.heldSales ?? "UNAVAILABLE", t.notEligible ?? "UNAVAILABLE", t.salesConversion ?? "UNAVAILABLE", t.salesPer1000Dials ?? "UNAVAILABLE", "", "", period, tz, "AGGREGATE"].map(esc).join(","));
+                } else if (mode === "calls") {
+                    lines.push(["Scope", "List ID", "List Name", "Filter ID", "Relationship", "Filter Ownership", "Total Calls (List)", "Outbound Dials", "Human Connects", "Agent Connect", "Connect Rate %", "Machine/AMD", "Abandoned", "Inbound Calls", "Inbound Human", "Pitches (>5Min)", "Pitch Rate %", "Period", "TZ"].map(esc).join(","));
+                    lines.push(["LIST-NATIVE (TagPerformance)", s.id, s.name, "TAG #" + s.id, "LIST-SPECIFIC", "NATIVE-TAG", tpCalls, tpOut, tpOutHuman, tpOutAg, tpConnPct, tp ? (tp.callsOutboundMachine ?? "UNAVAILABLE") : "UNAVAILABLE", tp ? (tp.callsOutboundNoanswer ?? "UNAVAILABLE") : "UNAVAILABLE", tpIn, tpInHuman, tpPitches, tpPitchRate, period, tpTz].map(esc).join(","));
+                    fl.forEach(f => lines.push(["FILTER", s.id, s.name, f.filterId, f.relationship, f.filterOwnership || f.relationship, f.dials ?? "UNAVAILABLE", f.dials ?? "UNAVAILABLE", f.humanConnects ?? "UNAVAILABLE", "UNAVAILABLE", f.connectRate ?? "UNAVAILABLE", f.machineAmd ?? "UNAVAILABLE", f.abandoned ?? "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", f.pitches ?? "UNAVAILABLE", "UNAVAILABLE", period, tz].map(esc).join(",")));
+                    lines.push(["FILTER_TOTAL", s.id, s.name, fl.length + " filters", (t.verifiedFiltersCount || 0) + " verified", t.totalRowScope || "UNAVAILABLE", t.dials ?? "UNAVAILABLE", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.machineAmd ?? "UNAVAILABLE", t.abandoned ?? "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", t.pitches ?? "UNAVAILABLE", "UNAVAILABLE", period, tz].map(esc).join(","));
+                } else if (mode === "sales") {
+                    lines.push(["Scope", "List ID", "List Name", "Filter ID", "Relationship", "Filter Ownership", "Goals (Period)", "Call Dispo:Sale (Period)", "SALE Cand. (API)", "Verified Sales", "Held", "Not Eligible", "Total Candidates", "Contact SALE Disp (Lifetime)", "Period", "TZ"].map(esc).join(","));
+                    lines.push(["LIST-NATIVE (TagPerformance)", s.id, s.name, "TAG #" + s.id, "LIST-SPECIFIC", "NATIVE-TAG", tpGoals, tpCallSale, "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE", period, tpTz].map(esc).join(","));
+                    fl.forEach(f => lines.push(["FILTER", s.id, s.name, f.filterId, f.relationship, f.filterOwnership || f.relationship, "UNAVAILABLE", "UNAVAILABLE", f.saleCandidatesApi ?? "UNAVAILABLE", f.verifiedSales ?? "UNAVAILABLE", f.heldSales ?? "UNAVAILABLE", f.notEligible ?? "UNAVAILABLE", f.totalSalesCandidates ?? "UNAVAILABLE", inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE", period, tz].map(esc).join(",")));
+                    lines.push(["FILTER_TOTAL", s.id, s.name, fl.length + " filters", "", t.totalRowScope || "UNAVAILABLE", tpGoals, tpCallSale, t.saleCandidatesApi ?? "UNAVAILABLE", t.verifiedSales ?? "UNAVAILABLE", t.heldSales ?? "UNAVAILABLE", t.notEligible ?? "UNAVAILABLE", t.totalSalesCandidates ?? "UNAVAILABLE", inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE", period, tz].map(esc).join(","));
+                } else if (mode === "inventory") {
+                    lines.push(["List ID", "List Name", "Total Contacts (Tag)", "Ready True", "Ready False", "DNC True", "All-FDNC True", "Base Eligible (Pre-TZ)", "Never Dialed", "Attempted", "Ever Human", "SALE Disp (Lifetime)", "Ready Conserved", "Filter ID", "Filter Ownership", "Filter Count", "TZ-Ignored Count", "Relationship"].map(esc).join(","));
+                    const tc = inv && inv.totalContacts !== null ? inv.totalContacts : (s.contactCount ?? "UNAVAILABLE");
+                    const rt = inv && inv.readyTrue !== null ? inv.readyTrue : "UNAVAILABLE";
+                    const rf = inv && inv.readyFalse !== null ? inv.readyFalse : "UNAVAILABLE";
+                    const dt = inv && inv.dncTrue !== null ? inv.dncTrue : "UNAVAILABLE";
+                    const ft = inv && inv.fdncTrue !== null ? inv.fdncTrue : "UNAVAILABLE";
+                    const be = inv && inv.baseEligiblePreTzSuppress !== null ? inv.baseEligiblePreTzSuppress : (s.callableCount ?? "UNAVAILABLE");
+                    const nd = inv && inv.neverDialed !== null ? inv.neverDialed : "UNAVAILABLE";
+                    const att = inv && inv.attemptedContacts !== null ? inv.attemptedContacts : "UNAVAILABLE";
+                    const eh = inv && inv.everHumanContacts !== null ? inv.everHumanContacts : "UNAVAILABLE";
+                    const sd = inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE";
+                    const rc = inv && inv.readyConserved !== null ? (inv.readyConserved ? "EXACT" : "MISMATCH") : "UNAVAILABLE";
+                    if (fl.length === 0) {
+                        lines.push([s.id, s.name, tc, rt, rf, dt, ft, be, nd, att, eh, sd, rc, "", "UNVERIFIED", "UNAVAILABLE", "UNAVAILABLE", "UNVERIFIED"].map(esc).join(","));
+                    } else {
+                        fl.forEach(f => lines.push([s.id, s.name, tc, rt, rf, dt, ft, be, nd, att, eh, sd, rc, f.filterId, f.filterOwnership || f.relationship, f.callableLeads ?? "UNAVAILABLE", f.tzIgnoredCount ?? "UNAVAILABLE", f.relationship].map(esc).join(",")));
+                    }
+                } else if (mode === "complete") {
+                    lines.push(["Scope", "List ID", "List Name", "Campaign", "Filter ID", "Filter Name", "Relationship", "Filter Ownership", "Tags In Filter", "Tag Count", "Base Eligible (Pre-TZ)", "DNC", "All-FDNC", "Never Dialed", "Ever Human", "Filter Callable", "TZ-Ignored", "Outbound Dials", "Human Connects", "Agent Connect", "Connect Rate %", "Machine/AMD", "Inbound Calls", "Pitches (>5Min)", "Pitch Rate %", "Goals (Period)", "Call Dispo:Sale (Period)", "SALE Cand. (API)", "Verified Sales", "Contact SALE Disp (Lifetime)", "Period", "TZ", "Scan Status", "Freshness", "Confidence"].map(esc).join(","));
+                    const tc = inv && inv.totalContacts !== null ? inv.totalContacts : (s.contactCount ?? "UNAVAILABLE");
+                    const be = inv && inv.baseEligiblePreTzSuppress !== null ? inv.baseEligiblePreTzSuppress : (s.callableCount ?? "UNAVAILABLE");
+                    const dt = inv && inv.dncTrue !== null ? inv.dncTrue : "UNAVAILABLE";
+                    const ft = inv && inv.fdncTrue !== null ? inv.fdncTrue : "UNAVAILABLE";
+                    const nd = inv && inv.neverDialed !== null ? inv.neverDialed : "UNAVAILABLE";
+                    const eh = inv && inv.everHumanContacts !== null ? inv.everHumanContacts : "UNAVAILABLE";
+                    const sd = inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE";
+                    lines.push(["LIST-NATIVE", s.id, s.name, s.campaignName || "", "TAG #" + s.id, s.name, "LIST-SPECIFIC", "NATIVE-TAG", 1, tc, be, dt, ft, nd, eh, "UNAVAILABLE", "UNAVAILABLE", tpOut, tpOutHuman, tpOutAg, tpConnPct, tp ? (tp.callsOutboundMachine ?? "UNAVAILABLE") : "UNAVAILABLE", tpIn, tpPitches, tpPitchRate, tpGoals, tpCallSale, "UNAVAILABLE", "UNAVAILABLE", sd, period, tpTz, scanStatus, res.freshness, tp ? "HIGH" : "UNAVAILABLE"].map(esc).join(","));
+                    fl.forEach(f => lines.push(["FILTER", s.id, s.name, f.campaignName, f.filterId, f.filterName, f.relationship, f.filterOwnership || f.relationship, f.filterTagsCount ?? "UNAVAILABLE", tc, be, dt, ft, nd, eh, f.callableLeads ?? "UNAVAILABLE", f.tzIgnoredCount ?? "UNAVAILABLE", f.dials ?? "UNAVAILABLE", f.humanConnects ?? "UNAVAILABLE", "UNAVAILABLE", f.connectRate ?? "UNAVAILABLE", f.machineAmd ?? "UNAVAILABLE", "UNAVAILABLE", f.pitches ?? "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", f.saleCandidatesApi ?? "UNAVAILABLE", f.verifiedSales ?? "UNAVAILABLE", sd, period, tz, scanStatus, res.freshness, f.attributionConfidence].map(esc).join(",")));
+                    lines.push(["FILTER_TOTAL", s.id, s.name, s.campaignName || "", fl.length + " filters", "", (t.verifiedFiltersCount || 0) + " verified", t.totalRowScope || "UNAVAILABLE", "", tc, be, dt, ft, nd, eh, "", "", t.dials ?? "UNAVAILABLE", t.humanConnects ?? "UNAVAILABLE", "UNAVAILABLE", t.connectRate ?? "UNAVAILABLE", t.machineAmd ?? "UNAVAILABLE", "UNAVAILABLE", t.pitches ?? "UNAVAILABLE", "UNAVAILABLE", tpGoals, tpCallSale, t.saleCandidatesApi ?? "UNAVAILABLE", t.verifiedSales ?? "UNAVAILABLE", sd, period, tz, scanStatus, res.freshness, "AGGREGATE"].map(esc).join(","));
+                } else {
+                    lines.push(["List ID", "List Name", "Assigned Campaigns", "Associated Filters", "FILTER-VERIFIED", "Dedicated Filters", "Shared Filters", "Total Contacts (Tag)", "Base Eligible (Pre-TZ)", "DNC", "All-FDNC", "Never Dialed", "Ever Human", "Contact SALE Disp (Lifetime)", "Outbound Dials (List)", "Human Connects (List)", "Agent Connect (List)", "Connect Rate %", "Inbound Calls (List)", "Pitches >5Min (List)", "Pitch Rate %", "Goals (Period)", "Call Dispo:Sale (Period)", "Filter Calls Scope", "Period", "TagPerf TZ", "Scan Status", "Freshness"].map(esc).join(","));
+                    lines.push([
+                        s.id, s.name, s.campaignName || "", fl.length, t.verifiedFiltersCount || 0,
+                        t.dedicatedFiltersCount || 0, t.sharedFiltersCount || 0,
+                        inv && inv.totalContacts !== null ? inv.totalContacts : (s.contactCount ?? "UNAVAILABLE"),
+                        inv && inv.baseEligiblePreTzSuppress !== null ? inv.baseEligiblePreTzSuppress : (s.callableCount ?? "UNAVAILABLE"),
+                        inv && inv.dncTrue !== null ? inv.dncTrue : "UNAVAILABLE",
+                        inv && inv.fdncTrue !== null ? inv.fdncTrue : "UNAVAILABLE",
+                        inv && inv.neverDialed !== null ? inv.neverDialed : "UNAVAILABLE",
+                        inv && inv.everHumanContacts !== null ? inv.everHumanContacts : "UNAVAILABLE",
+                        inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "UNAVAILABLE",
+                        m.dials && m.dials.value !== null ? m.dials.value : tpOut,
+                        m.humanConnects && m.humanConnects.value !== null ? m.humanConnects.value : tpOutHuman,
+                        tpOutAg,
+                        m.connectRate && m.connectRate.value !== null ? m.connectRate.value : tpConnPct,
+                        tpIn, tpPitches, tpPitchRate, tpGoals, tpCallSale,
+                        t.totalRowScope || "UNAVAILABLE", period, tpTz, scanStatus, res.freshness
+                    ].map(esc).join(","));
+                }
+                return lines.join("\n");
+            }
+
+            function rankListSuggestions(rawQuery, opts) {
+                const q = String(rawQuery !== undefined && rawQuery !== null ? rawQuery : "").trim();
+                const o = opts && typeof opts === "object" ? opts : {};
+                const tags = Array.isArray(o.tags) ? o.tags : [];
+                const liveFilters = Array.isArray(o.liveFilters) ? o.liveFilters : [];
+                const campaigns = Array.isArray(o.campaigns) ? o.campaigns : [];
+                const maxResults = Math.max(1, Math.min(25, Number(o.limit || 12)));
+                if (!q) {
+                    return { query: "", count: 0, truncated: false, suggestions: [] };
+                }
+                const qLow = q.toLowerCase();
+                const qNorm = normalizeListSearchText(q);
+                const isNumeric = /^\d+$/.test(q);
+
+                const campById = new Map();
+                campaigns.forEach(c => {
+                    if (!c || typeof c !== "object") return;
+                    const cid = String(c.id ?? c.campaign_id ?? "").trim();
+                    const cname = String(c.name || "").trim();
+                    if (cid) campById.set(cid, cname || ("Campaign #" + cid));
+                });
+
+                // Map exact tag names to detect duplicates cleanly
+                const nameCount = new Map();
+                const seenIds = new Set();
+                const candidates = [];
+
+                tags.forEach(t => {
+                    if (!t || typeof t !== "object") return;
+                    const tid = t.id !== undefined && t.id !== null ? String(t.id).trim() : "";
+                    const tname = String(t.name || "").trim();
+                    if (!tid && !tname) return;
+                    const dedupKey = tid || ("name:" + normalizeListSearchText(tname));
+                    if (seenIds.has(dedupKey)) return;
+                    seenIds.add(dedupKey);
+                    const tNorm = normalizeListSearchText(tname);
+                    if (tNorm) nameCount.set(tNorm, (nameCount.get(tNorm) || 0) + 1);
+                    const tLow = tname.toLowerCase();
+                    const exactId = Boolean(tid && tid === q);
+                    const exactName = Boolean(tNorm && tNorm === qNorm);
+                    const idPrefix = Boolean(tid && tid.startsWith(q));
+                    const namePrefix = Boolean(tLow && tLow.startsWith(qLow));
+                    const idSub = Boolean(tid && tid.includes(q));
+                    const nameSub = Boolean((tLow && tLow.includes(qLow)) || (qNorm && tNorm.includes(qNorm)));
+                    if (!exactId && !exactName && !idPrefix && !namePrefix && !idSub && !nameSub) return;
+
+                    let rank = 4;
+                    let matchType = "PARTIAL_NAME";
+                    if (exactId) { rank = 0; matchType = "EXACT_ID"; }
+                    else if (exactName) { rank = 1; matchType = "EXACT_NAME"; }
+                    else if (isNumeric && idPrefix) { rank = 2; matchType = "PARTIAL_ID"; }
+                    else if (namePrefix) { rank = 2; matchType = "PARTIAL_NAME"; }
+                    else if (idSub) { rank = 3; matchType = "PARTIAL_ID"; }
+
+                    const contactCnt = numOrNullList(t.contact_count ?? t.contactCount);
+                    const campId = (t.campaign_id !== undefined && t.campaign_id !== null)
+                        ? String(t.campaign_id).trim()
+                        : (t.campaign && typeof t.campaign === "object" && t.campaign.id !== undefined ? String(t.campaign.id).trim() : null);
+
+                    // Find associated live filters quickly with true tag-count ownership classification
+                    const assocFilters = [];
+                    liveFilters.forEach(lf => {
+                        if (!lf || typeof lf !== "object") return;
+                        const rel = classifyListFilterRelationship({ id: tid, name: tname, campaign_id: campId }, lf);
+                        if (rel === "FILTER-VERIFIED" || rel === "EXCLUDED" || rel === "CONFIGURED" || rel === "CAMPAIGN-ASSOCIATED") {
+                            const ftArr = [].concat(
+                                Array.isArray(lf.filter_tags) ? lf.filter_tags : [],
+                                Array.isArray(lf.include_tags) ? lf.include_tags : [],
+                                Array.isArray(lf.tags) ? lf.tags : [],
+                                Array.isArray(lf.tag_ids) ? lf.tag_ids : []
+                            );
+                            const uniqueTags = new Set(ftArr.map(x => String(typeof x === "object" && x ? (x.id ?? x.tag_id ?? x.name) : x)).filter(Boolean));
+                            const tagsLen = uniqueTags.size;
+                            const ownership = rel === "EXCLUDED"
+                                ? "EXCLUDED"
+                                : (rel === "FILTER-VERIFIED" ? (tagsLen <= 1 ? "DEDICATED" : "SHARED") : rel);
+                            assocFilters.push({
+                                filterId: lf.id !== undefined && lf.id !== null ? String(lf.id) : null,
+                                filterName: String(lf.name || "").trim() || ("Filter #" + (lf.id || "?")),
+                                campaignId: lf.campaign_id !== undefined && lf.campaign_id !== null ? String(lf.campaign_id) : (lf.campaign ? String(lf.campaign) : null),
+                                campaignName: lf.campaign_name || (lf.campaign_id ? (campById.get(String(lf.campaign_id)) || null) : null),
+                                relationship: rel,
+                                filterOwnership: ownership,
+                                filterTagsCount: tagsLen
+                            });
+                        }
+                    });
+                    const dedicatedCount = assocFilters.filter(f => f.filterOwnership === "DEDICATED").length;
+                    const sharedCount = assocFilters.filter(f => f.filterOwnership === "SHARED").length;
+                    const resolvedCampName = (campId && campById.get(campId)) ||
+                        (t.campaign_name ? String(t.campaign_name) : null) ||
+                        (assocFilters.find(f => f.campaignName) || {}).campaignName ||
+                        (assocFilters.find(f => f.campaignId) ? ("Campaign #" + assocFilters.find(f => f.campaignId).campaignId) : null);
+
+                    candidates.push({
+                        id: tid,
+                        name: tname || ("Tag #" + tid),
+                        matchType,
+                        rank,
+                        contactCount: contactCnt,
+                        populationLabel: contactCnt !== null ? "Tag Membership (Account)" : "Source does not expose count",
+                        campaignId: campId,
+                        campaignName: resolvedCampName || null,
+                        associatedFilters: assocFilters.slice(0, 6),
+                        totalAssociatedFilters: assocFilters.length,
+                        dedicatedCount,
+                        sharedCount,
+                        sourceConfidence: tid ? "HIGH" : "MODERATE",
+                        normName: tNorm
+                    });
+                });
+
+                candidates.sort((a, b) => {
+                    if (a.rank !== b.rank) return a.rank - b.rank;
+                    const ca = a.contactCount !== null ? a.contactCount : -1;
+                    const cb = b.contactCount !== null ? b.contactCount : -1;
+                    if (cb !== ca) return cb - ca;
+                    return String(a.id || "").localeCompare(String(b.id || ""), undefined, { numeric: true });
+                });
+
+                const sliced = candidates.slice(0, maxResults).map(c => Object.assign({}, c, {
+                    isDuplicateName: Boolean(c.normName && (nameCount.get(c.normName) || 0) > 1)
+                }));
+
+                return {
+                    query: q,
+                    count: candidates.length,
+                    truncated: candidates.length > maxResults,
+                    suggestions: sliced
+                };
+            }
+
+            const ListIntelligence = {
+                normalizeListSearchText,
+                classifyListFilterRelationship,
+                classifyCallPitch,
+                aggregateAttributedCallsForList,
+                resolveListSearch,
+                rankListSuggestions,
+                exportListReportToCsvText
+            };
+
+            const RoomIntelligence = {
+                extractRoomIdFromAgentId,
+                buildRoomIntelligenceSnapshot,
+                buildForecastingSnapshot,
+                buildExecutiveInsights,
+                buildRecommendationsSnapshot,
+                exportRoomReportToCsvText,
+                METRIC_DEFINITIONS
+            };
+
+            const CTGuardian = {
+                AUDIT_STORAGE_KEY: "ct_east3_guardian_audit_v1",
+                ALLOWED_ACTIONS: ["INVALIDATE_EXPIRED_CACHE", "RECOMPUTE_DERIVED_ROLLUPS", "RESET_STUCK_UI_STATE"],
+                evaluateGuardianHealth(engine, context = {}, now = Date.now()) {
+                    if (engine && typeof engine.evaluateGuardianHealth === "function") {
+                        return engine.evaluateGuardianHealth(context, now);
+                    }
+                    const tmp = new CTDataIntelligenceEngine();
+                    return tmp.evaluateGuardianHealth(context, now);
+                },
+                executeGuardianRecovery(engine, action, context = {}, now = Date.now()) {
+                    if (engine && typeof engine.executeGuardianRecovery === "function") {
+                        return engine.executeGuardianRecovery(action, context, now);
+                    }
+                    const tmp = new CTDataIntelligenceEngine();
+                    return tmp.executeGuardianRecovery(action, context, now);
+                }
+            };
 
             return {
                 BUILD_ID: CT_EAST3_BUILD_ID,
                 CT_EAST3_BUILD_ID,
                 CTDataIntelligenceEngine,
-                METRIC_THRESHOLDS
+                CTGuardian,
+                METRIC_THRESHOLDS,
+                METRIC_DEFINITIONS,
+                RoomIntelligence,
+                ListIntelligence
             };
         }));

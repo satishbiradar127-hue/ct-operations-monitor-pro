@@ -26,7 +26,7 @@ function run() {
 
     // 4. dashboard.js: Live Filter Targeting never reports VERIFIED when campaign feed is degraded/unavailable
     assert.ok(dashCode.includes("campaignUnavailableOrDegraded"), "Campaign unavailable guard for LFT must exist");
-    assert.ok(dashCode.includes("TARGETING: UNAVAILABLE (CAMPAIGN FEED DEGRADED)"), "Degraded LFT badge must exist");
+    assert.ok(dashCode.includes("CALL LOG: UNAVAILABLE (CAMPAIGN FEED DEGRADED)"), "Degraded LFT badge must exist");
 
     console.log("AUTH_401_CASCADE_PROTECTION_TEST PASSED");
 }

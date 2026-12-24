@@ -2366,4 +2366,909 @@ CT.evaluateAbandonmentRate = CT.computeOutboundAbandonment;
     }
 })(typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this));
 
+    // Canonical Live Filter Targeting Metric & Reconciliation Layer (Single Source of Truth)
+    CT.reconcileLftActivityMetrics = function (lftApi, invMatch, nowMs) {
+        const now = Number(nowMs || Date.now());
+        const warnings = [];
+        const hasApi = Boolean(lftApi && lftApi.source === "API_CALLS_LIVE_FILTER" && lftApi.dials !== null && lftApi.dials !== undefined && Number.isFinite(Number(lftApi.dials)));
+        const dials = hasApi ? Math.max(0, Number(lftApi.dials)) : ((invMatch && invMatch.dialsToday !== null && invMatch.dialsToday !== undefined) ? Math.max(0, Number(invMatch.dialsToday)) : null);
+        const humanConnects = hasApi ? Math.max(0, Number(lftApi.humanConnects || 0)) : ((invMatch && invMatch.humanConnectsToday !== null && invMatch.humanConnectsToday !== undefined) ? Math.max(0, Number(invMatch.humanConnectsToday)) : null);
+        const machineConnects = (hasApi && lftApi.machineConnects !== null && lftApi.machineConnects !== undefined) ? Math.max(0, Number(lftApi.machineConnects)) : ((invMatch && invMatch.machineConnectsToday !== null && invMatch.machineConnectsToday !== undefined) ? Math.max(0, Number(invMatch.machineConnectsToday)) : null);
+        const abandoned = hasApi ? Math.max(0, Number(lftApi.abandoned || 0)) : ((invMatch && invMatch.abandonedToday !== null && invMatch.abandonedToday !== undefined) ? Math.max(0, Number(invMatch.abandonedToday)) : null);
+        const otherNoTalk = (hasApi && lftApi.otherNoTalk !== null && lftApi.otherNoTalk !== undefined && Number.isFinite(Number(lftApi.otherNoTalk))) ? Math.max(0, Number(lftApi.otherNoTalk)) : null;
+        const unknownOutcomes = (hasApi && lftApi.unknownOutcomes !== null && lftApi.unknownOutcomes !== undefined && Number.isFinite(Number(lftApi.unknownOutcomes))) ? Math.max(0, Number(lftApi.unknownOutcomes)) : null;
+        const connectedTotal = (humanConnects !== null || machineConnects !== null) ? ((humanConnects || 0) + (machineConnects || 0)) : null;
+        const knownSum = (humanConnects !== null && machineConnects !== null && abandoned !== null) ? (humanConnects + machineConnects + abandoned) : null;
+        const residualOther = (dials !== null && knownSum !== null && otherNoTalk === null) ? Math.max(0, dials - knownSum) : null;
+        const accountedTotal = (knownSum !== null)
+            ? (knownSum + (otherNoTalk !== null ? otherNoTalk : (residualOther || 0)) + (unknownOutcomes || 0))
+            : null;
+        const reconciliationDelta = (dials !== null && accountedTotal !== null) ? (accountedTotal - dials) : null;
+        const humanConnectRate = (dials !== null && dials > 0 && humanConnects !== null) ? ((humanConnects / dials) * 100) : null;
+        const machineRate = (dials !== null && dials > 0 && machineConnects !== null) ? ((machineConnects / dials) * 100) : null;
+        const abandonmentRate = (humanConnects !== null && humanConnects > 0 && abandoned !== null) ? ((abandoned / humanConnects) * 100) : (abandoned === 0 ? 0 : null);
+        const observedAt = (lftApi && lftApi.observedAt) ? Number(lftApi.observedAt) : ((invMatch && invMatch.observedAt) ? Number(invMatch.observedAt) : null);
+        const isStale = Boolean(observedAt && (now - observedAt) > 180000);
+        const reconStatus = (lftApi && lftApi.reconciliation && lftApi.reconciliation.status) ? String(lftApi.reconciliation.status) : (hasApi ? "UNKNOWN" : "UNAVAILABLE");
+        if (reconciliationDelta !== null && reconciliationDelta !== 0) {
+            warnings.push("Activity outcome sum differs from Total Dials by " + (reconciliationDelta > 0 ? "+" : "") + reconciliationDelta);
+        }
+        if (unknownOutcomes !== null && unknownOutcomes > 0) {
+            warnings.push(unknownOutcomes + " dial(s) have unclassified system_disposition");
+        }
+        if (reconStatus === "PARTIAL" || reconStatus === "TRUNCATED" || reconStatus === "DISCREPANCY") {
+            warnings.push((lftApi && lftApi.reconciliation && lftApi.reconciliation.reason) ? lftApi.reconciliation.reason : ("Call log status: " + reconStatus));
+        }
+        if (isStale) {
+            warnings.push("Activity telemetry is stale (>" + Math.floor((now - observedAt) / 1000) + "s old)");
+        }
+        return {
+            available: dials !== null,
+            hasFullCallLog: Boolean(hasApi && lftApi.isComplete),
+            hasPhase1Counts: hasApi,
+            dials,
+            humanConnects,
+            machineConnects,
+            abandoned,
+            otherNoTalk,
+            unknownOutcomes,
+            residualOther,
+            connectedTotal,
+            accountedTotal,
+            reconciliationDelta,
+            humanConnectRate,
+            machineRate,
+            abandonmentRate,
+            reconciled: Boolean(dials !== null && reconciliationDelta === 0 && (unknownOutcomes === null || unknownOutcomes === 0)),
+            reconStatus,
+            isStale,
+            observedAt,
+            period: "Today (America/New_York)",
+            source: hasApi ? "CallTools /api/calls/" : (invMatch ? "Inventory Cache" : "UNAVAILABLE"),
+            warnings
+        };
+    };
+
+    CT.reconcileLftSalesMetrics = function (salesSummary, cId, fId, fName) {
+        if (!salesSummary || typeof salesSummary !== "object") {
+            return {
+                available: false,
+                filterTotalSale: null,
+                filterVerified: null,
+                filterHeld: null,
+                filterNotEligible: null,
+                verificationRate: null,
+                otherFilterSales: null,
+                inboundSales: null,
+                unattributedSales: null,
+                globalTotalSale: null,
+                excludedFromFilterTotal: null,
+                reconciled: false,
+                rawSaleRecs: [],
+                verSaleRecs: [],
+                warnings: ["Sales ledger unavailable"]
+            };
+        }
+        const normCmp = function (nm) {
+            return String(nm || "").replace(/\s*\([0-9]{2,6}\)\s*/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+        };
+        const normLow = fName ? normCmp(fName) : "";
+        const fidStr = fId ? String(fId).trim() : "";
+        const allCand = (Array.isArray(salesSummary.allCandidates) ? salesSummary.allCandidates : []).filter(r => r && !r.larSlotOnly);
+        const eligAll = (Array.isArray(salesSummary.eligibleSales) ? salesSummary.eligibleSales : []).filter(r => r && !r.larSlotOnly);
+        const matchesFilter = function (rec) {
+            const sFid = String(rec.liveFilterId || "").trim();
+            const sFnameRaw = String(rec.liveFilterName || rec.liveFilter || "").trim();
+            if (sFnameRaw.toLowerCase().includes("unattributed")) return false;
+            if (fidStr && sFid && sFid === fidStr) return true;
+            const sNorm = normCmp(sFnameRaw);
+            if (normLow && sNorm && sNorm === normLow) return true;
+            return false;
+        };
+        const rawSaleRecs = allCand.filter(matchesFilter);
+        const verSaleRecs = eligAll.filter(matchesFilter);
+        const filterTotalSale = rawSaleRecs.length;
+        const filterVerified = verSaleRecs.length;
+        const filterHeld = rawSaleRecs.filter(r => r.eligibilityDecision === "HOLD" || r.verificationStatus === "HOLD" || r.status === "HELD").length;
+        const filterNotEligible = rawSaleRecs.filter(r => r.eligibilityDecision === "EXCLUDE" || r.verificationStatus === "EXCLUDED" || r.verificationStatus === "NOT_ELIGIBLE").length;
+        const verificationRate = filterTotalSale > 0 ? ((filterVerified / filterTotalSale) * 100) : null;
+
+        let otherFilterSales = 0;
+        let inboundSales = 0;
+        let unattributedSales = 0;
+        allCand.forEach(rec => {
+            if (matchesFilter(rec)) return;
+            if (rec.isInbound) {
+                inboundSales++;
+                return;
+            }
+            const sFid = String(rec.liveFilterId || "").trim();
+            const sFname = String(rec.liveFilterName || rec.liveFilter || "").trim();
+            if ((sFid || (sFname && !sFname.toLowerCase().includes("unattributed")))) {
+                otherFilterSales++;
+            } else {
+                unattributedSales++;
+            }
+        });
+        const excludedFromFilterTotal = otherFilterSales + inboundSales + unattributedSales;
+        const globalTotalSale = filterTotalSale + excludedFromFilterTotal;
+        const reconciled = Boolean(filterTotalSale === (filterVerified + filterHeld + filterNotEligible) && globalTotalSale === allCand.length);
+        const warnings = [];
+        if (!reconciled) {
+            warnings.push("Filter SALE breakdown (" + filterVerified + " verified + " + filterHeld + " held + " + filterNotEligible + " not eligible) differs from Total SALE (" + filterTotalSale + ")");
+        }
+        if (unattributedSales > 0) {
+            warnings.push(unattributedSales + " outbound SALE record(s) lack live_filter attribution");
+        }
+        return {
+            available: true,
+            filterTotalSale,
+            filterVerified,
+            filterHeld,
+            filterNotEligible,
+            verificationRate,
+            otherFilterSales,
+            inboundSales,
+            unattributedSales,
+            globalTotalSale,
+            excludedFromFilterTotal,
+            reconciled,
+            rawSaleRecs,
+            verSaleRecs,
+            warnings
+        };
+    };
+
+    /**
+     * Canonical Campaign-Scoped Metric Model (Single Source of Truth).
+     * Every metric includes campaignId, campaignName, filterId, filterName, value,
+     * definition, source, reportingPeriod, timezone, observedAt, freshness, verificationStatus.
+     * Never mixes periods/scopes, never converts unavailable data to 0, never falls back across campaigns.
+     */
+    CT.buildCanonicalCampaignMetricModel = function (ctx) {
+        const o = ctx && typeof ctx === "object" ? ctx : {};
+        const now = Number(o.nowMs || Date.now());
+        const cId = o.campaignId ? String(o.campaignId).trim() : null;
+        const cName = o.campaignName ? String(o.campaignName).trim() : (cId ? ("Campaign #" + cId) : null);
+        const fId = o.filterId ? String(o.filterId).trim() : null;
+        const fName = o.filterName ? String(o.filterName).trim() : null;
+        const actRecon = o.actRecon || null;
+        const salesRecon = o.salesRecon || null;
+        const campLfApi = o.campLfApi || null;
+        const tagAttr = o.tagAttr || null;
+        const campObj = o.campaign || null;
+
+        const freshnessFor = function (obsAt, maxAgeMs) {
+            if (!obsAt || !Number.isFinite(Number(obsAt)) || Number(obsAt) <= 0) return "UNAVAILABLE";
+            const age = now - Number(obsAt);
+            if (age <= (maxAgeMs || 180000)) return "FRESH";
+            return "STALE";
+        };
+        const mkMetric = function (opts) {
+            const val = (opts.value !== undefined && opts.value !== null && Number.isFinite(Number(opts.value))) ? Number(opts.value) : null;
+            const obs = (opts.observedAt && Number.isFinite(Number(opts.observedAt))) ? Number(opts.observedAt) : null;
+            const fr = freshnessFor(obs, opts.maxAgeMs);
+            let ver = opts.verificationStatus || (val === null ? "UNAVAILABLE" : (fr === "STALE" ? "STALE" : "VERIFIED"));
+            if (val === null && ver === "VERIFIED") ver = "UNAVAILABLE";
+            return {
+                campaignId: cId,
+                campaignName: cName,
+                filterId: fId,
+                filterName: fName,
+                tagId: opts.tagId ? String(opts.tagId) : null,
+                metricName: opts.metricName || "",
+                value: val,
+                definition: opts.definition || "",
+                source: opts.source || "UNAVAILABLE",
+                reportingPeriod: opts.reportingPeriod || "Today",
+                timezone: opts.timezone || "America/New_York",
+                observedAt: obs,
+                freshness: fr,
+                verificationStatus: ver,
+                reconciliationStatus: opts.reconciliationStatus || (ver === "VERIFIED" ? "RECONCILED" : ver)
+            };
+        };
+
+        const actObs = actRecon && actRecon.observedAt ? actRecon.observedAt : null;
+        const actVer = !actRecon || !actRecon.available ? "UNAVAILABLE" : (actRecon.isStale ? "STALE" : (actRecon.hasFullCallLog ? "VERIFIED" : "PARTIAL"));
+        const salesObs = o.salesObservedAt || (salesRecon && salesRecon.available ? now : null);
+        const salesVer = !salesRecon || !salesRecon.available ? "UNAVAILABLE" : (salesRecon.reconciled ? "VERIFIED" : "PARTIAL");
+
+        const invObs = o.filterInventoryObservedAt || (campLfApi && campLfApi.observedAt) || null;
+        const filterCallableVal = (o.filterCallableLeads !== undefined && o.filterCallableLeads !== null && Number.isFinite(Number(o.filterCallableLeads)))
+            ? Math.max(0, Number(o.filterCallableLeads)) : null;
+        const campLiveLeadsVal = (campObj && campObj.campaignTotalContacts !== undefined && campObj.campaignTotalContacts !== null && Number.isFinite(Number(campObj.campaignTotalContacts)))
+            ? Math.max(0, Number(campObj.campaignTotalContacts))
+            : ((campObj && campObj.__contactsAvailable !== false && campObj.__contacts !== undefined && campObj.__contacts !== null && Number.isFinite(Number(campObj.__contacts)))
+                ? Math.max(0, Number(campObj.__contacts)) : null);
+        const ignoreTzVal = (o.filterIgnoreTzCount !== undefined && o.filterIgnoreTzCount !== null && Number.isFinite(Number(o.filterIgnoreTzCount)))
+            ? Math.max(0, Number(o.filterIgnoreTzCount)) : null;
+
+        const tagObs = tagAttr && tagAttr.observedAt ? tagAttr.observedAt : null;
+        const tagFresh = freshnessFor(tagObs, 180000) === "FRESH";
+        const liveCallsVal = (tagAttr && tagFresh && tagAttr.totalActiveCalls !== undefined && tagAttr.totalActiveCalls !== null)
+            ? Number(tagAttr.totalActiveCalls) : null;
+
+        const runObs = campLfApi && campLfApi.observedAt ? campLfApi.observedAt : null;
+        const runFresh = freshnessFor(runObs, 120000) === "FRESH";
+        const canonicalRunningState = !fName
+            ? "UNASSIGNED"
+            : (campLfApi && campLfApi.runningState && runFresh
+                ? String(campLfApi.runningState)
+                : ((campObj && campObj.active === false) ? "ASSIGNED — NOT RUNNING" : "UNVERIFIED"));
+
+        const campStatusDials = (campObj && campObj.__outbound !== undefined && campObj.__outbound !== null && Number.isFinite(Number(campObj.__outbound)))
+            ? Number(campObj.__outbound) : null;
+        const campStatusHuman = (campObj && campObj.__human !== undefined && campObj.__human !== null && Number.isFinite(Number(campObj.__human)))
+            ? Number(campObj.__human) : null;
+        const scopeDiscrepancies = [];
+        if (actRecon && actRecon.dials !== null && campStatusDials !== null && campStatusDials !== actRecon.dials) {
+            scopeDiscrepancies.push("Filter Today Dials (" + actRecon.dials + ", /api/calls/) vs Campaign Status Counter (" + campStatusDials + ", /api/campaignstatuses/) differ in scope/period");
+        }
+        if (actRecon && actRecon.humanConnects !== null && campStatusHuman !== null && campStatusHuman !== actRecon.humanConnects) {
+            scopeDiscrepancies.push("Filter Today Human Connects (" + actRecon.humanConnects + ", /api/calls/) vs Campaign Status Counter (" + campStatusHuman + ", /api/campaignstatuses/) differ in scope/period");
+        }
+        if (filterCallableVal !== null && campLiveLeadsVal !== null && filterCallableVal !== campLiveLeadsVal) {
+            scopeDiscrepancies.push("Filter Callable Leads (" + filterCallableVal + ", /api/livefilters/) vs Campaign Live Leads (" + campLiveLeadsVal + ", /api/campaignstatuses/) measure distinct pools");
+        }
+
+        const perTagActiveCalls = {};
+        const tagTotalContacts = {};
+        if (tagAttr && Array.isArray(tagAttr.targetTags)) {
+            tagAttr.targetTags.forEach(function (t) {
+                if (!t || !t.tagId) return;
+                const tid = String(t.tagId);
+                perTagActiveCalls[tid] = mkMetric({
+                    tagId: tid,
+                    metricName: "perTagActiveCalls",
+                    value: (tagFresh && t.activeCalls !== null && t.activeCalls !== undefined) ? Number(t.activeCalls) : null,
+                    definition: "Current live calls on campaign #" + (cId || "?") + " whose contact carries Target Tag #" + tid,
+                    source: tagFresh ? "CallTools /api/livephonecalls/ + /api/contacts/{id}/" : "UNAVAILABLE",
+                    reportingPeriod: "Real-Time Snapshot",
+                    observedAt: tagObs,
+                    verificationStatus: (tagFresh && t.activeCalls !== null && t.activeCalls !== undefined && tagAttr.unresolvedActiveCalls === 0) ? "VERIFIED" : (tagFresh && t.activeCalls !== null ? "PARTIAL" : "UNVERIFIED")
+                });
+                tagTotalContacts[tid] = mkMetric({
+                    tagId: tid,
+                    metricName: "tagTotalContacts",
+                    value: (t.totalTagContacts !== null && t.totalTagContacts !== undefined) ? Number(t.totalTagContacts) : null,
+                    definition: "Account-wide total contacts carrying Tag #" + tid + " (not filter-scoped callable count)",
+                    source: t.totalTagContactsSource === "API_TAGS" ? "CallTools /api/tags/" : "UNAVAILABLE",
+                    reportingPeriod: "Account Snapshot",
+                    observedAt: tagObs,
+                    verificationStatus: (t.totalTagContacts !== null && t.totalTagContacts !== undefined) ? "VERIFIED" : "UNAVAILABLE"
+                });
+            });
+        }
+
+        return {
+            campaignId: cId,
+            campaignName: cName,
+            filterId: fId,
+            filterName: fName,
+            canonicalRunningState: canonicalRunningState,
+            runningObservedAt: runObs,
+            runningFreshness: freshnessFor(runObs, 120000),
+            scopeDiscrepancies: scopeDiscrepancies,
+            metrics: {
+                totalDials: mkMetric({
+                    metricName: "totalDials",
+                    value: actRecon ? actRecon.dials : null,
+                    definition: "Total outbound dial attempts for campaign + live filter today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                humanConnects: mkMetric({
+                    metricName: "humanConnects",
+                    value: actRecon ? actRecon.humanConnects : null,
+                    definition: "Answered Human Agentconnect calls for campaign + live filter today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                humanConnectionRate: mkMetric({
+                    metricName: "humanConnectionRate",
+                    value: actRecon ? actRecon.humanConnectRate : null,
+                    definition: "Human Connects / Total Dials * 100 for campaign + live filter today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                machineAmd: mkMetric({
+                    metricName: "machineAmd",
+                    value: actRecon ? actRecon.machineConnects : null,
+                    definition: "Answered Machine / AMD calls for campaign + live filter today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                abandonedCalls: mkMetric({
+                    metricName: "abandonedCalls",
+                    value: actRecon ? actRecon.abandoned : null,
+                    definition: "Answered Human Abandoned calls for campaign + live filter today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                otherNoTalkOutcomes: mkMetric({
+                    metricName: "otherNoTalkOutcomes",
+                    value: actRecon ? (actRecon.otherNoTalk !== null ? actRecon.otherNoTalk : actRecon.residualOther) : null,
+                    definition: "No-answer, busy, failed, and other non-talk dial outcomes today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                unknownOutcomes: mkMetric({
+                    metricName: "unknownOutcomes",
+                    value: actRecon ? actRecon.unknownOutcomes : null,
+                    definition: "Calls with unclassified system_disposition today",
+                    source: actRecon ? actRecon.source : "UNAVAILABLE",
+                    observedAt: actObs,
+                    verificationStatus: actVer,
+                    reconciliationStatus: actRecon ? actRecon.reconStatus : "UNAVAILABLE"
+                }),
+                sales: mkMetric({
+                    metricName: "sales",
+                    value: salesRecon && salesRecon.available ? salesRecon.filterTotalSale : null,
+                    definition: "All SALE-disposition records attributed to this live filter today",
+                    source: "CallTools /api/calls/ (SALE ledger)",
+                    observedAt: salesObs,
+                    verificationStatus: salesVer
+                }),
+                verifiedSales: mkMetric({
+                    metricName: "verifiedSales",
+                    value: salesRecon && salesRecon.available ? salesRecon.filterVerified : null,
+                    definition: "Strictly verified (INCLUDE) SALE records attributed to this live filter today",
+                    source: "CallTools /api/calls/ (SALE ledger)",
+                    observedAt: salesObs,
+                    verificationStatus: salesVer
+                }),
+                heldSales: mkMetric({
+                    metricName: "heldSales",
+                    value: salesRecon && salesRecon.available ? salesRecon.filterHeld : null,
+                    definition: "Held (HOLD) SALE records attributed to this live filter today",
+                    source: "CallTools /api/calls/ (SALE ledger)",
+                    observedAt: salesObs,
+                    verificationStatus: salesVer
+                }),
+                notEligible: mkMetric({
+                    metricName: "notEligible",
+                    value: salesRecon && salesRecon.available ? salesRecon.filterNotEligible : null,
+                    definition: "Excluded / Not Eligible (EXCLUDE) SALE records attributed to this live filter today",
+                    source: "CallTools /api/calls/ (SALE ledger)",
+                    observedAt: salesObs,
+                    verificationStatus: salesVer
+                }),
+                unattributedSales: mkMetric({
+                    metricName: "unattributedSales",
+                    value: salesRecon && salesRecon.available ? salesRecon.unattributedSales : null,
+                    definition: "Outbound SALE records today lacking live_filter attribution",
+                    source: "CallTools /api/calls/ (SALE ledger)",
+                    observedAt: salesObs,
+                    verificationStatus: salesVer
+                }),
+                filterCallableLeads: mkMetric({
+                    metricName: "filterCallableLeads",
+                    value: filterCallableVal,
+                    definition: "Contacts currently callable under Live Filter (respects timezone, suppression, DNC)",
+                    source: o.filterInventorySource || "CallTools /api/livefilters/{id}/",
+                    reportingPeriod: "Real-Time Snapshot",
+                    observedAt: invObs,
+                    verificationStatus: filterCallableVal !== null ? (freshnessFor(invObs, 180000) === "FRESH" ? "VERIFIED" : "STALE") : "UNAVAILABLE"
+                }),
+                campaignLiveLeads: mkMetric({
+                    metricName: "campaignLiveLeads",
+                    value: campLiveLeadsVal,
+                    definition: "Campaign-level total_contact_count from /api/campaignstatuses/ (distinct from filter callable count)",
+                    source: campObj ? (campObj.source || "CallTools /api/campaignstatuses/") : "UNAVAILABLE",
+                    reportingPeriod: "Real-Time Snapshot",
+                    observedAt: campObj && campObj.observedAt ? campObj.observedAt : null
+                }),
+                filterTotalMatchingIgnoreTz: mkMetric({
+                    metricName: "filterTotalMatchingIgnoreTz",
+                    value: ignoreTzVal,
+                    definition: "Live Filter matching contacts ignoring timezone restrictions (ignore_time_zone_count)",
+                    source: "CallTools /api/livefilters/{id}/",
+                    reportingPeriod: "Real-Time Snapshot",
+                    observedAt: invObs
+                }),
+                liveCalls: mkMetric({
+                    metricName: "liveCalls",
+                    value: liveCallsVal,
+                    definition: "Active live calls currently on this campaign from /api/livephonecalls/",
+                    source: tagFresh ? "CallTools /api/livephonecalls/" : "UNAVAILABLE",
+                    reportingPeriod: "Real-Time Snapshot",
+                    observedAt: tagObs,
+                    verificationStatus: (tagFresh && tagAttr && tagAttr.unresolvedActiveCalls === 0) ? "VERIFIED" : (tagFresh ? "PARTIAL" : "UNVERIFIED")
+                }),
+                tagTotalContacts: tagTotalContacts,
+                perTagActiveCalls: perTagActiveCalls
+            }
+        };
+    };
+
+    /**
+     * Tracks per-agent state transitions, current-state duration, long-waiting available agents,
+     * and unclassified/conflicting states using strictly observed agent telemetry.
+     */
+    CT.recordWorkforceTransitions = function (prevState, agents, nowMs) {
+        const now = Number(nowMs || Date.now());
+        const prevMap = (prevState && prevState.byAgent && typeof prevState.byAgent === "object") ? prevState.byAgent : {};
+        const prevLog = (prevState && Array.isArray(prevState.log)) ? prevState.log.slice(-60) : [];
+        const nextByAgent = {};
+        const nextLog = prevLog.slice();
+        const longWaitingAvailable = [];
+        const conflictingStates = [];
+        const list = Array.isArray(agents) ? agents : [];
+
+        list.forEach(function (ag) {
+            if (!ag) return;
+            const id = String(ag.agentId || ag.id || ag.agentName || "").trim();
+            if (!id) return;
+            const name = String(ag.agentName || ag.name || id).trim();
+            const status = String(ag.agentStatus || ag.status || "Unknown").trim();
+            const ready = ag.readyState !== undefined && ag.readyState !== null ? String(ag.readyState) : (ag.ready === true ? "TRUE" : (ag.ready === false ? "FALSE" : "MISSING"));
+            const phone = String(ag.webPhoneStatus || ag.phone || "Unknown").trim();
+            const liveCalls = Number(ag.liveCallsCount || 0);
+            const sig = status + "|" + ready + "|" + phone;
+            const prev = prevMap[id] || null;
+            const changed = Boolean(prev && prev.sig !== sig);
+            const enteredAt = (prev && !changed && Number.isFinite(prev.enteredAt)) ? prev.enteredAt : now;
+            const durationMs = Math.max(0, now - enteredAt);
+            const transitionCount = prev ? (Number(prev.transitionCount || 0) + (changed ? 1 : 0)) : 0;
+
+            if (changed) {
+                nextLog.unshift({
+                    ts: now,
+                    agentId: id,
+                    agentName: name,
+                    fromStatus: prev.status,
+                    toStatus: status,
+                    fromReady: prev.ready,
+                    toReady: ready,
+                    phone: phone,
+                    durationInPrevMs: Math.max(0, now - Number(prev.enteredAt || now))
+                });
+            }
+
+            const rec = {
+                agentId: id,
+                agentName: name,
+                status: status,
+                ready: ready,
+                phone: phone,
+                liveCalls: liveCalls,
+                sig: sig,
+                enteredAt: enteredAt,
+                durationMs: durationMs,
+                transitionCount: transitionCount,
+                lastObservedAt: now
+            };
+            nextByAgent[id] = rec;
+
+            if (/^available$/i.test(status) && ready === "TRUE" && /registered/i.test(phone) && liveCalls === 0 && durationMs >= 120000) {
+                longWaitingAvailable.push(rec);
+            }
+            if ((/on\s*a?\s*call/i.test(status) && liveCalls === 0) || (/^available$/i.test(status) && liveCalls > 0) || /unknown|missing/i.test(status)) {
+                conflictingStates.push(rec);
+            }
+        });
+
+        return {
+            byAgent: nextByAgent,
+            log: nextLog.slice(0, 60),
+            longWaitingAvailable: longWaitingAvailable.sort((a, b) => b.durationMs - a.durationMs),
+            conflictingStates: conflictingStates,
+            observedAt: now
+        };
+    };
+
+    /**
+     * Strictly advisory Operational Decision Support evaluator grounded in canonical telemetry.
+     * Never executes or recommends automated CallTools mutations.
+     */
+    CT.buildOperationalAdvisories = function (ctx) {
+        const c = ctx && typeof ctx === "object" ? ctx : {};
+        const advisories = [];
+        const dials = Number(c.dials || 0);
+        const humanConnects = Number(c.humanConnects || 0);
+        const connRate = dials > 0 ? (humanConnects / dials) * 100 : null;
+        const filterCallable = (c.filterCallable !== null && c.filterCallable !== undefined && Number.isFinite(Number(c.filterCallable))) ? Number(c.filterCallable) : null;
+        const maxWaitSec = Number(c.maxWaitSec || 0);
+        const waitingCallers = Number(c.waitingCallers || 0);
+        const longIdleCount = Number(c.longWaitingAvailableCount || 0);
+        const unverifiedOnCall = Number(c.unverifiedOnCallCount || 0);
+        const activeLiveCalls = Number(c.activeLiveCalls || 0);
+        const filterVerifiedCalls = Number(c.filterVerifiedCalls || 0);
+        const unattributedSales = Number(c.unattributedSales || 0);
+        const nextBest = c.nextBestFilter || null;
+        const observedAt = Number(c.observedAt || Date.now());
+
+        if (dials >= 200 && connRate !== null && connRate < 5.0) {
+            const altStr = (nextBest && nextBest.name && nextBest.connRate)
+                ? (" Candidate alternative: '" + nextBest.name + "' (" + Number(nextBest.connRate).toFixed(1) + "%).")
+                : "";
+            advisories.push({
+                id: "ADV_LOW_CONN_RATE",
+                category: "OUTBOUND_PERFORMANCE",
+                severity: connRate < 3.0 ? "critical" : "warning",
+                title: "Low Human Connection Rate (" + connRate.toFixed(2) + "%)",
+                evidence: humanConnects + " human connects / " + dials + " verified dials today." + altStr,
+                source: "CallTools /api/calls/ + /api/campaignstatuses/",
+                recommendedAction: "Advisory: Review active Live Filter list mix and consider switching to a higher-yielding verified candidate in Live Filters.",
+                observedAt: observedAt
+            });
+        }
+
+        if (filterCallable !== null && filterCallable < 2000) {
+            advisories.push({
+                id: "ADV_LOW_RUNWAY",
+                category: "INVENTORY_CONSTRAINT",
+                severity: filterCallable < 500 ? "critical" : "warning",
+                title: "Low Verified Filter Callable Runway (" + filterCallable.toLocaleString() + " leads)",
+                evidence: "Active Live Filter pool is below the locked 2,000-lead runway threshold.",
+                source: "CallTools /api/livefilters/{id}/",
+                recommendedAction: "Advisory: Prepare replenishment tags or standby Live Filter before active pool exhausts.",
+                observedAt: observedAt
+            });
+        }
+
+        if ((longIdleCount > 0 && waitingCallers > 0 && maxWaitSec >= 30) || unverifiedOnCall > 0) {
+            const parts = [];
+            if (longIdleCount > 0 && waitingCallers > 0) parts.push(longIdleCount + " agent(s) Available+Ready >=120s while " + waitingCallers + " caller(s) wait (" + maxWaitSec + "s max)");
+            if (unverifiedOnCall > 0) parts.push(unverifiedOnCall + " agent(s) in Unverified On-Call transition");
+            advisories.push({
+                id: "ADV_WORKFORCE_BOTTLENECK",
+                category: "WORKFORCE_BOTTLENECK",
+                severity: (maxWaitSec >= 60 || unverifiedOnCall >= 3) ? "warning" : "info",
+                title: "Workforce Routing / State Check Recommended",
+                evidence: parts.join(" · "),
+                source: "CallTools /api/agentstatuses/ + /api/livephonecalls/",
+                recommendedAction: "Advisory: Inspect Agent Monitor for long-waiting Ready=TRUE agents or queue skill assignments.",
+                observedAt: observedAt
+            });
+        }
+
+        if ((activeLiveCalls > 0 && filterVerifiedCalls === 0) || unattributedSales > 0) {
+            const gapParts = [];
+            if (activeLiveCalls > 0 && filterVerifiedCalls === 0) gapParts.push(activeLiveCalls + " active call(s) lack running-filter UUID proof");
+            if (unattributedSales > 0) gapParts.push(unattributedSales + " outbound SALE record(s) lack live_filter attribution");
+            advisories.push({
+                id: "ADV_ATTRIBUTION_GAP",
+                category: "ATTRIBUTION_QUALITY",
+                severity: "info",
+                title: "Filter Attribution Remains UNVERIFIED",
+                evidence: gapParts.join(" · "),
+                source: "CallTools /api/livephonecalls/ + /api/calls/",
+                recommendedAction: "Advisory: Do not treat contact-matched calls as filter-verified until call UUID reconciles with live_filter_id.",
+                observedAt: observedAt
+            });
+        }
+
+        if (advisories.length === 0) {
+            advisories.push({
+                id: "ADV_NOMINAL",
+                category: "OPERATIONS_NOMINAL",
+                severity: "good",
+                title: "Operating Parameters Within Normal Thresholds",
+                evidence: "Dials: " + dials.toLocaleString() + " · Filter Callable: " + (filterCallable !== null ? filterCallable.toLocaleString() : "UNAVAILABLE"),
+                source: "Canonical EAST-3 Telemetry",
+                recommendedAction: "Advisory: Continue monitoring filter pacing and attribution freshness.",
+                observedAt: observedAt
+            });
+        }
+
+        return advisories;
+    };
+
+    /**
+     * Centralized, endpoint-aware read-only API request coordinator.
+     * Provides global in-flight deduplication, per-endpoint rate budgets,
+     * HTTP 429 / 5xx circuit breaking, Retry-After + bounded exponential backoff with jitter,
+     * bounded response cache with explicit freshness labels, and scope cancellation.
+     */
+    CT.createApiCoordinator = function (options) {
+        const opts = options && typeof options === "object" ? options : {};
+        const nowFn = typeof opts.now === "function" ? opts.now : () => Date.now();
+        const sleepFn = typeof opts.sleep === "function" ? opts.sleep : (ms) => new Promise(r => setTimeout(r, ms));
+        const maxCacheEntries = Number(opts.maxCacheEntries || 250);
+        const defaultBudgets = Object.assign({
+            "/api/calls/": { minGapMs: 2000, ttlMs: 25000, staleMs: 120000 },
+            "/api/livephonecalls/": { minGapMs: 1500, ttlMs: 4000, staleMs: 30000 },
+            "/api/agentstatuses/": { minGapMs: 1500, ttlMs: 4000, staleMs: 30000 },
+            "/api/campaignstatuses/": { minGapMs: 1500, ttlMs: 8000, staleMs: 45000 },
+            "/api/livefilters/": { minGapMs: 1500, ttlMs: 20000, staleMs: 180000 },
+            "/api/campaigns/": { minGapMs: 1500, ttlMs: 15000, staleMs: 120000 },
+            "/api/contacts/": { minGapMs: 400, ttlMs: 60000, staleMs: 300000 },
+            "/api/tags/": { minGapMs: 2000, ttlMs: 120000, staleMs: 600000 }
+        }, opts.budgets || {});
+
+        const inFlightByKey = new Map();
+        const cacheByKey = new Map();
+        const scopeControllers = new Map();
+        const endpointState = new Map();
+        const metrics = {
+            requestsTotal: 0,
+            networkRequests: 0,
+            dedupedHits: 0,
+            cacheHits: 0,
+            rateLimit429Count: 0,
+            blockedByCooldownCount: 0
+        };
+
+        function resolveEndpoint(url) {
+            try {
+                const u = new URL(String(url || ""), "https://east-3.calltools.io");
+                const p = u.pathname || "/";
+                const keys = Object.keys(defaultBudgets);
+                for (let i = 0; i < keys.length; i++) {
+                    if (p.startsWith(keys[i])) return keys[i];
+                }
+                const parts = p.split("/").filter(Boolean);
+                return parts.length >= 2 ? ("/" + parts[0] + "/" + parts[1] + "/") : p;
+            } catch (_) {
+                return String(url || "").split("?")[0] || "/";
+            }
+        }
+
+        function canonicalizeUrl(url) {
+            try {
+                const u = new URL(String(url || ""), "https://east-3.calltools.io");
+                const entries = Array.from(u.searchParams.entries()).sort((a, b) => {
+                    if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+                    return a[1] < b[1] ? -1 : (a[1] > b[1] ? 1 : 0);
+                });
+                const qs = entries.map(e => encodeURIComponent(e[0]) + "=" + encodeURIComponent(e[1])).join("&");
+                return u.origin + u.pathname + (qs ? ("?" + qs) : "");
+            } catch (_) {
+                return String(url || "");
+            }
+        }
+
+        function getEpState(ep) {
+            if (!endpointState.has(ep)) {
+                endpointState.set(ep, {
+                    endpoint: ep,
+                    circuitState: "CLOSED",
+                    cooldownUntil: 0,
+                    consecutive429: 0,
+                    consecutive5xx: 0,
+                    lastDispatchAt: 0,
+                    lastSuccessAt: 0,
+                    lastErrorAt: 0,
+                    lastHttpStatus: null,
+                    lastErrorMessage: null,
+                    queue: Promise.resolve()
+                });
+            }
+            return endpointState.get(ep);
+        }
+
+        function parseRetryAfterMs(headers, now) {
+            try {
+                const raw = headers && typeof headers.get === "function" ? headers.get("Retry-After") : null;
+                if (!raw) return null;
+                const num = Number(raw);
+                if (Number.isFinite(num) && num > 0) return Math.min(180000, Math.max(5000, Math.round(num * 1000)));
+                const dt = Date.parse(raw);
+                if (Number.isFinite(dt) && dt > now) return Math.min(180000, Math.max(5000, dt - now));
+            } catch (_) {}
+            return null;
+        }
+
+        function computeBackoffMs(consecutive, retryAfterMs, baseMs, maxMs, jitterMaxMs) {
+            if (retryAfterMs !== null && retryAfterMs !== undefined) return retryAfterMs;
+            const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.min(4, Math.max(0, consecutive - 1))));
+            const j = jitterMaxMs > 0 ? Math.floor(Math.random() * jitterMaxMs) : 0;
+            return Math.min(maxMs, exp + j);
+        }
+
+        function setCache(key, ep, data, now, httpStatus) {
+            if (cacheByKey.size >= maxCacheEntries) {
+                const firstKey = cacheByKey.keys().next().value;
+                if (firstKey !== undefined) cacheByKey.delete(firstKey);
+            }
+            cacheByKey.set(key, {
+                key,
+                endpoint: ep,
+                data,
+                okAt: now,
+                attemptedAt: now,
+                httpStatus: httpStatus || 200
+            });
+        }
+
+        function getCachedWithFreshness(key, ep, now) {
+            const c = cacheByKey.get(key);
+            if (!c) return null;
+            const budget = defaultBudgets[ep] || { ttlMs: 15000, staleMs: 120000 };
+            const ageMs = Math.max(0, now - Number(c.okAt || 0));
+            const epSt = getEpState(ep);
+            const freshness = epSt.cooldownUntil > now ? "DEGRADED" : (ageMs <= budget.ttlMs ? "CACHED" : (ageMs <= budget.staleMs ? "STALE" : "STALE"));
+            return {
+                data: c.data,
+                okAt: c.okAt,
+                attemptedAt: c.attemptedAt,
+                cacheAgeMs: ageMs,
+                freshness: freshness,
+                endpoint: ep,
+                circuitState: epSt.circuitState,
+                cooldownUntil: epSt.cooldownUntil
+            };
+        }
+
+        function cancelScope(scopeKey) {
+            const sc = scopeControllers.get(String(scopeKey || ""));
+            if (sc) {
+                sc.forEach(ctrl => { try { ctrl.abort(); } catch (_) {} });
+                scopeControllers.delete(String(scopeKey || ""));
+            }
+        }
+
+        async function execute(url, execOptions, fetcherFn) {
+            const o = execOptions && typeof execOptions === "object" ? execOptions : {};
+            const now = nowFn();
+            const ep = resolveEndpoint(url);
+            const canonKey = canonicalizeUrl(url);
+            const budget = defaultBudgets[ep] || { minGapMs: 1000, ttlMs: 15000, staleMs: 120000 };
+            const epSt = getEpState(ep);
+            metrics.requestsTotal += 1;
+
+            if (!o.bypassCache) {
+                const cached = cacheByKey.get(canonKey);
+                if (cached && (now - cached.okAt) <= Number(o.ttlMs || budget.ttlMs)) {
+                    metrics.cacheHits += 1;
+                    return {
+                        ok: true,
+                        data: cached.data,
+                        meta: getCachedWithFreshness(canonKey, ep, now)
+                    };
+                }
+            }
+
+            if (epSt.cooldownUntil > now) {
+                metrics.blockedByCooldownCount += 1;
+                const cachedFallback = o.allowStaleOnError ? getCachedWithFreshness(canonKey, ep, now) : null;
+                if (cachedFallback) {
+                    return { ok: true, fromCacheOnError: true, data: cachedFallback.data, meta: cachedFallback };
+                }
+                const remSec = Math.max(1, Math.ceil((epSt.cooldownUntil - now) / 1000));
+                const errCd = new Error("HTTP 429 (Circuit OPEN for " + ep + "; cooldown " + remSec + "s)");
+                errCd.httpStatus = 429;
+                errCd.errorCategory = "RATE_LIMIT";
+                errCd.cooldownUntil = epSt.cooldownUntil;
+                throw errCd;
+            }
+
+            if (inFlightByKey.has(canonKey)) {
+                metrics.dedupedHits += 1;
+                return inFlightByKey.get(canonKey);
+            }
+
+            const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+            if (ctrl && o.scopeKey) {
+                const sk = String(o.scopeKey);
+                if (!scopeControllers.has(sk)) scopeControllers.set(sk, new Set());
+                scopeControllers.get(sk).add(ctrl);
+            }
+
+            const reqPromise = (async () => {
+                const runTurn = epSt.queue.then(async () => {
+                    const tNow = nowFn();
+                    if (epSt.cooldownUntil > tNow) {
+                        const rem = Math.max(1, Math.ceil((epSt.cooldownUntil - tNow) / 1000));
+                        const errPre = new Error("HTTP 429 (Circuit OPEN for " + ep + "; cooldown " + rem + "s)");
+                        errPre.httpStatus = 429;
+                        errPre.errorCategory = "RATE_LIMIT";
+                        errPre.cooldownUntil = epSt.cooldownUntil;
+                        throw errPre;
+                    }
+                    const minGap = Number.isFinite(o.minGapMs) ? Number(o.minGapMs) : Number(budget.minGapMs || 0);
+                    const waitMs = minGap > 0 ? Math.max(0, epSt.lastDispatchAt + minGap - tNow) : 0;
+                    if (waitMs > 0) await sleepFn(waitMs);
+                    if (ctrl && ctrl.signal && ctrl.signal.aborted) {
+                        const errAb = new Error("Aborted obsolete request for " + ep);
+                        errAb.errorCategory = "ABORTED";
+                        throw errAb;
+                    }
+                    if (epSt.circuitState === "OPEN" && epSt.cooldownUntil <= nowFn()) {
+                        epSt.circuitState = "HALF_OPEN";
+                    }
+                    epSt.lastDispatchAt = nowFn();
+                    metrics.networkRequests += 1;
+                    const resp = await fetcherFn(url, ctrl ? ctrl.signal : null);
+                    const rNow = nowFn();
+                    if (resp && resp.ok) {
+                        epSt.circuitState = "CLOSED";
+                        epSt.cooldownUntil = 0;
+                        epSt.consecutive429 = 0;
+                        epSt.consecutive5xx = 0;
+                        epSt.lastSuccessAt = rNow;
+                        epSt.lastHttpStatus = Number(resp.status || 200);
+                        epSt.lastErrorMessage = null;
+                        const data = typeof resp.json === "function" ? await resp.json() : resp.data;
+                        setCache(canonKey, ep, data, rNow, epSt.lastHttpStatus);
+                        return {
+                            ok: true,
+                            data,
+                            meta: {
+                                freshness: "LIVE",
+                                okAt: rNow,
+                                attemptedAt: rNow,
+                                cacheAgeMs: 0,
+                                endpoint: ep,
+                                circuitState: "CLOSED",
+                                cooldownUntil: 0
+                            }
+                        };
+                    }
+                    const st = resp ? Number(resp.status || 0) : 0;
+                    epSt.lastErrorAt = rNow;
+                    epSt.lastHttpStatus = st || null;
+                    if (st === 429) {
+                        metrics.rateLimit429Count += 1;
+                        epSt.consecutive429 += 1;
+                        const raMs = parseRetryAfterMs(resp && resp.headers, rNow);
+                        const backoff = computeBackoffMs(epSt.consecutive429, raMs, Number(opts.base429Ms || 30000), 180000, Number(opts.jitterMaxMs ?? 1500));
+                        epSt.circuitState = "OPEN";
+                        epSt.cooldownUntil = Math.max(epSt.cooldownUntil, rNow + backoff);
+                        epSt.lastErrorMessage = "HTTP 429 (cooldown " + Math.round(backoff / 1000) + "s)";
+                        const err429 = new Error(epSt.lastErrorMessage);
+                        err429.httpStatus = 429;
+                        err429.errorCategory = "RATE_LIMIT";
+                        err429.cooldownUntil = epSt.cooldownUntil;
+                        throw err429;
+                    }
+                    if (st >= 500 || st === 0) {
+                        epSt.consecutive5xx += 1;
+                        if (epSt.consecutive5xx >= 3) {
+                            const b5 = computeBackoffMs(epSt.consecutive5xx - 2, null, 15000, 60000, 500);
+                            epSt.circuitState = "OPEN";
+                            epSt.cooldownUntil = Math.max(epSt.cooldownUntil, rNow + b5);
+                        }
+                    }
+                    const errOther = new Error("HTTP " + (st || "NETWORK") + " for " + ep);
+                    errOther.httpStatus = st || null;
+                    errOther.errorCategory = (st === 401 || st === 403) ? "AUTH" : (st >= 500 ? "SERVER_ERROR" : "NETWORK_ERROR");
+                    epSt.lastErrorMessage = errOther.message;
+                    throw errOther;
+                });
+                epSt.queue = runTurn.then(() => {}, () => {});
+                return runTurn;
+            })();
+
+            inFlightByKey.set(canonKey, reqPromise);
+            try {
+                return await reqPromise;
+            } finally {
+                if (inFlightByKey.get(canonKey) === reqPromise) inFlightByKey.delete(canonKey);
+                if (ctrl && o.scopeKey && scopeControllers.has(String(o.scopeKey))) {
+                    scopeControllers.get(String(o.scopeKey)).delete(ctrl);
+                }
+            }
+        }
+
+        return {
+            execute,
+            resolveEndpoint,
+            canonicalizeUrl,
+            cancelScope,
+            getCachedWithFreshness: (url) => getCachedWithFreshness(canonicalizeUrl(url), resolveEndpoint(url), nowFn()),
+            getEndpointHealth: (ep) => Object.assign({}, getEpState(ep), { queue: undefined }),
+            getAllEndpointHealth: () => {
+                const out = {};
+                endpointState.forEach((v, k) => { out[k] = Object.assign({}, v, { queue: undefined }); });
+                return out;
+            },
+            getMetrics: () => Object.assign({}, metrics)
+        };
+    };
+
 console.log("Helpers Loaded (EAST-3)");

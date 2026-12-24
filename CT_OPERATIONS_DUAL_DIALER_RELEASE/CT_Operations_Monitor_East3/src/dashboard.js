@@ -42,6 +42,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     const DIALER = "EAST-3";
     const PREFIX = "ct_east3_";
 
+    function setInlineStyleSafe(el, prop, val, priority) {
+        if (!el || !el.style) return false;
+        if (typeof el.style.setProperty === "function") {
+            if (priority !== undefined) el.style.setProperty(prop, val, priority);
+            else el.style.setProperty(prop, val);
+            return true;
+        }
+        try {
+            el.style[prop] = String(val);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     function getNyDateKey(ts) {
         const refMs = Number.isFinite(Number(ts)) && Number(ts) > 0 ? Number(ts) : Date.now();
         try {
@@ -604,6 +619,29 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     let _lastSalesIngestDateKey = null;
     const _localJsonMemo = Object.create(null);
 
+    function setHtmlIfChanged(el, nextHtml) {
+        if (!el) return false;
+        const htmlStr = nextHtml === undefined || nextHtml === null ? "" : String(nextHtml);
+        if (el._ctLastHtml === htmlStr) {
+            try {
+                if (typeof window !== "undefined") {
+                    const pf = window.__CT_EAST3_PERF__ || (window.__CT_EAST3_PERF__ = { renderCount: 0, totalRenderMs: 0, maxRenderMs: 0 });
+                    pf.htmlWritesSkipped = (pf.htmlWritesSkipped || 0) + 1;
+                }
+            } catch (_) {}
+            return false;
+        }
+        el._ctLastHtml = htmlStr;
+        el.innerHTML = htmlStr;
+        try {
+            if (typeof window !== "undefined") {
+                const pf = window.__CT_EAST3_PERF__ || (window.__CT_EAST3_PERF__ = { renderCount: 0, totalRenderMs: 0, maxRenderMs: 0 });
+                pf.htmlWritesExecuted = (pf.htmlWritesExecuted || 0) + 1;
+            }
+        } catch (_) {}
+        return true;
+    }
+
     function readCachedLocalJson(key) {
         const k = String(key || "");
         if (!k) return null;
@@ -969,7 +1007,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const path = window.location.pathname.replace(/\/+$/, "");
         const route = path === "/manager/queues" ? "queues" : path === "/manager/campaigns" ? "campaigns" : "other";
         const visible = (route === "campaigns" || route === "queues") && isDashboardRoute();
-        if (visible && !root) {
+        const needMountRecovery = Boolean(visible && (!root || root.isConnected === false || !root.querySelector(".ct-shell")));
+        if (needMountRecovery) {
             root = ensureRoot();
             if (root) {
                 ensureStyles();
@@ -977,6 +1016,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 applyLayout(state.layout);
                 applyZoom();
                 installGlobalInteractions();
+                scheduleRender();
             }
         }
         if (route === state.route && visible === state.routeVisible) return;
@@ -1401,9 +1441,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         });
 
         if (existing) {
+            if (!existing.isConnected && document.body) {
+                document.body.appendChild(existing);
+            }
             return existing;
         }
 
+        if (!document.body) return null;
         const panel = document.createElement("section");
         panel.id = DASHBOARD_ID;
         panel.setAttribute("aria-label", "CallTools Operations Dashboard");
@@ -5681,6 +5725,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <button type="button" class="ct-header-alert-bell" data-ref="headerAlertBell" style="display:none;" title="Jump to active operational alerts in Alert Center">🔔 0 Alerts</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerAgentMonitor" title="Inspect Workforce Investigation &amp; Active Call Exceptions">Agent Monitor</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerReportsCenter" title="Jump to Enterprise Reports Center">Reports Center</button>
+                            <button type="button" class="ct-header-nav-btn" data-ref="headerRoomIntel" title="Open Room Intelligence, Forecasting &amp; Recommendations">Room Intel</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerLiveFilters" title="Jump to Live Filter Targeting">Live Filters</button>
                             <button type="button" class="ct-feeds-pill-btn ct-op-pill-feeds" data-ref="feedsHealthPill" title="Inspect independent health of all monitored data feeds" style="display:none;">Feeds</button>
                             <button class="ct-header-refresh ct-op-btn-icon" type="button" data-ref="headerRefresh" aria-label="Refresh live CallTools data" title="Refresh live CallTools data">↻</button>
@@ -5701,7 +5746,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     </span>
                                     <span class="ct-top-op-card-title">AGENT WORKFORCE — <span style="color:#00f0ff;">INTELLIGENCE</span></span>
                                 </div>
-                                <div class="ct-wf-head-right">
+                                <div class="ct-wf-head-right" style="display:flex;align-items:center;gap:6px;">
+                                    <select data-ref="wfTeamSelect" aria-label="Workforce Team Scope" style="background:#0f172a;color:#e2e8f0;border:1px solid rgba(56,189,248,0.35);border-radius:5px;font-size:10px;padding:1px 4px;max-width:118px;cursor:pointer;" title="Filter workforce by CallTools team (GET /api/agentstatuses/?team=<id>)">
+                                        <option value="">All Teams</option>
+                                    </select>
                                     <span class="ct-wf-dq-badge" data-ref="wfDataQualityBadge" style="display:none;"></span>
                                     <span class="ct-wf-freshness-pill" data-ref="wfFreshness" title="Live Agent Report feed freshness">LIVE</span>
                                 </div>
@@ -5877,15 +5925,15 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <span class="ct-wf-count-pill" data-ref="wfAvailZeroTotal" title="Available agents with 0 live calls">0</span>
                             </div>
                             <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:4px;margin-bottom:5px;padding:4px 6px;border-radius:5px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.22);font-size:9.5px;">
-                                <div class="ct-top-op-hero-stat" style="display:flex;flex-direction:column;" title="TOTAL LEADS — Campaign lead pool">
-                                    <span style="color:#94a3b8;font-size:8.5px;">Total Leads</span>
+                                <div class="ct-top-op-hero-stat" style="display:flex;flex-direction:column;" title="CAMPAIGN LIVE LEADS — Selected operating campaign(s) total_contact_count (/api/campaignstatuses/)">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Camp Leads</span>
                                     <strong data-ref="topOpTotalLeads" style="color:#f8fafc;font-size:11.5px;">—</strong>
                                 </div>
-                                <div class="ct-op-card-row" style="display:flex;flex-direction:column;padding:0;border:none;background:transparent;" title="AVAILABLE LEADS — Callable now under active filter">
-                                    <span style="color:#94a3b8;font-size:8.5px;">Avail Leads</span>
+                                <div class="ct-op-card-row" style="display:flex;flex-direction:column;padding:0;border:none;background:transparent;" title="FILTER CALLABLE LEADS — Active filter callable count now (/api/livefilters/)">
+                                    <span style="color:#94a3b8;font-size:8.5px;">Filter Callable</span>
                                     <strong data-ref="topOpAvailLeads" style="color:#4ade80;font-size:11.5px;">—</strong>
                                 </div>
-                                <div style="display:flex;flex-direction:column;" title="CALLABLE LEADS — Active filter callable count">
+                                <div style="display:flex;flex-direction:column;" title="FILTER CALLABLE — Active filter callable count (/api/livefilters/)">
                                     <span style="color:#94a3b8;font-size:8.5px;">Callable</span>
                                     <strong data-ref="topOpCallableLeads" style="color:#22d3ee;font-size:11.5px;">—</strong>
                                 </div>
@@ -5915,7 +5963,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                         <strong class="ct-wf-kpi-num" data-ref="topOpWrap" style="font-size:17px;">—</strong>
                                         <span class="ct-wf-kpi-pct" data-ref="wfWrapPct" style="font-size:10px;">—%</span>
                                     </div>
-                                    <span class="ct-wf-kpi-label" style="font-size:9px;">POST CALL / WRAP</span>
+                                    <span class="ct-wf-kpi-label" style="font-size:9px;">POST CALL</span>
                                     <div class="ct-wf-kpi-bar" style="margin-top:2px;"><span data-ref="wfWrapBar" style="width:0%"></span></div>
                                 </div>
                                 <div class="ct-wf-kpi-tile is-purple" style="padding:5px 7px;" title="BREAK / PAUSED — Agents on break, lunch, or paused">
@@ -6111,6 +6159,26 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <span class="ct-tlf-badge is-unavailable" data-ref="topFilterBadge" hidden>FILTER SOURCE UNAVAILABLE</span>
                             </div>
                         </div>
+                        <div class="ct-lft-exec-strip" data-ref="lftExecStrip"></div>
+                        <div class="ct-li-panel" data-ref="listIntelPanel">
+                            <div class="ct-li-bar">
+                                <span class="ct-li-title">List Intelligence Search</span>
+                                <div class="ct-li-search-wrap">
+                                    <input type="text" class="ct-li-input" data-ref="listIntelInput" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ct-li-suggest-list" placeholder="Search exact or partial CallTools list name or ID..." aria-label="Search exact or partial CallTools list name or ID" autocomplete="off" />
+                                    <div id="ct-li-suggest-list" class="ct-li-suggest-dropdown" data-ref="listIntelSuggestions" role="listbox" hidden></div>
+                                </div>
+                                <select class="ct-li-btn" data-ref="listIntelPeriod" aria-label="Reporting period" style="padding:0 10px;">
+                                    <option value="today">Today (ET)</option>
+                                    <option value="yesterday">Yesterday (ET)</option>
+                                    <option value="7d">Last 7 Days</option>
+                                    <option value="30d">Last 30 Days</option>
+                                </select>
+                                <button type="button" class="ct-li-btn ct-li-btn-primary" data-li-action="search">Search</button>
+                                <button type="button" class="ct-li-btn" data-li-action="clear">Clear</button>
+                            </div>
+                            <div data-ref="listIntelResult"></div>
+                        </div>
+                        <div class="ct-lft-dq-banner" data-ref="lftDqBanner" hidden></div>
                         <div class="ct-lft-cards-grid">
                             <!-- 01 TARGETING -->
                             <div class="ct-lft-slot ct-lft-slot-01">
@@ -6150,6 +6218,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Human Conn. %</span><span class="ct-lft-kv-val" data-ref="lft02ConnRate" style="color:#4ade80 !important;">—</span></div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Abandoned Calls</span><span class="ct-lft-kv-val" data-ref="lft02Abandoned">—</span></div>
                                     <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Abandonment %</span><span class="ct-lft-kv-val" data-ref="lft02AbanRate" style="color:#f87171 !important;">—</span></div>
+                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Other / Unclassified</span><span class="ct-lft-kv-val" data-ref="lft02Other" style="color:#cbd5e1 !important;">—</span></div>
+                                    <div class="ct-lft-kv-row"><span class="ct-lft-kv-lbl">Reconciliation</span><span class="ct-lft-kv-val" data-ref="lft02Recon" style="font-size:10px !important;">—</span></div>
                                 </div>
                                 <div class="ct-lft-mini-bars" aria-hidden="true">
                                     <span style="height:40%;background:#10b981;"></span><span style="height:65%;background:#10b981;"></span><span style="height:50%;background:#34d399;"></span><span style="height:85%;background:#34d399;"></span><span style="height:60%;background:#10b981;"></span><span style="height:95%;background:#4ade80;"></span><span style="height:70%;background:#10b981;"></span><span style="height:55%;background:#34d399;"></span>
@@ -6171,7 +6241,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                         <div data-ref="lft03VerRate" style="font-size:21px;font-weight:900;color:#fbbf24;line-height:1.15;margin-top:2px;">—</div>
                                     </div>
                                 </div>
-                                <div data-ref="lft03TrendNote" style="font-size:9.5px;color:#94a3b8;margin-top:4px;line-height:1.2;">Historical series: Unavailable</div>
+                                <div data-ref="lft03TrendNote" style="font-size:9.5px;color:#94a3b8;margin-top:4px;line-height:1.2;">Historical series: Awaiting data</div>
                             </div>
 
                             <!-- 04 PASS ANALYSIS -->
@@ -6208,10 +6278,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 <div class="ct-lft-slot-head">
                                     <div class="ct-lft-slot-title"><span class="ct-lft-slot-num">06</span><span>LAST 2 FILTER MOVEMENTS</span></div>
                                 </div>
-                                <div class="ct-lft-move-summary" data-ref="lft06Summary">Today: 0 moves · Impact: Unavailable</div>
+                                <div class="ct-lft-move-summary" data-ref="lft06Summary">Today: 0 moves · Impact: Awaiting movement</div>
                                 <div data-ref="lft06MovementsList" style="flex:1;display:flex;flex-direction:column;justify-content:flex-start;">
                                     <div style="font-size:10.5px;color:#94a3b8;">No verified movements yet</div>
                                 </div>
+                            </div>
+                        </div>
+
+                        <!-- COMPACT ATTRIBUTION SUMMARY & REPORTS LAUNCHER (FULL TABLES LIVE IN REPORTS CENTER) -->
+                        <div class="ct-lft-tags-panel" data-ref="lftTagsPanel">
+                            <div class="ct-lft-tags-head">
+                                <span class="ct-lft-tags-title">LIVE FILTER ATTRIBUTION &amp; LIST SUMMARY</span>
+                                <span class="ct-lft-tags-meta" data-ref="lftTagsMeta">Awaiting tag-level attribution…</span>
+                            </div>
+                            <div class="ct-lft-tags-body" data-ref="lftTagsBody">
+                                <div style="font-size:11px;color:#94a3b8;">Awaiting live filter tag configuration and active call attribution…</div>
                             </div>
                         </div>
 
@@ -6253,6 +6334,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <div class="ct-reports-center-controls">
                                 <span class="ct-reports-status-pill is-waiting" data-ref="reportsCenterStatus">AWAITING FIRST PRODUCTION ACTIVITY</span>
                                 <button type="button" class="ct-btn ct-btn-text" data-reports-action="refresh" title="Refresh live CallTools data">↻ Refresh</button>
+                                <button type="button" class="ct-btn ct-btn-text" data-reports-action="download-csv" title="Download current Reports Center tab as CSV">Download CSV</button>
                                 <button type="button" class="ct-btn ct-btn-primary" data-reports-action="export" title="Export Current Report to Clipboard">Export Report</button>
                                 <button type="button" class="ct-btn ct-btn-text" data-reports-action="close" title="Close Reports Center and return to Command Center">✕ Close</button>
                             </div>
@@ -6265,6 +6347,25 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="inbound-outbound">Inbound &amp; Outbound Reports</button>
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="feed-health">Data Quality &amp; Feed Health</button>
                             <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="mis-reports">MIS &amp; Enterprise Analytics</button>
+                            <div class="ct-reports-cat-row">
+                                <div class="ct-reports-cat-group"><span class="ct-reports-cat-lbl">A. Attribution &amp; Lists</span>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="lft-attribution">1. Filter &amp; List Attribution</button>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="list-dialing">4. List Dialing &amp; Outcomes</button>
+                                </div>
+                                <div class="ct-reports-cat-group"><span class="ct-reports-cat-lbl">B. Performance &amp; Conversion</span>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="filter-performance">2. Filter Performance</button>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="list-sales">5. List Sales &amp; Conversion</button>
+                                </div>
+                                <div class="ct-reports-cat-group"><span class="ct-reports-cat-lbl">C. Inventory &amp; Depletion</span>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="tag-inventory">3. Tag Inventory &amp; Depletion</button>
+                                </div>
+                                <div class="ct-reports-cat-group"><span class="ct-reports-cat-lbl">D. Reconciliation &amp; Quality</span>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="campaign-vs-filter">6. Campaign vs Filter Recon</button>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="filter-movement">7. Filter Movement &amp; Impact</button>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="attribution-audit">8. Data Quality &amp; Audit</button>
+                                    <button type="button" class="ct-reports-tab-btn" role="tab" aria-selected="false" data-reports-tab="room-intelligence">16. Room Intelligence</button>
+                                </div>
+                            </div>
                         </nav>
                         <div class="ct-reports-tab-content" data-ref="reportsCenterContent"></div>
                     </section>
@@ -6833,10 +6934,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             live: root.querySelector('[data-ref="live"]'),
             headerAgentMonitor: root.querySelector('[data-ref="headerAgentMonitor"]'),
             headerReportsCenter: root.querySelector('[data-ref="headerReportsCenter"]'),
+            headerRoomIntel: root.querySelector('[data-ref="headerRoomIntel"]'),
             headerLiveFilters: root.querySelector('[data-ref="headerLiveFilters"]'),
             topOpCommandBar: root.querySelector('[data-ref="topOpCommandBar"]'),
             topOpLoggedIn: root.querySelector('[data-ref="topOpLoggedIn"]'),
             topOpLoggedInSub: root.querySelector('[data-ref="topOpLoggedInSub"]'),
+            wfTeamSelect: root.querySelector('[data-ref="wfTeamSelect"]'),
             topOpWaiting: root.querySelector('[data-ref="topOpWaiting"]'),
             topOpOnCall: root.querySelector('[data-ref="topOpOnCall"]'),
             topOpAvailable: root.querySelector('[data-ref="topOpAvailable"]'),
@@ -7523,6 +7626,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         const contactAudits = (ledger && Array.isArray(ledger.auditLog)) ? ledger.auditLog.filter(a => a.contactId === cidDisplay || a.callKey === callKey) : [];
 
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
+
         const backdrop = document.createElement("div");
         backdrop.id = "ct-sales-adjudication-modal";
         backdrop.className = "ct-adj-backdrop ct-modal-backdrop";
@@ -7822,8 +7939,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         closeReportsCenter();
                     } else if (action === "export") {
                         exportCurrentReport();
+                    } else if (action === "download-csv") {
+                        downloadAnyReportCsv();
                     } else if (action === "mis-download-csv") {
                         downloadMisCsvReport();
+                    } else if (action === "er-download-csv") {
+                        downloadEnterpriseReportCsv();
                     } else if (action === "mis-copy-whatsapp") {
                         copyMisWhatsAppReport();
                     } else if (action === "mis-print") {
@@ -7835,6 +7956,65 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 if (viewBtn) {
                     event.preventDefault();
                     state.activeFilterReportView = viewBtn.getAttribute("data-report-view-toggle") || "live";
+                    renderReportsCenter();
+                    return;
+                }
+                const roomSubBtn = event.target.closest("[data-room-subtab]");
+                if (roomSubBtn) {
+                    event.preventDefault();
+                    state.roomSubTab = roomSubBtn.getAttribute("data-room-subtab") || "overview";
+                    state.selectedRoomId = null;
+                    renderReportsCenter();
+                    return;
+                }
+                const roomSelBtn = event.target.closest("[data-room-select]");
+                if (roomSelBtn) {
+                    event.preventDefault();
+                    state.selectedRoomId = roomSelBtn.getAttribute("data-room-select") || null;
+                    renderReportsCenter();
+                    return;
+                }
+                const roomBackBtn = event.target.closest("[data-room-back]");
+                if (roomBackBtn) {
+                    event.preventDefault();
+                    state.selectedRoomId = null;
+                    renderReportsCenter();
+                    return;
+                }
+                const roomExpBtn = event.target.closest("[data-room-export]");
+                if (roomExpBtn) {
+                    event.preventDefault();
+                    downloadRoomCsv(roomExpBtn.getAttribute("data-room-export") || "summary");
+                    return;
+                }
+                const roomSortBtn = event.target.closest("[data-room-sort]");
+                if (roomSortBtn) {
+                    event.preventDefault();
+                    const sKey = roomSortBtn.getAttribute("data-room-sort") || "loggedIn";
+                    if (!state.roomSort) state.roomSort = { key: "loggedIn", dir: "desc" };
+                    if (state.roomSort.key === sKey) {
+                        state.roomSort.dir = state.roomSort.dir === "desc" ? "asc" : "desc";
+                    } else {
+                        state.roomSort.key = sKey;
+                        state.roomSort.dir = sKey === "roomId" ? "asc" : "desc";
+                    }
+                    renderReportsCenter();
+                    return;
+                }
+                const roomRefBtn = event.target.closest("[data-room-refresh]");
+                if (roomRefBtn) {
+                    event.preventDefault();
+                    renderReportsCenter();
+                    showActionNotice("Room Intelligence refreshed from live telemetry snapshot.");
+                    return;
+                }
+                const erSortBtn = event.target.closest("[data-er-sort]");
+                if (erSortBtn) {
+                    event.preventDefault();
+                    const sKey = erSortBtn.getAttribute("data-er-sort");
+                    if (!state.erFilters) state.erFilters = { dateRange: "today", campaign: "all", filter: "all", tag: "all", search: "", sortKey: "", sortDir: "desc" };
+                    if (state.erFilters.sortKey === sKey) state.erFilters.sortDir = state.erFilters.sortDir === "desc" ? "asc" : "desc";
+                    else { state.erFilters.sortKey = sKey; state.erFilters.sortDir = "desc"; }
                     renderReportsCenter();
                     return;
                 }
@@ -7896,6 +8076,49 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const cKey = String(saleReviewBtn.dataset.callKey || "");
                     const cid = saleReviewBtn.dataset.contactId || null;
                     openSupervisorAdjudicationModal({ callKey: cKey, contactId: cid, defaultDecision: "REVIEW" });
+                    return;
+                }
+
+                const guardianActionBtn = event.target.closest("[data-guardian-action]");
+                if (guardianActionBtn) {
+                    event.preventDefault();
+                    const act = String(guardianActionBtn.dataset.guardianAction || "");
+                    if (intelligenceEngine && typeof intelligenceEngine.executeGuardianRecovery === "function") {
+                        const recRes = intelligenceEngine.executeGuardianRecovery(act, {
+                            host: (typeof location !== "undefined" && location && location.hostname) ? location.hostname : "east-3.calltools.io",
+                            caches: []
+                        });
+                        if (typeof showToast === "function") {
+                            showToast({
+                                title: recRes && recRes.ok ? ("CT Guardian: " + act) : "CT Guardian Escalation",
+                                message: (recRes && (recRes.detail || recRes.reason)) || act,
+                                tone: recRes && recRes.ok ? "info" : "warning"
+                            });
+                        }
+                        renderReportsCenter();
+                    }
+                    return;
+                }
+
+                const didRepBtn = event.target.closest("[data-did-reputation-refresh]");
+                if (didRepBtn) {
+                    event.preventDefault();
+                    if (typeof window !== "undefined" && window.CT && typeof window.CT.queryDidReputationReadOnly === "function" && !state.didReputationLoading) {
+                        state.didReputationLoading = true;
+                        state.didReputationError = null;
+                        renderReportsCenter();
+                        Promise.resolve(window.CT.queryDidReputationReadOnly({ forceRefresh: true }))
+                            .then(res => {
+                                state.didReputationSummary = res;
+                                state.didReputationLoading = false;
+                                renderReportsCenter();
+                            })
+                            .catch(err => {
+                                state.didReputationLoading = false;
+                                state.didReputationError = String((err && err.message) || err || "DID reputation query failed");
+                                renderReportsCenter();
+                            });
+                    }
                     return;
                 }
 
@@ -8001,6 +8224,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             try { nextInp.setSelectionRange(selStart, selStart); } catch (e) { }
                         }
                     }
+                    return;
+                }
+                const erSearchInp = event.target.closest('[data-er-filter="search"]');
+                if (erSearchInp) {
+                    const selStart = typeof erSearchInp.selectionStart === "number" ? erSearchInp.selectionStart : null;
+                    if (!state.erFilters) state.erFilters = { dateRange: "today", campaign: "all", filter: "all", tag: "all", search: "", sortKey: "", sortDir: "desc" };
+                    state.erFilters.search = erSearchInp.value || "";
+                    renderReportsCenter();
+                    const nextEr = refs.reportsCenterContent ? refs.reportsCenterContent.querySelector('[data-er-filter="search"]') : null;
+                    if (nextEr && typeof nextEr.focus === "function") {
+                        nextEr.focus();
+                        if (selStart !== null && typeof nextEr.setSelectionRange === "function") {
+                            try { nextEr.setSelectionRange(selStart, selStart); } catch (e) { }
+                        }
+                    }
                 }
             });
             refs.reportsCenter.addEventListener("change", function (event) {
@@ -8008,6 +8246,59 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 if (dateSel) {
                     state.activeFilterReportDate = dateSel.value;
                     renderReportsCenter();
+                    return;
+                }
+                const erCtrl = event.target.closest('[data-er-filter]');
+                if (erCtrl) {
+                    const fKey = erCtrl.getAttribute("data-er-filter");
+                    if (!state.erFilters) state.erFilters = { dateRange: "today", campaign: "all", filter: "all", tag: "all", search: "", sortKey: "", sortDir: "desc" };
+                    if (fKey && fKey !== "search") {
+                        state.erFilters[fKey] = erCtrl.value || "all";
+                        renderReportsCenter();
+                    }
+                }
+            });
+        }
+        if (refs.topLiveFilterPanel && !refs.topLiveFilterPanel.dataset.ctRlBound) {
+            refs.topLiveFilterPanel.dataset.ctRlBound = "1";
+            refs.topLiveFilterPanel.addEventListener("input", function (event) {
+                const inp = event.target.closest('[data-rl-filter="search"]');
+                if (!inp) return;
+                const selStart = typeof inp.selectionStart === "number" ? inp.selectionStart : null;
+                if (!state.rlFilters) state.rlFilters = { search: "", sortKey: "activeCalls", sortDir: "desc", group: "all" };
+                state.rlFilters.search = inp.value || "";
+                render();
+                const nextInp = refs.topLiveFilterPanel ? refs.topLiveFilterPanel.querySelector('[data-rl-filter="search"]') : null;
+                if (nextInp && typeof nextInp.focus === "function") {
+                    nextInp.focus();
+                    if (selStart !== null && typeof nextInp.setSelectionRange === "function") {
+                        try { nextInp.setSelectionRange(selStart, selStart); } catch (_) {}
+                    }
+                }
+            });
+            refs.topLiveFilterPanel.addEventListener("change", function (event) {
+                const ctrl = event.target.closest('[data-rl-filter]');
+                if (!ctrl) return;
+                const k = ctrl.getAttribute("data-rl-filter");
+                if (!k || k === "search") return;
+                if (!state.rlFilters) state.rlFilters = { search: "", sortKey: "activeCalls", sortDir: "desc", group: "all" };
+                state.rlFilters[k] = ctrl.value || "";
+                render();
+            });
+            refs.topLiveFilterPanel.addEventListener("click", function (event) {
+                const actBtn = event.target.closest('[data-rl-action]');
+                if (!actBtn) return;
+                event.preventDefault();
+                const act = actBtn.getAttribute("data-rl-action");
+                if (!state.rlFilters) state.rlFilters = { search: "", sortKey: "activeCalls", sortDir: "desc", group: "all" };
+                if (act === "sort-dir") {
+                    state.rlFilters.sortDir = state.rlFilters.sortDir === "desc" ? "asc" : "desc";
+                    render();
+                } else if (act === "export-csv") {
+                    const prevTab = state.activeReportsTab;
+                    state.activeReportsTab = "lft-attribution";
+                    downloadEnterpriseReportCsv();
+                    state.activeReportsTab = prevTab;
                 }
             });
         }
@@ -8025,6 +8316,24 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             root.dataset.theme = state.theme;
             writeStorage(THEME_KEY, state.theme);
         });
+        if (!root.dataset.ctCollapseDelegatedBound) {
+            root.dataset.ctCollapseDelegatedBound = "1";
+            root.addEventListener("click", function (event) {
+                const colBtn = event.target && event.target.closest ? event.target.closest('[data-ref="headerCollapse"]') : null;
+                if (colBtn) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    applyGlobalCollapseState(!state.allCollapsed, true);
+                    return;
+                }
+                const expBtn = event.target && event.target.closest ? event.target.closest('[data-ref="globalExpandBtn"]') : null;
+                if (expBtn) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    applyGlobalCollapseState(false, true);
+                }
+            });
+        }
         if (!root.dataset.ctCollapseListenersBound) {
             root.dataset.ctCollapseListenersBound = "1";
             if (refs.focusToggleBtn) {
@@ -8037,21 +8346,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             });
         }
         updateFocusPanelsVisibility();
-
-        if (refs.collapse) {
-                refs.collapse.addEventListener("click", function (event) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    applyGlobalCollapseState(!state.allCollapsed, true);
-                });
-            }
-            if (refs.globalExpandBtn) {
-                refs.globalExpandBtn.addEventListener("click", function (event) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    applyGlobalCollapseState(false, true);
-                });
-            }
         }
         if (!window.__CT_SALES_EVENT_LISTENER_EAST3) {
             window.__CT_SALES_EVENT_LISTENER_EAST3 = true;
@@ -8256,6 +8550,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     renderDiagnosticDrawer();
                     return;
                 }
+                const erSortBtn = event.target.closest("[data-er-sort]");
+                if (erSortBtn) {
+                    event.preventDefault();
+                    const sKey = erSortBtn.getAttribute("data-er-sort");
+                    if (!state.erFilters) state.erFilters = { dateRange: "today", campaign: "all", filter: "all", tag: "all", search: "", sortKey: "", sortDir: "desc" };
+                    if (state.erFilters.sortKey === sKey) state.erFilters.sortDir = state.erFilters.sortDir === "desc" ? "asc" : "desc";
+                    else { state.erFilters.sortKey = sKey; state.erFilters.sortDir = "desc"; }
+                    renderReportsCenter();
+                    return;
+                }
                 const repCopyBtn = event.target.closest("[data-report-copy-btn]");
                 if (repCopyBtn) {
                     event.preventDefault();
@@ -8405,7 +8709,178 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
         if (!document.documentElement.dataset.ctEast3EscReportsBound) {
             document.documentElement.dataset.ctEast3EscReportsBound = "1";
+            // Delegated click handler on document so List Intelligence Search, Clear, suggestion picks,
+            // and all 6 List CSV + 3 LFT CSV exports work directly outside refs.reportsCenter.
+            document.addEventListener("click", function (event) {
+                const t = event && event.target;
+                if (!t || typeof t.closest !== "function") return;
+                const liActionBtn = t.closest("[data-li-action]");
+                if (liActionBtn) {
+                    event.preventDefault();
+                    const act = liActionBtn.getAttribute("data-li-action");
+                    const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+                    const periodSel = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelPeriod"]');
+                    const periodMap = { today: "Today (ET)", yesterday: "Yesterday (ET)", "7d": "Last 7 Days", "30d": "Last 30 Days" };
+                    const pVal = periodSel ? (periodSel.value || "today") : "today";
+                    state.listIntelPeriod = pVal;
+                    state.listIntelPeriodLabel = periodMap[pVal] || "Today (ET)";
+                    if (act === "clear") {
+                        if (inp) inp.value = "";
+                        state.listIntelStatus = "IDLE";
+                        state.listIntelResult = null;
+                        state.listIntelError = null;
+                        if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                        renderListIntelResult();
+                        if (typeof render === "function") { try { render(); } catch (_) {} }
+                    } else {
+                        if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                        runListIntelligenceSearch(inp ? inp.value : "", { forceRefresh: true });
+                    }
+                    return;
+                }
+                const liSugBtn = t.closest("[data-li-suggest-id]");
+                if (liSugBtn) {
+                    event.preventDefault();
+                    const sid = liSugBtn.getAttribute("data-li-suggest-id") || "";
+                    const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+                    if (inp) inp.value = sid;
+                    if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                    runListIntelligenceSearch(sid);
+                    return;
+                }
+                if (!t.closest(".ct-li-search-wrap")) {
+                    if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                }
+                const liPickBtn = t.closest("[data-li-pick-id]");
+                if (liPickBtn) {
+                    event.preventDefault();
+                    const pid = liPickBtn.getAttribute("data-li-pick-id") || "";
+                    const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+                    if (inp) inp.value = pid;
+                    runListIntelligenceSearch(pid);
+                    return;
+                }
+                const liExpBtn = t.closest("[data-li-export]");
+                if (liExpBtn) {
+                    event.preventDefault();
+                    downloadListCsv(liExpBtn.getAttribute("data-li-export") || "summary");
+                    return;
+                }
+                const lftExpBtn = t.closest("[data-lft-export]");
+                if (lftExpBtn) {
+                    event.preventDefault();
+                    const mode = lftExpBtn.getAttribute("data-lft-export") || "summary";
+                    const s = state.lastLftCommandSnapshot || {};
+                    const esc = (v) => '"' + String(v !== undefined && v !== null ? v : "").replace(/"/g, '""') + '"';
+                    let csvLines = [];
+                    if (mode === "performance") {
+                        csvLines.push(["Campaign", "Filter ID", "Filter Name", "Dials", "Human Connects", "Machine/AMD", "Connect Rate %", "Verified Sales", "Held", "Not Eligible", "Total Candidates", "Sales/1k", "TZ", "Observed ET"].map(esc).join(","));
+                        csvLines.push([s.campaignName, s.filterId, s.filterName, s.dials ?? "UNAVAILABLE", s.human ?? "UNAVAILABLE", s.machine ?? "UNAVAILABLE", s.connRate, s.salesVerified, s.salesHeld, s.salesNE, s.salesTotal, s.salesPer1k, s.timezone, s.observedAtEt].map(esc).join(","));
+                    } else if (mode === "reconciliation") {
+                        csvLines.push(["Campaign ID", "Filter ID", "Running State", "Active Calls", "Recon State", "Callable Inventory", "TZ-Ignored Matches", "TZ", "Observed ET"].map(esc).join(","));
+                        csvLines.push([s.campaignId, s.filterId, s.runningState, s.activeCalls, s.reconState, s.callableLeads ?? "UNAVAILABLE", s.totalMatches ?? "UNAVAILABLE", s.timezone, s.observedAtEt].map(esc).join(","));
+                    } else {
+                        csvLines.push(["Campaign", "Campaign ID", "Filter", "Filter ID", "Running State", "Active Calls", "Callable Leads", "TZ-Ignored Matches", "Dials", "Human", "Verified Sales", "Recon State", "TZ", "Observed ET"].map(esc).join(","));
+                        csvLines.push([s.campaignName, s.campaignId, s.filterName, s.filterId, s.runningState, s.activeCalls, s.callableLeads ?? "UNAVAILABLE", s.totalMatches ?? "UNAVAILABLE", s.dials ?? "UNAVAILABLE", s.human ?? "UNAVAILABLE", s.salesVerified, s.reconState, s.timezone, s.observedAtEt].map(esc).join(","));
+                    }
+                    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement("a");
+                    link.href = url;
+                    link.setAttribute("download", "CT_EAST3_lft_" + mode + ".csv");
+                    document.body.appendChild(link);
+                    link["click"]();
+                    document.body.removeChild(link);
+                    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+                    showActionNotice("Downloaded Live Filter (" + mode + ") CSV.");
+                    return;
+                }
+            });
+
+            document.addEventListener("change", function (ev) {
+                const t = ev && ev.target;
+                if (t && t.getAttribute && t.getAttribute("data-ref") === "listIntelPeriod") {
+                    const periodMap = { today: "Today (ET)", yesterday: "Yesterday (ET)", "7d": "Last 7 Days", "30d": "Last 30 Days" };
+                    const pVal = t.value || "today";
+                    state.listIntelPeriod = pVal;
+                    state.listIntelPeriodLabel = periodMap[pVal] || "Today (ET)";
+                    const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+                    if (inp && String(inp.value || "").trim()) {
+                        runListIntelligenceSearch(inp.value);
+                    } else if (state.listIntelResult) {
+                        renderListIntelResult();
+                    }
+                }
+            });
+
+            let _liSuggestDebounceTimer = null;
+            document.addEventListener("input", function (ev) {
+                const t = ev && ev.target;
+                if (!t || !t.getAttribute || t.getAttribute("data-ref") !== "listIntelInput") return;
+                const rawVal = String(t.value || "");
+                if (_liSuggestDebounceTimer) {
+                    clearTimeout(_liSuggestDebounceTimer);
+                    _liSuggestDebounceTimer = null;
+                }
+                const qTrim = rawVal.trim();
+                const isNum = /^\d+$/.test(qTrim);
+                if (!qTrim || (!isNum && qTrim.length < 2)) {
+                    if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                    return;
+                }
+                state.listSuggestLoading = true;
+                state.listSuggestQuery = qTrim;
+                state.listSuggestOpen = true;
+                if (typeof renderListIntelSuggestions === "function") renderListIntelSuggestions();
+                _liSuggestDebounceTimer = setTimeout(function () {
+                    _liSuggestDebounceTimer = null;
+                    if (typeof triggerListAutocomplete === "function") triggerListAutocomplete(qTrim);
+                }, 160);
+            });
+
             document.addEventListener("keydown", function (ev) {
+                if (ev.target && ev.target.getAttribute && ev.target.getAttribute("data-ref") === "listIntelInput") {
+                    const sugs = Array.isArray(state.listSuggestItems) ? state.listSuggestItems : [];
+                    if (ev.key === "ArrowDown" && state.listSuggestOpen && sugs.length > 0) {
+                        ev.preventDefault();
+                        const nextIdx = (Number(state.listSuggestActiveIdx ?? -1) + 1) % sugs.length;
+                        state.listSuggestActiveIdx = nextIdx;
+                        if (typeof renderListIntelSuggestions === "function") renderListIntelSuggestions();
+                        return;
+                    }
+                    if (ev.key === "ArrowUp" && state.listSuggestOpen && sugs.length > 0) {
+                        ev.preventDefault();
+                        const cur = Number(state.listSuggestActiveIdx ?? 0);
+                        state.listSuggestActiveIdx = (cur - 1 + sugs.length) % sugs.length;
+                        if (typeof renderListIntelSuggestions === "function") renderListIntelSuggestions();
+                        return;
+                    }
+                    if (ev.key === "Escape" && state.listSuggestOpen) {
+                        ev.preventDefault();
+                        if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                        return;
+                    }
+                    if (ev.key === "Enter") {
+                        ev.preventDefault();
+                        const actIdx = Number(state.listSuggestActiveIdx ?? -1);
+                        if (state.listSuggestOpen && actIdx >= 0 && actIdx < sugs.length) {
+                            const picked = sugs[actIdx];
+                            const pickVal = String(picked.id || picked.name || "");
+                            ev.target.value = pickVal;
+                            if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                            runListIntelligenceSearch(pickVal);
+                            return;
+                        }
+                        if (typeof closeListAutocomplete === "function") closeListAutocomplete();
+                        const periodSel = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelPeriod"]');
+                        const periodMap = { today: "Today (ET)", yesterday: "Yesterday (ET)", "7d": "Last 7 Days", "30d": "Last 30 Days" };
+                        const pVal = periodSel ? (periodSel.value || "today") : "today";
+                        state.listIntelPeriod = pVal;
+                        state.listIntelPeriodLabel = periodMap[pVal] || "Today (ET)";
+                        runListIntelligenceSearch(ev.target.value || "");
+                        return;
+                    }
+                }
                 if ((ev.key === "Escape" || ev.keyCode === 27) && state.reportsCenterOpen) {
                     const hasModal = document.querySelector(".ct-modal-backdrop");
                     if (!hasModal) closeReportsCenter();
@@ -8421,6 +8896,15 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 } else {
                     openReportsCenter();
                 }
+            });
+        }
+        if (refs.headerRoomIntel) {
+            refs.headerRoomIntel.addEventListener("click", function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                state.activeReportsTab = "room-intelligence";
+                writeStorage("ct_east3_active_reports_tab", "room-intelligence");
+                openReportsCenter();
             });
         }
         if (refs.headerLiveFilters) {
@@ -8951,9 +9435,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (refs.lftMovementReportBtn) {
             refs.lftMovementReportBtn.addEventListener("click", function (event) {
                 event.preventDefault();
-                state.activeReportsTab = "filter-reports";
-                openReportsCenter("filter-reports");
+                state.activeReportsTab = "filter-movement";
+                openReportsCenter("filter-movement");
                 showActionNotice("Opened Live Filter Movement Report.");
+            });
+        }
+        if (refs.topLiveFilterPanel) {
+            refs.topLiveFilterPanel.addEventListener("click", function (ev) {
+                const openRepBtn = ev.target && ev.target.closest ? ev.target.closest("[data-rl-open-report]") : null;
+                if (openRepBtn) {
+                    ev.preventDefault();
+                    const tabId = String(openRepBtn.getAttribute("data-rl-open-report") || "lft-attribution");
+                    state.activeReportsTab = tabId;
+                    openReportsCenter(tabId);
+                    return;
+                }
             });
         }
                 // lfiSortBy click handler for inventory table
@@ -10089,16 +10585,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             root.classList.toggle("is-panel-collapsed", collapsed);
         }
         if (refs && refs.dashboardShell) refs.dashboardShell.hidden = collapsed;
+        else if (root) { const s = root.querySelector('[data-ref="dashboardShell"]'); if (s) s.hidden = collapsed; }
         if (refs && refs.collapsedExpandBar) refs.collapsedExpandBar.hidden = !collapsed;
+        else if (root) { const b = root.querySelector('[data-ref="collapsedExpandBar"]'); if (b) b.hidden = !collapsed; }
         if (refs && refs.operatingMenu && collapsed) {
             refs.operatingMenu.hidden = true;
             if (refs.operatingTrigger) refs.operatingTrigger.setAttribute("aria-expanded", "false");
         }
-        if (refs && refs.collapse) {
+        const collapseBtnEl = (refs && refs.collapse) ? refs.collapse : (root ? root.querySelector('[data-ref="headerCollapse"]') : null);
+        if (collapseBtnEl) {
             const nextBtnTxt = collapsed ? "Expand" : "Collapse";
-            if (refs.collapse.textContent !== nextBtnTxt) refs.collapse.textContent = nextBtnTxt;
-            refs.collapse.setAttribute("aria-label", collapsed ? "Expand operations panel" : "Collapse operations panel");
-            refs.collapse.setAttribute("aria-expanded", String(!collapsed));
+            if (collapseBtnEl.textContent !== nextBtnTxt) collapseBtnEl.textContent = nextBtnTxt;
+            collapseBtnEl.setAttribute("aria-label", collapsed ? "Expand operations panel" : "Collapse operations panel");
+            collapseBtnEl.setAttribute("aria-expanded", String(!collapsed));
         }
         applyLayout(state.layout);
         if (wasCollapsed && !collapsed && state.sectionScroll && refs) {
@@ -10150,12 +10649,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             root.style.maxHeight = "";
             return;
         }
-        root.style.left = next.left + "px";
+        const clampedLeft = next.isCustom ? next.left : Math.min(8, Math.max(4, next.left));
+        root.style.left = clampedLeft + "px";
         root.style.top = next.top + "px";
         root.style.right = "auto";
         root.style.width = next.width + "px";
         root.style.height = next.height + "px";
-        root.style.maxWidth = "calc((100vw - 10px) / " + zoom + ")";
+        root.style.maxWidth = "calc((100vw - 16px) / " + zoom + ")";
         root.style.maxHeight = "calc((100vh - 10px) / " + zoom + ")";
     }
 
@@ -10235,6 +10735,1632 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         };
     }
 
+    const ENTERPRISE_REPORT_TABS = new Set([
+        "lft-attribution", "filter-performance", "tag-inventory", "list-dialing",
+        "list-sales", "campaign-vs-filter", "filter-movement", "attribution-audit"
+    ]);
+
+    function buildEnterpriseReportSpec(tab, ctx) {
+        const o = ctx || {};
+        const nowMs = Number(o.nowMs || Date.now());
+        const prepared = Array.isArray(o.prepared) ? o.prepared : [];
+        const feed = (typeof getCachedSalesDomFeed === "function" ? getCachedSalesDomFeed() : null) || state.salesDomFeed || {};
+        const er = state.erFilters || { dateRange: "today", campaign: "all", filter: "all", tag: "all", search: "", sortKey: "", sortDir: "desc" };
+        const lfi = (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary) ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: prepared }) : null;
+        const invList = (lfi && Array.isArray(lfi.inventory)) ? lfi.inventory : [];
+        const byCampLf = (feed.campaignLiveFilterApiByCampaignId && typeof feed.campaignLiveFilterApiByCampaignId === "object") ? feed.campaignLiveFilterApiByCampaignId : {};
+        const cfLftMap = (feed.liveFilterApiByCampaignFilterKey && typeof feed.liveFilterApiByCampaignFilterKey === "object") ? feed.liveFilterApiByCampaignFilterKey : {};
+        const tagMap = (feed.liveFilterTagActivityByCampaignFilterKey && typeof feed.liveFilterTagActivityByCampaignFilterKey === "object") ? feed.liveFilterTagActivityByCampaignFilterKey : {};
+        const salesSummary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(nowMs) : null);
+        const transitions = (intelligenceEngine && Array.isArray(intelligenceEngine.history))
+            ? intelligenceEngine.history.filter(h => h && (h.category === "FILTER_TRANSITION" || h.previousFilterName || h.filterFrom))
+            : [];
+        const apiTransitions = Array.isArray(feed.recentApiTransitions) ? feed.recentApiTransitions : [];
+
+        const campOpts = prepared.map(c => ({ id: String(c.rawId || c.id || ""), name: String(c.name || ("Campaign #" + (c.rawId || c.id))) })).filter(x => x.id);
+        const filterOptsMap = new Map();
+        const tagOptsMap = new Map();
+        invList.forEach(f => {
+            if (f && (f.id || f.filterId)) filterOptsMap.set(String(f.id || f.filterId), String(f.name || f.filterName || ("Filter #" + (f.id || f.filterId))));
+        });
+        Object.values(byCampLf).forEach(clf => {
+            if (clf && clf.filterId) filterOptsMap.set(String(clf.filterId), String(clf.filterName || ("Filter #" + clf.filterId)));
+        });
+        Object.values(tagMap).forEach(ta => {
+            if (!ta) return;
+            [...(ta.targetTags || []), ...(ta.removedTags || []), ...(ta.excludeTags || [])].forEach(t => {
+                if (t && t.tagId) tagOptsMap.set(String(t.tagId), String(t.tagName || ("Tag #" + t.tagId)));
+            });
+        });
+
+        const fmtEtShort = (iso) => {
+            if (!iso || iso === "—") return "—";
+            const ms = Date.parse(iso);
+            if (!Number.isFinite(ms)) return String(iso);
+            try {
+                return new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET";
+            } catch (_) { return String(iso); }
+        };
+        const matchCamp = (cid) => er.campaign === "all" || String(cid || "") === String(er.campaign);
+        const matchFilter = (fid) => er.filter === "all" || String(fid || "") === String(er.filter);
+        const matchTag = (tid) => er.tag === "all" || String(tid || "") === String(er.tag);
+        const qLow = String(er.search || "").trim().toLowerCase();
+        const matchSearch = (row) => !qLow || Object.values(row).some(v => String(v || "").toLowerCase().includes(qLow));
+
+        let title = "";
+        let description = "";
+        let columns = [];
+        let rows = [];
+        let drilldownHtml = "";
+
+        if (tab === "lft-attribution") {
+            title = "Report 1 — Live Filter & List Attribution Report";
+            description = "Proves Campaign -> Assigned Filter -> Running Filter -> Target Tag -> Contact -> Call UUID attribution. Never claims filter-to-call attribution without evidence.";
+            columns = [
+                { key: "campaign", label: "Campaign" },
+                { key: "assignedFilter", label: "Assigned Filter" },
+                { key: "runningState", label: "Running State" },
+                { key: "tagId", label: "Tag ID" },
+                { key: "tagName", label: "Exact Tag Name" },
+                { key: "role", label: "Role" },
+                { key: "activeCalls", label: "Active Calls", num: true },
+                { key: "resolvedCalls", label: "Resolved LPCs", num: true },
+                { key: "multiTag", label: "Multi-Tag", num: true },
+                { key: "attributionStatus", label: "Attribution Status" },
+                { key: "lastActivity", label: "Last Activity" },
+                { key: "source", label: "Evidence Source" }
+            ];
+            Object.entries(tagMap).forEach(([cfKey, ta]) => {
+                if (!ta || !matchCamp(ta.campaignId) || !matchFilter(ta.filterId)) return;
+                const clf = byCampLf[String(ta.campaignId)] || {};
+                const campName = clf.campaignName || (campOpts.find(c => c.id === String(ta.campaignId)) || {}).name || ("Campaign #" + ta.campaignId);
+                const fName = clf.filterName || filterOptsMap.get(String(ta.filterId)) || ("Filter #" + ta.filterId);
+                const allT = [...(ta.targetTags || []), ...(ta.removedTags || []), ...(ta.excludeTags || [])];
+                allT.forEach(t => {
+                    if (!t || !matchTag(t.tagId)) return;
+                    const row = {
+                        campaign: "#" + ta.campaignId + " " + campName,
+                        assignedFilter: "#" + ta.filterId + " " + fName,
+                        runningState: clf.runningState || ta.runningStateAtObservation || "UNVERIFIED",
+                        tagId: "#" + t.tagId,
+                        tagName: t.tagName || ("Tag #" + t.tagId),
+                        role: t.role || "TARGET",
+                        activeCalls: t.activeCalls !== null && t.activeCalls !== undefined ? t.activeCalls : "UNAVAILABLE",
+                        resolvedCalls: (ta.filterVerifiedCalls !== undefined ? ("FV:" + ta.filterVerifiedCalls + " CA:" + (ta.campaignAssociatedCalls || 0) + " UNV:" + ta.unresolvedActiveCalls) : (ta.resolvedActiveCalls + "/" + ta.totalActiveCalls)),
+                        multiTag: ta.multiTagOverlapCount || 0,
+                        attributionStatus: t.attributionLevel || ta.filterToCallAttributionStatus || t.status || "UNVERIFIED",
+                        lastActivity: fmtEtShort(t.lastActivityIso),
+                        source: ta.source || "API_LIVEFILTERS+TAGS+LIVEPHONECALLS+CONTACTS"
+                    };
+                    if (matchSearch(row)) rows.push(row);
+                });
+            });
+            const callRecs = [];
+            Object.values(tagMap).forEach(ta => {
+                if (!ta || !matchCamp(ta.campaignId) || !matchFilter(ta.filterId)) return;
+                if (Array.isArray(ta.activeCallRecords)) ta.activeCallRecords.forEach(r => callRecs.push(r));
+            });
+            if (callRecs.length > 0) {
+                drilldownHtml = '<details class="ct-lft-tags-details" style="margin-top:10px;"><summary>Per-Call Attribution Chain Drill-Down (' + callRecs.length + ' active calls, 0 double-counting)</summary>' +
+                    '<div style="overflow-x:auto;margin-top:6px;"><table class="ct-reports-table"><thead><tr><th>Call UUID</th><th>Contact ID</th><th>Campaign</th><th>Proven Filter</th><th>Matched Tags</th><th>Attribution Level</th><th>Source Endpoint</th><th>Start</th></tr></thead><tbody>' +
+                    callRecs.slice(0, 50).map(r => '<tr><td><code>' + escapeHtml(r.callUuid || "—") + '</code></td><td>' + escapeHtml(r.contactId || "—") + '</td><td>#' + escapeHtml(r.campaignId || "—") + '</td><td>' + (r.filterId ? ("#" + escapeHtml(r.filterId)) : "UNVERIFIED") + '</td><td>' + (Array.isArray(r.tagIds) && r.tagIds.length ? escapeHtml(r.tagIds.map(x => "#" + x).join(", ")) : "—") + '</td><td><strong>' + escapeHtml(r.attributionLevel || "UNVERIFIED") + '</strong></td><td>' + escapeHtml(r.sourceEndpoint || "—") + '</td><td>' + escapeHtml(r.startTimestamp || "—") + '</td></tr>').join("") +
+                    '</tbody></table></div></details>';
+            } else {
+                const lpcRows = Array.isArray(feed.livePhoneCalls) ? feed.livePhoneCalls.filter(c => c && matchCamp(c.campaign)) : [];
+                if (lpcRows.length > 0) {
+                    drilldownHtml = '<details class="ct-lft-tags-details" style="margin-top:10px;"><summary>Call UUID -> Contact ID Drill-Down (' + lpcRows.length + ' active calls)</summary>' +
+                        '<div style="overflow-x:auto;margin-top:6px;"><table class="ct-reports-table"><thead><tr><th>Call UUID</th><th>Campaign</th><th>Contact ID</th><th>Start</th></tr></thead><tbody>' +
+                        lpcRows.slice(0, 50).map(c => '<tr><td><code>' + escapeHtml(c.call_uuid || "—") + '</code></td><td>#' + escapeHtml(c.campaign || "—") + '</td><td>' + escapeHtml(c.contact || "—") + '</td><td>' + escapeHtml(c.start || "—") + '</td></tr>').join("") +
+                        '</tbody></table></div></details>';
+                }
+            }
+        } else if (tab === "filter-performance") {
+            title = "Report 2 — Filter Performance Report";
+            description = "Independent per-filter performance (Today America/New_York & 7D historical). Every rate preserves numerator/denominator integrity.";
+            columns = [
+                { key: "filter", label: "Filter ID & Name" },
+                { key: "campaign", label: "Campaign" },
+                { key: "period", label: "Period / TZ" },
+                { key: "dials", label: "Total Dials", num: true },
+                { key: "human", label: "Human Conn.", num: true },
+                { key: "connRate", label: "Human Conn. %", num: true },
+                { key: "machine", label: "Machine/AMD", num: true },
+                { key: "abandoned", label: "Abandoned", num: true },
+                { key: "other", label: "Other/Unclass.", num: true },
+                { key: "sales", label: "Total Sales", num: true },
+                { key: "verifiedSales", label: "Verified Sales", num: true },
+                { key: "heldSales", label: "Held", num: true },
+                { key: "notElig", label: "Not Elig.", num: true },
+                { key: "callable", label: "Callable Leads", num: true }
+            ];
+            invList.forEach(f => {
+                const fid = String(f.id || f.filterId || "");
+                const cid = String(f.campaignId || "");
+                if (!matchFilter(fid) || (cid && !matchCamp(cid))) return;
+                const cfRec = (cid && fid && cfLftMap[cid + ":" + fid]) ? cfLftMap[cid + ":" + fid] : null;
+                const act = (typeof window !== "undefined" && window.CT && window.CT.reconcileLftActivityMetrics)
+                    ? window.CT.reconcileLftActivityMetrics(cfRec, f, nowMs)
+                    : { dials: f.dialsToday ?? null, humanConnects: f.humanConnectsToday ?? null, machineConnects: f.machineConnectsToday ?? null, abandoned: f.abandonedToday ?? null, otherNoTalk: null, residualOther: null, humanConnectRate: null };
+                const sRec = (typeof window !== "undefined" && window.CT && window.CT.reconcileLftSalesMetrics)
+                    ? window.CT.reconcileLftSalesMetrics(salesSummary, cid, fid, f.name)
+                    : { available: false, filterTotalSale: null, filterVerified: null, filterHeld: null, filterNotEligible: null };
+                const use7d = er.dateRange === "7d" && cfRec && cfRec.currentFilter7d;
+                const dVal = use7d ? cfRec.currentFilter7d.dials : act.dials;
+                const hVal = use7d ? cfRec.currentFilter7d.humanConnects : act.humanConnects;
+                const rateVal = (Number(dVal) > 0 && hVal !== null && hVal !== undefined && Number.isFinite(Number(hVal))) ? ((Number(hVal) / Number(dVal)) * 100).toFixed(2) + "%" : "UNAVAILABLE";
+                const row = {
+                    filter: "#" + (fid || "—") + " " + (f.name || "Unnamed"),
+                    campaign: f.campaignName || (cid ? "#" + cid : "—"),
+                    period: use7d ? "Last 7 Days (UTC/ET)" : "Today (America/New_York)",
+                    dials: dVal !== null ? dVal : "UNAVAILABLE",
+                    human: hVal !== null ? hVal : "UNAVAILABLE",
+                    connRate: rateVal,
+                    machine: !use7d && act.machineConnects !== null ? act.machineConnects : "UNAVAILABLE",
+                    abandoned: !use7d && act.abandoned !== null ? act.abandoned : "UNAVAILABLE",
+                    other: !use7d && (act.otherNoTalk !== null || act.residualOther !== null) ? (act.otherNoTalk !== null ? act.otherNoTalk : act.residualOther) : "UNAVAILABLE",
+                    sales: sRec.available ? sRec.filterTotalSale : "UNAVAILABLE",
+                    verifiedSales: sRec.available ? sRec.filterVerified : "UNAVAILABLE",
+                    heldSales: sRec.available ? sRec.filterHeld : "UNAVAILABLE",
+                    notElig: sRec.available ? sRec.filterNotEligible : "UNAVAILABLE",
+                    callable: (f.availableLeads !== null && f.availableLeads !== undefined) ? f.availableLeads : "UNAVAILABLE"
+                };
+                if (matchSearch(row)) rows.push(row);
+            });
+        } else if (tab === "tag-inventory") {
+            title = "Report 3 — Tag Inventory & Depletion Report";
+            description = "Account-wide tag contacts (/api/tags/) vs configured filter relationship (/api/livefilters/). Never calculates per-tag depletion from account-wide contacts when per-tag callable inventory is UNAVAILABLE.";
+            columns = [
+                { key: "tagId", label: "Tag ID" },
+                { key: "tagName", label: "Exact Tag Name" },
+                { key: "filterRelationship", label: "Configured Filter Relationship" },
+                { key: "role", label: "Role" },
+                { key: "accountContacts", label: "Account-Wide Contacts", num: true },
+                { key: "filterCallable", label: "Callable in Filter", num: true },
+                { key: "activeCalls", label: "Active Calls", num: true },
+                { key: "uniqueDialed", label: "Unique Dialed", num: true },
+                { key: "dials", label: "Dials", num: true },
+                { key: "human", label: "Human Conn.", num: true },
+                { key: "sales", label: "Sales", num: true },
+                { key: "lastActivity", label: "Last Activity" },
+                { key: "depletionRate", label: "Depletion" },
+                { key: "freshness", label: "Freshness" }
+            ];
+            Object.values(tagMap).forEach(ta => {
+                if (!ta || !matchCamp(ta.campaignId) || !matchFilter(ta.filterId)) return;
+                const fresh = (ta.observedAt && (nowMs - Number(ta.observedAt)) <= 180000) ? "FRESH" : "STALE";
+                const fLabel = "#" + ta.filterId + " (" + (filterOptsMap.get(String(ta.filterId)) || "Filter") + ")";
+                const allTagEntries = [...(ta.targetTags || []), ...(ta.excludeTags || []), ...(ta.removedTags || [])];
+                allTagEntries.forEach(t => {
+                    if (!t || !matchTag(t.tagId)) return;
+                    const relLabel = t.filterRelationship
+                        ? ("#" + ta.filterId + " · " + t.filterRelationship)
+                        : (t.role === "EXCLUDE" ? ("#" + ta.filterId + " · EXCLUDED_IN_FILTER") : (t.role === "REMOVED" ? ("#" + ta.filterId + " · REMOVED_FROM_FILTER") : ("#" + ta.filterId + " · CONFIGURED_IN_FILTER")));
+                    const row = {
+                        tagId: "#" + t.tagId,
+                        tagName: t.tagName || ("Tag #" + t.tagId),
+                        filterRelationship: relLabel,
+                        role: t.role || "TARGET",
+                        accountContacts: t.totalTagContacts !== null && t.totalTagContacts !== undefined ? t.totalTagContacts : "NOT EXPOSED BY SOURCE",
+                        filterCallable: "NOT EXPOSED PER TAG",
+                        activeCalls: t.role === "EXCLUDE" ? "N/A" : (t.activeCalls !== null && t.activeCalls !== undefined ? (t.activeCalls + " (" + (t.attributionLevel || "UNVERIFIED") + ")") : "ATTRIBUTION NOT VERIFIED"),
+                        uniqueDialed: t.uniqueContactsDialed !== null && t.uniqueContactsDialed !== undefined ? t.uniqueContactsDialed : "ATTRIBUTION NOT VERIFIED",
+                        dials: t.dialsToday !== null && t.dialsToday !== undefined ? t.dialsToday : "ATTRIBUTION NOT VERIFIED",
+                        human: t.humanConnections !== null && t.humanConnections !== undefined ? t.humanConnections : "ATTRIBUTION NOT VERIFIED",
+                        sales: t.sales !== null && t.sales !== undefined ? t.sales : "ATTRIBUTION NOT VERIFIED",
+                        lastActivity: fmtEtShort(t.lastActivityIso),
+                        depletionRate: "REQUIRES BASELINE POOL",
+                        freshness: fresh
+                    };
+                    if (matchSearch(row)) rows.push(row);
+                });
+            });
+        } else if (tab === "list-dialing") {
+            title = "Report 4 — List-Level Dialing & Contact Outcome Report";
+            description = "Activity attributable to each verified list. CallTools /api/calls/ does not filter by contact tag, so unverified tag-level dial totals are explicitly withheld rather than allocated.";
+            columns = [
+                { key: "tagId", label: "List / Tag ID" },
+                { key: "tagName", label: "Exact List Name" },
+                { key: "uniqueDialed", label: "Unique Contacts Dialed", num: true },
+                { key: "dials", label: "Dials", num: true },
+                { key: "human", label: "Human Conn.", num: true },
+                { key: "machine", label: "Machine/AMD", num: true },
+                { key: "abandoned", label: "Abandoned", num: true },
+                { key: "connRate", label: "Connection Rate" },
+                { key: "lastAttempt", label: "Last Attempt" },
+                { key: "limitation", label: "Attribution Scope / Limitation" }
+            ];
+            Object.values(tagMap).forEach(ta => {
+                if (!ta || !matchCamp(ta.campaignId) || !matchFilter(ta.filterId)) return;
+                (ta.targetTags || []).forEach(t => {
+                    if (!t || !matchTag(t.tagId)) return;
+                    const row = {
+                        tagId: "#" + t.tagId,
+                        tagName: t.tagName || ("Tag #" + t.tagId),
+                        uniqueDialed: t.uniqueContactsDialed !== null && t.uniqueContactsDialed !== undefined ? t.uniqueContactsDialed : "UNVERIFIED",
+                        dials: t.dialsToday !== null && t.dialsToday !== undefined ? t.dialsToday : "UNVERIFIED",
+                        human: t.humanConnections !== null && t.humanConnections !== undefined ? t.humanConnections : "UNVERIFIED",
+                        machine: "UNVERIFIED",
+                        abandoned: "UNVERIFIED",
+                        connRate: "UNVERIFIED",
+                        lastAttempt: fmtEtShort(t.lastActivityIso),
+                        limitation: "/api/calls/ lacks tag filter"
+                    };
+                    if (matchSearch(row)) rows.push(row);
+                });
+            });
+        } else if (tab === "list-sales") {
+            title = "Report 5 — List-Level Sales & Conversion Report";
+            description = "Reconciles SALE records by Filter, Verified, Held, Not Eligible, and Unattributed. Preserves all historical dispositions without silent reclassification.";
+            columns = [
+                { key: "scope", label: "Filter / Attribution Scope" },
+                { key: "totalSales", label: "Total SALE", num: true },
+                { key: "verified", label: "Verified (INCLUDE)", num: true },
+                { key: "held", label: "Held (HOLD)", num: true },
+                { key: "notEligible", label: "Not Eligible (EXCLUDE)", num: true },
+                { key: "verRate", label: "Verification Rate" },
+                { key: "tagAttributed", label: "Tag-Attributed Sales" },
+                { key: "status", label: "Reconciliation Status" }
+            ];
+            const allCand = (salesSummary && Array.isArray(salesSummary.allCandidates)) ? salesSummary.allCandidates.filter(r => r && !r.larSlotOnly) : [];
+            const byScope = new Map();
+            allCand.forEach(r => {
+                const fid = String(r.liveFilterId || "");
+                const fname = String(r.liveFilterName || r.liveFilter || (r.isInbound ? "Inbound Queue" : "Unattributed Outbound"));
+                if (!matchFilter(fid || "unattributed")) return;
+                const key = fid || fname;
+                if (!byScope.has(key)) byScope.set(key, { scope: (fid ? "#" + fid + " " : "") + fname, total: 0, ver: 0, held: 0, excl: 0 });
+                const b = byScope.get(key);
+                b.total += 1;
+                if (r.eligibilityDecision === "INCLUDE" || r.verificationStatus === "VERIFIED") b.ver += 1;
+                else if (r.eligibilityDecision === "HOLD" || r.verificationStatus === "HOLD" || r.status === "HELD") b.held += 1;
+                else if (r.eligibilityDecision === "EXCLUDE" || r.verificationStatus === "EXCLUDED" || r.verificationStatus === "NOT_ELIGIBLE") b.excl += 1;
+            });
+            byScope.forEach(b => {
+                const row = {
+                    scope: b.scope,
+                    totalSales: b.total,
+                    verified: b.ver,
+                    held: b.held,
+                    notEligible: b.excl,
+                    verRate: b.total > 0 ? ((b.ver / b.total) * 100).toFixed(1) + "%" : "—",
+                    tagAttributed: "UNVERIFIED",
+                    status: b.total === (b.ver + b.held + b.excl) ? "RECONCILED" : "PARTIAL"
+                };
+                if (matchSearch(row)) rows.push(row);
+            });
+        } else if (tab === "campaign-vs-filter") {
+            title = "Report 6 — Campaign vs Filter Reconciliation Report";
+            description = "Side-by-side comparison of Campaign-level (/api/campaignstatuses/) vs Filter-level (/api/calls/ & /api/livefilters/) metrics with explicit scope explanations.";
+            columns = [
+                { key: "campaign", label: "Campaign" },
+                { key: "filter", label: "Assigned Filter" },
+                { key: "campDials", label: "Campaign Dials", num: true },
+                { key: "filterDials", label: "Filter Today Dials", num: true },
+                { key: "campHuman", label: "Campaign Human", num: true },
+                { key: "filterHuman", label: "Filter Today Human", num: true },
+                { key: "campLeads", label: "Campaign Live Leads", num: true },
+                { key: "filterCallable", label: "Filter Callable Leads", num: true },
+                { key: "scopeNote", label: "Scope / Reconciliation Explanation" }
+            ];
+            prepared.forEach(c => {
+                const cid = String(c.rawId || c.id || "");
+                if (!matchCamp(cid)) return;
+                const clf = byCampLf[cid] || {};
+                const fid = String(clf.filterId || c.liveFilterId || "");
+                if (!matchFilter(fid)) return;
+                const cfRec = (cid && fid) ? cfLftMap[cid + ":" + fid] : null;
+                const fDials = cfRec && cfRec.dials !== undefined && cfRec.dials !== null ? cfRec.dials : "AWAITING FILTER LOG";
+                const fHuman = cfRec && cfRec.humanConnects !== undefined && cfRec.humanConnects !== null ? cfRec.humanConnects : "AWAITING FILTER LOG";
+                const fCallable = clf.filterCount !== undefined && clf.filterCount !== null ? clf.filterCount : (c.liveFilterCount !== undefined && c.liveFilterCount !== null ? c.liveFilterCount : "NOT EXPOSED BY SOURCE");
+                const cLeads = c.campaignTotalContacts !== undefined && c.campaignTotalContacts !== null ? c.campaignTotalContacts : (c.__contacts !== undefined ? c.__contacts : "NOT EXPOSED BY SOURCE");
+                const row = {
+                    campaign: "#" + cid + " " + (c.name || "Campaign"),
+                    filter: fid ? ("#" + fid + " " + (clf.filterName || c.liveFilter || "")) : "Unassigned",
+                    campDials: c.__outbound !== undefined && c.__outbound !== null ? c.__outbound : "NOT EXPOSED BY SOURCE",
+                    filterDials: fDials,
+                    campHuman: c.__human !== undefined && c.__human !== null ? c.__human : "NOT EXPOSED BY SOURCE",
+                    filterHuman: fHuman,
+                    campLeads: cLeads,
+                    filterCallable: fCallable,
+                    scopeNote: "Campaign counters (/api/campaignstatuses/) span all filters/session; Filter metrics (/api/calls/ & /api/livefilters/) are scoped to Today (ET) & active filter."
+                };
+                if (matchSearch(row)) rows.push(row);
+            });
+        } else if (tab === "filter-movement") {
+            title = "Report 7 — Filter Movement & Change Impact Report";
+            description = "Tracks verified filter transitions per campaign with before/after inventory and impact. Never attributes changes without before/after evidence.";
+            columns = [
+                { key: "campaign", label: "Campaign" },
+                { key: "timestamp", label: "Movement Time" },
+                { key: "prevFilter", label: "Previous Filter" },
+                { key: "newFilter", label: "New Filter" },
+                { key: "prevInv", label: "Prev Inventory", num: true },
+                { key: "newInv", label: "New Inventory", num: true },
+                { key: "netInv", label: "Net Change", num: true },
+                { key: "source", label: "Evidence Source" }
+            ];
+            const combinedTr = [...apiTransitions, ...transitions];
+            combinedTr.forEach(tr => {
+                const cid = String(tr.campaignId || "");
+                if (cid && !matchCamp(cid)) return;
+                const pInv = (tr.previousCount !== undefined && tr.previousCount !== null) ? Number(tr.previousCount) : null;
+                const nInv = (tr.currentCount !== undefined && tr.currentCount !== null) ? Number(tr.currentCount) : null;
+                const net = (pInv !== null && nInv !== null) ? (nInv - pInv) : "UNAVAILABLE";
+                const row = {
+                    campaign: tr.campaignName || (cid ? "#" + cid : "—"),
+                    timestamp: tr.observedAt ? formatDateTime(new Date(tr.observedAt)) : (tr.confirmedAt || "—"),
+                    prevFilter: tr.previousFilterName || tr.filterFrom || "None",
+                    newFilter: tr.currentFilterName || tr.filterTo || "None",
+                    prevInv: pInv !== null ? pInv : "UNAVAILABLE",
+                    newInv: nInv !== null ? nInv : "UNAVAILABLE",
+                    netInv: net,
+                    source: tr.source || "API_CAMPAIGNS"
+                };
+                if (matchSearch(row)) rows.push(row);
+            });
+        } else if (tab === "attribution-audit") {
+            title = "Report 8 — Data Quality & Attribution Audit Report";
+            description = "Audits HTTP 429 cooldowns, stale telemetry, unresolved active calls, multi-tag overlaps, unattributed sales, incomplete pagination, and cross-campaign isolation.";
+            columns = [
+                { key: "check", label: "Audit Dimension" },
+                { key: "scope", label: "Campaign / Filter" },
+                { key: "status", label: "Status" },
+                { key: "detail", label: "Observed Evidence" },
+                { key: "observedAt", label: "Last Updated" }
+            ];
+            const cooldownRem = (feed.callsRateLimitCooldownUntil && Number(feed.callsRateLimitCooldownUntil) > nowMs)
+                ? Math.ceil((Number(feed.callsRateLimitCooldownUntil) - nowMs) / 1000) : 0;
+            rows.push({
+                check: "API Rate-Limit & HTTP 429 Cooldown",
+                scope: "Global /api/calls/",
+                status: cooldownRem > 0 ? "COOLDOWN (" + cooldownRem + "s)" : "HEALTHY",
+                detail: "Consecutive 429s: " + (feed.calls429Consecutive || 0) + (feed.liveFilterApiError && feed.liveFilterApiError.message ? (" · Last Error: " + feed.liveFilterApiError.message) : ""),
+                observedAt: formatDateTime(new Date(nowMs))
+            });
+            Object.values(tagMap).forEach(ta => {
+                if (!ta || !matchCamp(ta.campaignId) || !matchFilter(ta.filterId)) return;
+                rows.push({
+                    check: "Active Call & Multi-Tag Attribution",
+                    scope: "Campaign #" + ta.campaignId + " · Filter #" + ta.filterId,
+                    status: ta.filterToCallAttributionStatus || "UNVERIFIED",
+                    detail: "Resolved: " + ta.resolvedActiveCalls + "/" + ta.totalActiveCalls + " · Unresolved: " + ta.unresolvedActiveCalls + " · Multi-Tag: " + ta.multiTagOverlapCount + " · Exclude Conflicts: " + ta.excludeConflictCount,
+                    observedAt: ta.observedAt ? formatDateTime(new Date(ta.observedAt)) : "—"
+                });
+            });
+            Object.values(cfLftMap).forEach(rec => {
+                if (!rec || !matchCamp(rec.campaignId) || !matchFilter(rec.filterId)) return;
+                rows.push({
+                    check: "Call Log Pagination & Reconciliation",
+                    scope: "Campaign #" + rec.campaignId + " · Filter #" + rec.filterId,
+                    status: (rec.reconciliation && rec.reconciliation.status) ? rec.reconciliation.status : (rec.isComplete ? "COMPLETE" : "PARTIAL"),
+                    detail: (rec.reconciliation && rec.reconciliation.reason) ? rec.reconciliation.reason : ("Dials: " + (rec.dials ?? "—")),
+                    observedAt: rec.observedAt ? formatDateTime(new Date(rec.observedAt)) : "—"
+                });
+            });
+            rows = rows.filter(matchSearch);
+        }
+
+        if (er.sortKey) {
+            const dir = er.sortDir === "asc" ? 1 : -1;
+            rows.sort((a, b) => {
+                const av = a[er.sortKey];
+                const bv = b[er.sortKey];
+                const an = Number(av);
+                const bn = Number(bv);
+                if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * dir;
+                return String(av || "").localeCompare(String(bv || "")) * dir;
+            });
+        }
+
+        return { tab, title, description, columns, rows, drilldownHtml, campOpts, filterOpts: Array.from(filterOptsMap.entries()), tagOpts: Array.from(tagOptsMap.entries()), er };
+    }
+
+    function renderEnterpriseReportTab(tab, ctx) {
+        const spec = buildEnterpriseReportSpec(tab, ctx);
+        const er = spec.er;
+        const activeCampLabel = er.campaign === "all" ? "All Monitored Campaigns" : ("#" + er.campaign + " " + ((spec.campOpts.find(c => c.id === String(er.campaign)) || {}).name || ""));
+        const activeFilterLabel = er.filter === "all" ? "All Filters" : ("#" + er.filter);
+        const periodLabel = er.dateRange === "7d" ? "Last 7 Days" : "Today (America/New_York)";
+        const freshLabelStr = formatDateTime(new Date((ctx && ctx.nowMs) || Date.now()));
+        const headerBar =
+            '<div class="ct-er-header-bar">' +
+            '<div class="ct-er-header-cell"><span>Report Name</span><strong>' + escapeHtml(spec.title) + '</strong></div>' +
+            '<div class="ct-er-header-cell"><span>Campaign</span><strong>' + escapeHtml(activeCampLabel) + '</strong></div>' +
+            '<div class="ct-er-header-cell"><span>Filter</span><strong>' + escapeHtml(activeFilterLabel) + '</strong></div>' +
+            '<div class="ct-er-header-cell"><span>Reporting Period</span><strong>' + escapeHtml(periodLabel) + '</strong></div>' +
+            '<div class="ct-er-header-cell"><span>Data Freshness</span><strong>' + escapeHtml(freshLabelStr) + '</strong></div>' +
+            '</div>';
+        const kpiStrip =
+            '<div class="ct-er-kpi-strip">' +
+            '<div class="ct-er-kpi-card"><span>Matched Rows</span><strong>' + formatNumber(spec.rows.length) + '</strong><small>Filtered records</small></div>' +
+            '<div class="ct-er-kpi-card"><span>Campaign Scope</span><strong>' + spec.campOpts.length + '</strong><small>Campaign(s) observed</small></div>' +
+            '<div class="ct-er-kpi-card"><span>Filter Scope</span><strong>' + spec.filterOpts.length + '</strong><small>Live Filter(s) observed</small></div>' +
+            '<div class="ct-er-kpi-card"><span>Tag Catalog</span><strong>' + spec.tagOpts.length + '</strong><small>Configured/observed tags</small></div>' +
+            '</div>';
+        const filterBar =
+            '<div class="ct-er-filter-bar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 12px 0;padding:8px 10px;background:#0f172a;border:1px solid rgba(148,163,184,0.2);border-radius:8px;">' +
+            '<select data-er-filter="dateRange" style="background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:5px;padding:4px 8px;font-size:11.5px;">' +
+                '<option value="today"' + (er.dateRange === "today" ? " selected" : "") + '>Today (America/New_York)</option>' +
+                '<option value="7d"' + (er.dateRange === "7d" ? " selected" : "") + '>Last 7 Days</option>' +
+            '</select>' +
+            '<select data-er-filter="campaign" style="background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:5px;padding:4px 8px;font-size:11.5px;">' +
+                '<option value="all">All Campaigns</option>' +
+                spec.campOpts.map(c => '<option value="' + escapeHtml(c.id) + '"' + (String(er.campaign) === c.id ? " selected" : "") + '>#' + escapeHtml(c.id) + ' ' + escapeHtml(c.name) + '</option>').join("") +
+            '</select>' +
+            '<select data-er-filter="filter" style="background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:5px;padding:4px 8px;font-size:11.5px;">' +
+                '<option value="all">All Filters</option>' +
+                spec.filterOpts.map(([id, nm]) => '<option value="' + escapeHtml(id) + '"' + (String(er.filter) === id ? " selected" : "") + '>#' + escapeHtml(id) + ' ' + escapeHtml(nm) + '</option>').join("") +
+            '</select>' +
+            '<select data-er-filter="tag" style="background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:5px;padding:4px 8px;font-size:11.5px;">' +
+                '<option value="all">All Tags</option>' +
+                spec.tagOpts.map(([id, nm]) => '<option value="' + escapeHtml(id) + '"' + (String(er.tag) === id ? " selected" : "") + '>#' + escapeHtml(id) + ' ' + escapeHtml(nm) + '</option>').join("") +
+            '</select>' +
+            '<input type="search" data-er-filter="search" value="' + escapeHtml(er.search || "") + '" placeholder="Search report rows…" style="background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:5px;padding:4px 8px;font-size:11.5px;min-width:170px;">' +
+            '<button type="button" class="ct-btn ct-btn-primary" data-reports-action="er-download-csv" style="margin-left:auto;">Download CSV</button>' +
+            '</div>';
+
+        const thHtml = spec.columns.map(c =>
+            '<th class="' + (c.num ? "ct-th-num" : "") + '" style="cursor:pointer;" data-er-sort="' + escapeHtml(c.key) + '">' + escapeHtml(c.label) + (er.sortKey === c.key ? (er.sortDir === "asc" ? " ▲" : " ▼") : "") + '</th>'
+        ).join("");
+        const bodyHtml = spec.rows.length > 0
+            ? spec.rows.map(r => '<tr>' + spec.columns.map(c => {
+                const v = r[c.key];
+                const disp = (c.num && typeof v === "number") ? formatNumber(v) : String(v !== undefined && v !== null ? v : "UNAVAILABLE");
+                return '<td class="' + (c.num ? "ct-td-num" : "") + '">' + escapeHtml(disp) + '</td>';
+            }).join("") + '</tr>').join("")
+            : '<tr><td colspan="' + spec.columns.length + '" style="text-align:center;padding:18px;color:#94a3b8;">No verified records match the current report filters.</td></tr>';
+
+        return '<div class="ct-reports-section-box">' +
+            '<div class="ct-reports-section-header"><div><strong>' + escapeHtml(spec.title) + '</strong><small>' + escapeHtml(spec.description) + '</small></div>' +
+            '<span class="ct-reports-status-pill is-live">' + spec.rows.length + ' rows</span></div>' +
+            headerBar +
+            kpiStrip +
+            filterBar +
+            '<div class="ct-reports-table-wrap"><table class="ct-reports-table"><thead><tr>' + thHtml + '</tr></thead><tbody>' + bodyHtml + '</tbody></table></div>' +
+            spec.drilldownHtml +
+            '</div>';
+    }
+
+    function exportEnterpriseReportToCsvText(tab, ctx) {
+        const spec = buildEnterpriseReportSpec(tab, ctx);
+        const escCsv = (v) => '"' + String(v !== undefined && v !== null ? v : "").replace(/"/g, '""') + '"';
+        const lines = [spec.columns.map(c => escCsv(c.label)).join(",")];
+        spec.rows.forEach(r => {
+            lines.push(spec.columns.map(c => escCsv(r[c.key])).join(","));
+        });
+        return lines.join("\n");
+    }
+
+    function getRoomIntelApi() {
+        if (typeof window !== "undefined" && window.CTDataIntelligence && window.CTDataIntelligence.RoomIntelligence) {
+            return window.CTDataIntelligence.RoomIntelligence;
+        }
+        if (typeof CTDataIntelligence !== "undefined" && CTDataIntelligence && CTDataIntelligence.RoomIntelligence) {
+            return CTDataIntelligence.RoomIntelligence;
+        }
+        return null;
+    }
+
+    function getRoomIntelBundle(stats, prepared, nowMs) {
+        const api = getRoomIntelApi();
+        if (!api) return null;
+        const rf = state.roomFilters || { room: "all", campaign: "all", search: "" };
+        const wfFeed = (typeof getCachedSalesDomFeed === "function" ? getCachedSalesDomFeed() : null) || state.salesDomFeed || {};
+        const wfIntel = state.workforceIntel || null;
+        const agentsSrc = (wfIntel && Array.isArray(wfIntel.agents) && wfIntel.agents.length > 0)
+            ? wfIntel.agents
+            : (Array.isArray(wfFeed.larAgents) && wfFeed.larAgents.length > 0
+                ? wfFeed.larAgents
+                : (Array.isArray(wfFeed.agentStatuses) && wfFeed.agentStatuses.length > 0
+                    ? wfFeed.agentStatuses
+                    : (Array.isArray(state.agents) ? state.agents : [])));
+        const phonesSrc = (wfIntel && Array.isArray(wfIntel.phones)) ? wfIntel.phones : [];
+        const salesSummary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(nowMs) : null);
+        const opLead = (typeof resolveOperatingFilterLeadInventory === "function") ? resolveOperatingFilterLeadInventory(prepared, stats) : null;
+        const callableLeads = (opLead && opLead.availableLeads !== undefined && opLead.availableLeads !== null) ? Number(opLead.availableLeads) : null;
+        const lastAgAt = Number(
+            wfFeed.lastLarAt
+            || (wfFeed.larAgentsMeta && wfFeed.larAgentsMeta.syncedAt)
+            || state.workforceIntelAt
+            || state.lastAgentFeedAt
+            || wfFeed.lastAgentStatusesAt
+            || 0
+        );
+        const roomSnap = api.buildRoomIntelligenceSnapshot({
+            agents: agentsSrc,
+            phones: phonesSrc,
+            salesSummary,
+            filters: rf,
+            nowMs,
+            lastAgentsAt: lastAgAt || nowMs
+        });
+        const forecastSnap = api.buildForecastingSnapshot({
+            stats,
+            roomSnapshot: roomSnap,
+            verifiedSales: Number(salesSummary && salesSummary.strictlyVerifiedCount ? salesSummary.strictlyVerifiedCount : 0),
+            callableLeads,
+            dailyTarget: null,
+            nowMs
+        });
+        const recsSnap = api.buildRecommendationsSnapshot({
+            stats,
+            roomSnapshot: roomSnap,
+            forecastSnapshot: forecastSnap,
+            nowMs
+        });
+        return { api, roomSnap, forecastSnap, recsSnap, rf };
+    }
+
+    function downloadRoomCsv(mode) {
+        const api = getRoomIntelApi();
+        if (!api) return;
+        const prepared = prepareCampaigns(state.campaigns);
+        const stats = summarize(prepared);
+        const bundle = getRoomIntelBundle(stats, prepared, Date.now());
+        if (!bundle) return;
+        const csv = api.exportRoomReportToCsvText(bundle.roomSnap, mode || "summary");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "CT_EAST3_room_" + (mode || "summary") + ".csv");
+        document.body.appendChild(link);
+        link["click"]();
+        document.body.removeChild(link);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        showActionNotice("Downloaded Room Intelligence (" + (mode || "summary") + ") CSV.");
+    }
+
+    function riSortRooms(rooms, sortState) {
+        const list = (Array.isArray(rooms) ? rooms : []).slice();
+        const key = (sortState && sortState.key) || "loggedIn";
+        const dir = (sortState && sortState.dir) === "asc" ? 1 : -1;
+        list.sort((a, b) => {
+            if (a.roomId === "UNMAPPED" && b.roomId !== "UNMAPPED") return 1;
+            if (b.roomId === "UNMAPPED" && a.roomId !== "UNMAPPED") return -1;
+            if (key === "roomId") return a.roomId.localeCompare(b.roomId) * dir;
+            const av = a[key];
+            const bv = b[key];
+            const aNull = (av === null || av === undefined);
+            const bNull = (bv === null || bv === undefined);
+            if (aNull && bNull) return b.loggedIn - a.loggedIn;
+            if (aNull) return 1;
+            if (bNull) return -1;
+            if (typeof av === "string" || typeof bv === "string") return String(av).localeCompare(String(bv)) * dir;
+            if (av !== bv) return (av - bv) * dir;
+            return b.loggedIn - a.loggedIn;
+        });
+        return list;
+    }
+
+    function riSortTh(label, key, sortState, isNum) {
+        const cur = sortState || { key: "loggedIn", dir: "desc" };
+        const arrow = cur.key === key ? (cur.dir === "asc" ? " ▲" : " ▼") : "";
+        return '<th' + (isNum ? ' class="ri-num"' : '') + '><button type="button" class="ri-sort-btn" data-room-sort="' + key + '">' + escapeHtml(label) + arrow + '</button></th>';
+    }
+
+    function riConfBadge(conf) {
+        const c = String(conf || "UNAVAILABLE");
+        const cls = c === "HIGH" ? "ri-badge-live"
+            : (c === "LOW_SAMPLE" ? "ri-badge-fresh"
+                : (c === "WORKFORCE_ONLY" ? "ri-badge-warn" : "ri-badge-muted"));
+        return '<span class="ri-badge ' + cls + '">' + escapeHtml(c) + '</span>';
+    }
+
+    function riKpiCard(label, valueText, subText, opts) {
+        const o = opts || {};
+        const cardCls = "ri-kpi-card" + (o.unavailable ? " is-unavailable" : "");
+        const valCls = "ri-kpi-value" + (o.unavailable ? " is-muted" : (o.tone ? (" is-" + o.tone) : ""));
+        return '<div class="' + cardCls + '">' +
+            '<div class="ri-kpi-label">' + escapeHtml(label) + '</div>' +
+            '<div class="' + valCls + '">' + escapeHtml(String(valueText)) + '</div>' +
+            '<div class="ri-kpi-sub" title="' + escapeHtml(subText || "") + '">' + escapeHtml(subText || "") + '</div>' +
+            '</div>';
+    }
+
+    function renderRoomBarSvg(title, meta, items, valueKey, color, suffix, emptyMsg) {
+        const valid = (items || []).filter(x => x && typeof x[valueKey] === "number" && Number.isFinite(x[valueKey]));
+        const hasPositive = valid.some(x => x[valueKey] > 0);
+        if (valid.length === 0 || (!hasPositive && valueKey !== "verifiedSales")) {
+            return '<div class="ri-chart-card">' +
+                '<div class="ri-chart-head"><span class="ri-chart-title">' + escapeHtml(title) + '</span><span class="ri-chart-meta">' + escapeHtml(meta || "Source check") + '</span></div>' +
+                '<div class="ri-empty-state"><div class="ri-empty-title">UNAVAILABLE / INSUFFICIENT DATA</div><div class="ri-empty-desc">' + escapeHtml(emptyMsg || "No non-zero attributed records available for this comparison in the current observation window.") + '</div></div>' +
+                '</div>';
+        }
+        const maxV = Math.max(1, ...valid.map(x => x[valueKey]));
+        const bars = valid.slice(0, 8).map(x => {
+            const val = x[valueKey];
+            const pct = val > 0 ? Math.max(3, Math.round((val / maxV) * 100)) : 0;
+            const rLabel = x.roomId === "UNMAPPED" ? "UNMAPPED" : ("Room " + x.roomId);
+            return '<div class="ri-bar-row">' +
+                '<span class="ri-bar-label">' + escapeHtml(rLabel) + '</span>' +
+                '<div class="ri-bar-track"><div class="ri-bar-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+                '<span class="ri-bar-val">' + escapeHtml(formatNumber(val) + (suffix || "")) + '</span></div>';
+        }).join("");
+        return '<div class="ri-chart-card">' +
+            '<div class="ri-chart-head"><span class="ri-chart-title">' + escapeHtml(title) + '</span><span class="ri-chart-meta">' + escapeHtml(meta || ("Top " + Math.min(8, valid.length) + " rooms")) + '</span></div>' +
+            '<div class="ri-bar-list">' + bars + '</div></div>';
+    }
+
+    function renderWorkforceDistributionCard(rooms) {
+        const totals = (rooms || []).reduce((acc, r) => {
+            acc.avail += r.available || 0;
+            acc.onCall += r.onCall || 0;
+            acc.postCall += r.postCall || 0;
+            acc.brk += r.breakPaused || 0;
+            acc.logged += r.loggedIn || 0;
+            return acc;
+        }, { avail: 0, onCall: 0, postCall: 0, brk: 0, logged: 0 });
+        const sumBuckets = totals.avail + totals.onCall + totals.postCall + totals.brk;
+        const denom = Math.max(1, sumBuckets);
+        if (sumBuckets === 0) {
+            return '<div class="ri-chart-card"><div class="ri-chart-head"><span class="ri-chart-title">Workforce Distribution</span><span class="ri-chart-meta">Live snapshot</span></div>' +
+                '<div class="ri-empty-state"><div class="ri-empty-title">NO ACTIVE AGENTS</div><div class="ri-empty-desc">Waiting for active CallTools agent statuses from /api/agentstatuses/.</div></div></div>';
+        }
+        const seg = (val, color) => val > 0 ? ('<div style="width:' + ((val / denom) * 100).toFixed(1) + '%;background:' + color + ';"></div>') : "";
+        return '<div class="ri-chart-card">' +
+            '<div class="ri-chart-head"><span class="ri-chart-title">Workforce Distribution</span><span class="ri-chart-meta">' + totals.logged + ' logged in · live snapshot</span></div>' +
+            '<div class="ri-stacked-bar">' +
+            seg(totals.avail, "#34d399") +
+            seg(totals.onCall, "#38bdf8") +
+            seg(totals.postCall, "#a78bfa") +
+            seg(totals.brk, "#fbbf24") +
+            '</div>' +
+            '<div class="ri-stacked-legend">' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#34d399;"></span>Available: <strong>' + totals.avail + '</strong></span>' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#38bdf8;"></span>On Call: <strong>' + totals.onCall + '</strong></span>' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#a78bfa;"></span>Post Call / Wrap: <strong>' + totals.postCall + '</strong></span>' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#fbbf24;"></span>Break / Paused: <strong>' + totals.brk + '</strong></span>' +
+            '</div>' +
+            '<div class="ri-empty-desc" style="max-width:none;padding-top:4px;border-top:1px solid rgba(148,163,184,0.1);">Live snapshot only — historical login duration is not inferred without login/logout event history.</div>' +
+            '</div>';
+    }
+
+    function renderSalesContributionCard(salesBreakdown, rooms) {
+        const sb = salesBreakdown || { totalCandidates: 0, verified: 0, held: 0, notEligible: 0, explanation: "" };
+        if (sb.totalCandidates === 0) {
+            return '<div class="ri-chart-card"><div class="ri-chart-head"><span class="ri-chart-title">Sales Reconciliation Breakdown</span><span class="ri-chart-meta">Current window</span></div>' +
+                '<div class="ri-empty-state"><div class="ri-empty-title">NO SALE CANDIDATES</div><div class="ri-empty-desc">No SALE records observed yet for the current CallTools window.</div></div></div>';
+        }
+        const denom = Math.max(1, sb.totalCandidates);
+        const seg = (val, color) => val > 0 ? ('<div style="width:' + ((val / denom) * 100).toFixed(1) + '%;background:' + color + ';"></div>') : "";
+        const topRooms = (rooms || []).filter(r => r.totalSales > 0).slice(0, 4).map(r =>
+            'Room ' + escapeHtml(r.roomId) + ': ' + r.verifiedSales + ' ver / ' + r.totalSales + ' total'
+        ).join(" · ");
+        return '<div class="ri-chart-card">' +
+            '<div class="ri-chart-head"><span class="ri-chart-title">Sales Reconciliation Breakdown</span><span class="ri-chart-meta">' + sb.totalCandidates + ' eligible candidate(s)</span></div>' +
+            '<div class="ri-stacked-bar">' +
+            seg(sb.verified, "#34d399") +
+            seg(sb.held, "#fbbf24") +
+            seg(sb.notEligible, "#94a3b8") +
+            '</div>' +
+            '<div class="ri-stacked-legend">' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#34d399;"></span>Verified: <strong>' + sb.verified + '</strong></span>' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#fbbf24;"></span>Held: <strong>' + sb.held + '</strong></span>' +
+            '<span class="ri-legend-item"><span class="ri-legend-swatch" style="background:#94a3b8;"></span>Not Eligible: <strong>' + sb.notEligible + '</strong></span>' +
+            '</div>' +
+            '<div class="ri-empty-desc" style="max-width:none;padding-top:4px;border-top:1px solid rgba(148,163,184,0.1);">' + escapeHtml(sb.explanation || "") + (topRooms ? ('<br>' + topRooms) : '') + '</div>' +
+            '</div>';
+    }
+
+    function getListIntelApi() {
+        const mod = (typeof CTDataIntelligence !== "undefined" && CTDataIntelligence) || (typeof window !== "undefined" && window.CTDataIntelligence) || null;
+        return mod && mod.ListIntelligence ? mod.ListIntelligence : null;
+    }
+
+    function presentExplicitMetricState(kind, detail) {
+        if (kind === "LOADING") return "LOADING" + (detail ? (" — " + detail) : "");
+        if (kind === "PARTIAL") return "PARTIAL RESULTS" + (detail ? (" (" + detail + ")") : "");
+        if (kind === "FAILED") return "DATA REQUEST FAILED" + (detail ? (" — " + detail) : "");
+        if (kind === "UNVERIFIED_ATTR") return "ATTRIBUTION NOT VERIFIED";
+        if (kind === "ZERO_VERIFIED") return "0 — VERIFIED";
+        if (kind === "STALE") return "LAST UPDATED" + (detail ? (" — " + detail) : "");
+        return "SOURCE DOES NOT EXPOSE THIS METRIC";
+    }
+
+    function closeListAutocomplete() {
+        state.listSuggestSeq = (state.listSuggestSeq || 0) + 1;
+        state.listSuggestOpen = false;
+        state.listSuggestLoading = false;
+        state.listSuggestActiveIdx = -1;
+        const dd = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelSuggestions"]');
+        const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+        if (dd) {
+            dd.hidden = true;
+            setHtmlIfChanged(dd, "");
+        }
+        if (inp) {
+            inp.setAttribute("aria-expanded", "false");
+            inp.removeAttribute("aria-activedescendant");
+        }
+    }
+
+    function renderListIntelSuggestions() {
+        const dd = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelSuggestions"]');
+        const inp = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelInput"]');
+        if (!dd || !inp) return;
+        if (!state.listSuggestOpen) {
+            dd.hidden = true;
+            inp.setAttribute("aria-expanded", "false");
+            return;
+        }
+        dd.hidden = false;
+        inp.setAttribute("aria-expanded", "true");
+        if (state.listSuggestLoading && (!Array.isArray(state.listSuggestItems) || state.listSuggestItems.length === 0)) {
+            setHtmlIfChanged(dd, '<div class="ct-li-suggest-status"><span class="ct-state-badge is-loading">LOADING</span> Searching matching CallTools lists…</div>');
+            return;
+        }
+        const items = Array.isArray(state.listSuggestItems) ? state.listSuggestItems : [];
+        if (items.length === 0) {
+            setHtmlIfChanged(dd, '<div class="ct-li-suggest-status">No matching CallTools lists for <code>' + escapeHtml(state.listSuggestQuery || "") + '</code>.</div>');
+            return;
+        }
+        const q = String(state.listSuggestQuery || "").trim();
+        const hiMatch = (text) => {
+            const safe = escapeHtml(text || "");
+            if (!q || q.length < 2) return safe;
+            const idx = String(text || "").toLowerCase().indexOf(q.toLowerCase());
+            if (idx === -1) return safe;
+            return escapeHtml(text.slice(0, idx)) + "<mark>" + escapeHtml(text.slice(idx, idx + q.length)) + "</mark>" + escapeHtml(text.slice(idx + q.length));
+        };
+        const activeIdx = Number(state.listSuggestActiveIdx ?? -1);
+        const rowsHtml = items.map((item, idx) => {
+            const optId = "ct-li-opt-" + idx;
+            const isAct = idx === activeIdx;
+            const cntBadge = item.contactCount !== null
+                ? (formatNumber(item.contactCount) + " · " + escapeHtml(item.populationLabel || "Tag Membership"))
+                : "SOURCE DOES NOT EXPOSE COUNT";
+            const campTxt = item.campaignName ? ("Campaign: " + escapeHtml(item.campaignName)) : "Campaign: Unassigned / Multi";
+            const ownTxt = (item.dedicatedCount > 0 && item.sharedCount > 0)
+                ? ("Ded:" + item.dedicatedCount + " + Shd:" + item.sharedCount)
+                : (item.dedicatedCount > 0 ? ("DEDICATED (" + item.dedicatedCount + ")") : (item.sharedCount > 0 ? ("SHARED (" + item.sharedCount + ")") : (item.totalAssociatedFilters > 0 ? (item.totalAssociatedFilters + " Filters") : "0 Filters")));
+            return '<button type="button" id="' + optId + '" role="option" aria-selected="' + (isAct ? "true" : "false") + '" class="ct-li-suggest-item' + (isAct ? " is-active" : "") + '" data-li-suggest-id="' + escapeHtml(item.id || item.name) + '">' +
+                '<div class="ct-li-suggest-top">' +
+                '<span class="ct-li-suggest-name" title="' + escapeHtml(item.name) + '">' + hiMatch(item.name) + '</span>' +
+                '<span class="ri-badge ' + (item.matchType === "EXACT_ID" || item.matchType === "EXACT_NAME" ? "ri-badge-live" : "ri-badge-fresh") + '">' + escapeHtml(item.matchType) + ' #' + escapeHtml(item.id || "—") + '</span>' +
+                '</div>' +
+                '<div class="ct-li-suggest-meta">' +
+                '<span>' + cntBadge + '</span><span>·</span><span>' + campTxt + '</span><span>·</span><span>Filters: <strong>' + escapeHtml(ownTxt) + '</strong></span><span>·</span><span>Conf: ' + escapeHtml(item.sourceConfidence || "HIGH") + '</span>' +
+                (item.isDuplicateName ? '<span class="ri-badge ri-badge-warn">DUPLICATE NAME</span>' : '') +
+                '</div></button>';
+        }).join("");
+        const loadingTail = state.listSuggestLoading ? '<div class="ct-li-suggest-status"><span class="ct-state-badge is-loading">LOADING</span> Refining live API matches…</div>' : "";
+        setHtmlIfChanged(dd, loadingTail + rowsHtml);
+        if (activeIdx >= 0 && activeIdx < items.length) {
+            inp.setAttribute("aria-activedescendant", "ct-li-opt-" + activeIdx);
+            const activeEl = dd.querySelector("#ct-li-opt-" + activeIdx);
+            if (activeEl && typeof activeEl.scrollIntoView === "function") activeEl.scrollIntoView({ block: "nearest" });
+        } else {
+            inp.removeAttribute("aria-activedescendant");
+        }
+    }
+
+    async function triggerListAutocomplete(rawQuery) {
+        const api = getListIntelApi();
+        if (!api || typeof api.rankListSuggestions !== "function") return;
+        const q = String(rawQuery !== undefined ? rawQuery : "").trim();
+        const isNum = /^\d+$/.test(q);
+        if (!q || (!isNum && q.length < 2)) {
+            closeListAutocomplete();
+            return;
+        }
+        const seq = (state.listSuggestSeq || 0) + 1;
+        state.listSuggestSeq = seq;
+        state.listSuggestQuery = q;
+        state.listSuggestOpen = true;
+        state.listSuggestLoading = true;
+
+        const feed = (typeof getCachedSalesDomFeed === "function" ? getCachedSalesDomFeed() : null) || state.salesDomFeed || {};
+        const localTags = Object.values(feed.tagsById || {});
+        const localFilters = [];
+        try {
+            const invObj = readCachedLocalJson(PREFIX + "live_filters_inventory_v1") || null;
+            if (invObj && Array.isArray(invObj.filters)) localFilters.push.apply(localFilters, invObj.filters);
+        } catch (_) {}
+
+        const instant = api.rankListSuggestions(q, { tags: localTags, liveFilters: localFilters, campaigns: Array.isArray(state.campaigns) ? state.campaigns : [] });
+        state.listSuggestItems = instant.suggestions;
+        state.listSuggestActiveIdx = instant.suggestions.length > 0 ? 0 : -1;
+        renderListIntelSuggestions();
+
+        try {
+            if (window.CT && typeof window.CT.suggestListsReadOnly === "function") {
+                const remote = await window.CT.suggestListsReadOnly(q);
+                if (state.listSuggestSeq !== seq || !state.listSuggestOpen) return;
+                const combinedTags = (remote && Array.isArray(remote.tags) ? remote.tags : []).concat(localTags);
+                const combinedFilters = (remote && Array.isArray(remote.liveFilters) && remote.liveFilters.length > 0 ? remote.liveFilters : localFilters);
+                const ranked = api.rankListSuggestions(q, {
+                    tags: combinedTags,
+                    liveFilters: combinedFilters,
+                    campaigns: Array.isArray(state.campaigns) ? state.campaigns : []
+                });
+                state.listSuggestItems = ranked.suggestions;
+                state.listSuggestActiveIdx = ranked.suggestions.length > 0 ? 0 : -1;
+            }
+        } catch (_) {}
+        if (state.listSuggestSeq !== seq || !state.listSuggestOpen) return;
+        state.listSuggestLoading = false;
+        renderListIntelSuggestions();
+    }
+
+    function renderListIntelResult() {
+        const outEl = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelResult"]');
+        if (!outEl) return;
+        const status = state.listIntelStatus || "IDLE";
+        if (status === "IDLE") { setHtmlIfChanged(outEl, ""); return; }
+        if (status === "LOADING") {
+            setHtmlIfChanged(outEl, '<div class="ct-li-msg"><span class="ct-state-badge is-loading">LOADING — Tags &amp; filters</span> Querying read-only CallTools /api/tags/ and /api/livefilters/…</div>');
+            return;
+        }
+        if (status === "ERROR") {
+            setHtmlIfChanged(outEl, '<div class="ct-li-msg is-error" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span><strong>DATA REQUEST FAILED:</strong> ' + escapeHtml(state.listIntelError || "List Intelligence query failed.") + '</span><button type="button" class="ct-li-btn ct-li-btn-primary" data-li-action="search">Retry Query</button></div>');
+            return;
+        }
+        const res = state.listIntelResult;
+        if (!res) { setHtmlIfChanged(outEl, ""); return; }
+        if (res.status === "EMPTY") {
+            setHtmlIfChanged(outEl, '<div class="ct-li-msg">Type a partial or exact CallTools list name or list ID above to view ranked suggestions and complete list intelligence.</div>');
+            return;
+        }
+        if (res.status === "NOT_FOUND") {
+            setHtmlIfChanged(outEl, '<div class="ct-li-msg is-error"><strong>Not Found:</strong> No list matched <code>' + escapeHtml(res.query) + '</code>. ' + escapeHtml((res.limitations && res.limitations[0]) || "") + '</div>');
+            return;
+        }
+        if (res.status === "AMBIGUOUS" || res.status === "SUGGESTIONS") {
+            const btns = (res.matches || []).map(m =>
+                '<button type="button" class="ct-li-chip" data-li-pick-id="' + escapeHtml(m.id || m.name) + '">' + escapeHtml(m.name) + (m.id ? (' (ID ' + escapeHtml(m.id) + ')') : '') + (m.campaignName ? (' · ' + escapeHtml(m.campaignName)) : '') + '</button>'
+            ).join(" ");
+            setHtmlIfChanged(outEl, '<div class="ct-li-msg"><strong>' + (res.status === "AMBIGUOUS" ? "Duplicate Names Found:" : "Multiple Matches:") + '</strong> Select the exact list:<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">' + btns + '</div></div>');
+            return;
+        }
+        const s = res.selected;
+        const fl = Array.isArray(res.filters) ? res.filters : [];
+        const t = res.totals || {};
+        const inv = res.listContactInventory || null;
+        const tp = res.nativeTagPerformance || null;
+        const m = res.metrics || {};
+        const reconSum = res.reconciliationSummary || null;
+        const meta = res.searchMeta || null;
+        const scanIncomplete = Boolean(!meta || !meta.liveFiltersComplete || meta.liveFiltersDetailMissing);
+        const assocValText = (fl.length === 0 && scanIncomplete) ? "UNVERIFIED" : String(fl.length);
+        const assocSubText = (fl.length === 0 && scanIncomplete)
+            ? (meta && meta.liveFiltersDetailMissing ? "List API omitted filter_tags" : "Incomplete/unverified scan")
+            : ("VER: " + (t.verifiedFiltersCount || 0) + " · Ded: " + (t.dedicatedFiltersCount || 0) + " · Shd: " + (t.sharedFiltersCount || 0));
+        const emptyRowText = scanIncomplete
+            ? "Filter relationship scan is incomplete or /api/livefilters/ omitted filter_tags — cannot prove 0 associated filters (UNVERIFIED)."
+            : "No live filter relationships matched this list across the complete scanned population.";
+        const baseEligVal = inv && inv.baseEligiblePreTzSuppress !== null ? inv.baseEligiblePreTzSuppress : s.callableCount;
+        const totalContactsVal = inv && inv.totalContacts !== null ? inv.totalContacts : s.contactCount;
+        const listDialsVal = (m.dials && m.dials.value !== null) ? m.dials.value : (tp ? tp.callsOutbound : t.dials);
+        const listHumanVal = (m.humanConnects && m.humanConnects.value !== null) ? m.humanConnects.value : (tp ? tp.callsOutboundHuman : t.humanConnects);
+        const listAgConnVal = tp ? tp.callsOutboundAgentConnect : null;
+        const listConnRateVal = (m.connectRate && m.connectRate.value !== null) ? m.connectRate.value : (tp ? tp.connectionRateStrictHuman : t.connectRate);
+        const listPitchesVal = (m.pitches && m.pitches.value !== null) ? m.pitches.value : (tp ? tp.pitchesOver5Min : t.pitches);
+        const listPitchRateVal = (m.pitchRate && m.pitchRate.value !== null) ? m.pitchRate.value : (tp ? tp.pitchRateAllHuman : null);
+        const listGoalsVal = tp && tp.goals !== null ? tp.goals : null;
+        const listCallSaleVal = tp && tp.callDispoSale !== null ? tp.callDispoSale : null;
+
+        const invSubLine = inv
+            ? ("Ready: " + (inv.readyTrue !== null ? formatNumber(inv.readyTrue) : "—") +
+               " · DNC: " + (inv.dncTrue !== null ? formatNumber(inv.dncTrue) : "—") +
+               " · All-FDNC: " + (inv.fdncTrue !== null ? formatNumber(inv.fdncTrue) : "—") +
+               " · Unatt.: " + (inv.neverDialed !== null ? formatNumber(inv.neverDialed) : "—") +
+               " · Att.: " + (inv.attemptedContacts !== null ? formatNumber(inv.attemptedContacts) : "—") +
+               " · Ever Human: " + (inv.everHumanContacts !== null ? formatNumber(inv.everHumanContacts) : "—") +
+               " · Lifetime SALE Disp: " + (inv.saleDispContacts !== null ? formatNumber(inv.saleDispContacts) : "—") +
+               (inv.readyConserved === true && inv.dncConserved === true && inv.fdncConserved === true ? " · Conservation: EXACT" : ""))
+            : "";
+        const tpSubLine = tp
+            ? ("Calls Total: " + (tp.callsTotal !== null ? formatNumber(tp.callsTotal) : "—") +
+               " · Outbound: " + (tp.callsOutbound !== null ? formatNumber(tp.callsOutbound) : "—") +
+               " (Human: " + (tp.callsOutboundHuman !== null ? formatNumber(tp.callsOutboundHuman) : "—") +
+               " / AgConn: " + (tp.callsOutboundAgentConnect !== null ? formatNumber(tp.callsOutboundAgentConnect) : "—") +
+               " / AMD: " + (tp.callsOutboundMachine !== null ? formatNumber(tp.callsOutboundMachine) : "—") +
+               " / NoAns: " + (tp.callsOutboundNoanswer !== null ? formatNumber(tp.callsOutboundNoanswer) : "—") + ")" +
+               " · Inbound: " + (tp.callsInbound !== null ? formatNumber(tp.callsInbound) : "—") +
+               " (Human: " + (tp.callsInboundHuman !== null ? formatNumber(tp.callsInboundHuman) : "—") + ")" +
+               " · Dur >5m: " + (tp.pitchesOver5Min !== null ? formatNumber(tp.pitchesOver5Min) : "—") +
+               " | >3m: " + (tp.callsOver3Min !== null ? formatNumber(tp.callsOver3Min) : "—") +
+               " | <2m: " + (tp.callsUnder2Min !== null ? formatNumber(tp.callsUnder2Min) : "—") +
+               " | <1m: " + (tp.callsUnder1Min !== null ? formatNumber(tp.callsUnder1Min) : "—") +
+               " · Tags(+/-): +" + (tp.tagAdded ?? 0) + "/-" + (tp.tagRemoved ?? 0) +
+               " · Dispos [NPP: " + (tp.callDispoNoPitch ?? "—") + " · NI: " + (tp.callDispoNotInterested ?? "—") + " · DNC: " + ((tp.callDispoDncThis || 0) + (tp.callDispoDncAll || 0)) + " · Wrong#: " + (tp.callDispoWrong ?? "—") + " · Sale: " + (tp.callDispoSale ?? "—") + "]" +
+               " · TZ: " + (tp.timeZone || "US/Pacific") + " · Cache: " + (tp.cacheStatus || "CURRENT"))
+            : "";
+        const ownBadge = (f) => {
+            if (f.filterOwnership === "DEDICATED") return '<span class="ri-badge ri-badge-live" title="Only 1 tag in filter_tags">DEDICATED (1)</span>';
+            if (f.filterOwnership === "SHARED") return '<span class="ri-badge ri-badge-warn" title="Shared across multiple tags — NOT list-exclusive">SHARED (' + escapeHtml(f.filterTagsCount || "?") + ')</span>';
+            return '<span class="ri-badge ri-badge-muted">' + escapeHtml(f.filterOwnership || f.relationship) + '</span>';
+        };
+        const fRows = fl.map(f => {
+            const isSharedFilter = f.filterOwnership === "SHARED";
+            const isLoadingCalls = String(res.freshness || "").includes("LOADING FILTER CALLS");
+            const isCallsFailed = Boolean(meta && (meta.filterCallsStatus === "PARTIAL_ERRORS" || meta.filterCallsStatus === "COOLDOWN_SKIPPED") && !isSharedFilter);
+            const fallbackCell = isLoadingCalls
+                ? '<span class="ct-state-badge is-loading" title="LOADING — Querying filter /api/calls/">LOADING</span>'
+                : (isSharedFilter
+                    ? '<span class="ct-state-badge is-unverified" title="ATTRIBUTION NOT VERIFIED: Shared across ' + escapeHtml(f.filterTagsCount || "multiple") + ' tags; cannot isolate single list">ATTRIBUTION NOT VERIFIED</span>'
+                    : (isCallsFailed
+                        ? '<span class="ct-state-badge is-failed" title="DATA REQUEST FAILED: Filter /api/calls/ error or 429 cooldown">DATA REQUEST FAILED</span>'
+                        : '<span class="ct-state-badge" title="SOURCE DOES NOT EXPOSE THIS METRIC">NOT EXPOSED BY SOURCE</span>'));
+            const numOrSemantic = (v) => (v !== null && v !== undefined) ? (v === 0 ? '<span class="ct-state-badge is-zero" title="0 — VERIFIED">0 · VERIFIED</span>' : formatNumber(v)) : fallbackCell;
+            const rateOrSemantic = (v) => (v !== null && v !== undefined) ? (v + "%") : (isSharedFilter ? '<span class="ct-state-badge is-unverified" title="ATTRIBUTION NOT VERIFIED">NOT VERIFIED</span>' : "—");
+            return '<tr>' +
+            '<td><code>' + escapeHtml(f.filterId || "—") + '</code></td>' +
+            '<td>' + escapeHtml(f.filterName) + '</td>' +
+            '<td>' + escapeHtml(f.campaignName) + '</td>' +
+            '<td><span class="ri-badge ' + (f.relationship === "FILTER-VERIFIED" ? "ri-badge-live" : (f.relationship === "EXCLUDED" ? "ri-badge-danger" : (f.relationship === "CONFIGURED" ? "ri-badge-fresh" : "ri-badge-warn"))) + '">' + escapeHtml(f.relationship) + '</span></td>' +
+            '<td>' + ownBadge(f) + '</td>' +
+            '<td class="ri-num">' + numOrSemantic(f.dials) + '</td>' +
+            '<td class="ri-num">' + numOrSemantic(f.humanConnects) + '</td>' +
+            '<td class="ri-num">' + rateOrSemantic(f.connectRate) + '</td>' +
+            '<td class="ri-num">' + (f.machineAmd !== null ? numOrSemantic(f.machineAmd) : "—") + '</td>' +
+            '<td class="ri-num">' + (f.abandoned !== null ? numOrSemantic(f.abandoned) : "—") + '</td>' +
+            '<td class="ri-num">' + (f.pitches !== null ? numOrSemantic(f.pitches) : '<span class="ct-state-badge" title="SOURCE DOES NOT EXPOSE THIS METRIC at per-filter aggregate level without complete >300s call pagination">SOURCE DOES NOT EXPOSE</span>') + '</td>' +
+            '<td class="ri-num">' + (f.saleCandidatesApi !== null ? f.saleCandidatesApi : (f.verifiedSales !== null ? f.verifiedSales : "—")) + '</td>' +
+            '<td class="ri-num">' + (f.callableLeads !== null ? formatNumber(f.callableLeads) : "—") + '</td>' +
+            '<td class="ri-num">' + (f.tzIgnoredCount !== null ? formatNumber(f.tzIgnoredCount) : "—") + '</td>' +
+            '<td>' + escapeHtml(f.attributionConfidence) + '</td>' +
+            '</tr>';
+        }).join("") || ('<tr><td colspan="15" style="text-align:center;padding:12px;color:#fbbf24;">' + escapeHtml(emptyRowText) + '</td></tr>');
+        const listLoadingTagPerf = String(res.freshness || "").includes("LOADING TAGPERF");
+        const listTotalFooterText = t.dials !== null ? (t.dials === 0 ? "0 — VERIFIED" : formatNumber(t.dials)) : (listLoadingTagPerf ? "LOADING" : (fl.some(f => f.filterOwnership === "SHARED") ? "ATTRIBUTION NOT VERIFIED" : "SOURCE DOES NOT EXPOSE"));
+        const listHumanFooterText = t.humanConnects !== null ? (t.humanConnects === 0 ? "0 — VERIFIED" : formatNumber(t.humanConnects)) : (listLoadingTagPerf ? "LOADING" : (fl.some(f => f.filterOwnership === "SHARED") ? "ATTRIBUTION NOT VERIFIED" : "SOURCE DOES NOT EXPOSE"));
+        const listPitchFooterText = t.pitches !== null ? (t.pitches === 0 ? "0 — VERIFIED" : formatNumber(t.pitches)) : (fl.some(f => f.filterOwnership === "SHARED") ? "ATTRIBUTION NOT VERIFIED" : "SOURCE DOES NOT EXPOSE");
+
+                        const provenanceHtml =
+                            (tpSubLine || invSubLine || reconSum || (res.limitations && res.limitations.length))
+                            ? ('<details class="ct-provenance-details"><summary class="ct-provenance-summary"><span>Data Provenance, Contact Conservation &amp; Timezone Reconciliation</span><span class="ct-provenance-pill">TZ: ' + escapeHtml(res.timezone || "America/New_York") + ' · ' + escapeHtml(res.freshness) + '</span></summary><div class="ct-provenance-body">' +
+                                (tpSubLine ? ('<div class="ct-prov-row"><strong>NATIVE CALLTOOLS TAG PERFORMANCE (/api/tagperformance/):</strong> ' + escapeHtml(tpSubLine) + '</div>') : '') +
+                                (invSubLine ? ('<div class="ct-prov-row"><strong>List-Specific Contact Breakdown (Conservation &amp; Eligibility):</strong> ' + escapeHtml(invSubLine) + (reconSum && reconSum.contactInventoryReconciliation ? (' · Total=' + formatNumber(reconSum.contactInventoryReconciliation.tagMembershipTotal) + ' (Ready ' + formatNumber(reconSum.contactInventoryReconciliation.readyTrue) + ' + NotReady ' + formatNumber(reconSum.contactInventoryReconciliation.readyFalse) + '); Filter pools are multi-tag rules &amp; not tag totals') : '') + '</div>') : '') +
+                                (reconSum ? ('<div class="ct-prov-row"><strong>Reconciliation:</strong> ' + escapeHtml(reconSum.agentConnectVsHumanExplanation) + (reconSum.outboundDialsAccounted ? (' · Calls=' + formatNumber(reconSum.outboundDialsAccounted.callsTotal) + ' (' + formatNumber(reconSum.outboundDialsAccounted.callsOutbound) + ' Out + ' + formatNumber(reconSum.outboundDialsAccounted.callsInbound) + ' In; Remaining non-H/AMD/NoAns Out=' + formatNumber(reconSum.outboundDialsAccounted.callsOutboundOtherNonAdditive) + ')') : '') + ' · ' + escapeHtml(reconSum.goalsVsContactSaleExplanation) + (reconSum.timeZoneDifferenceNote ? (' · ' + escapeHtml(reconSum.timeZoneDifferenceNote)) : '') + '</div>') : '') +
+                                ((res.limitations && res.limitations.length) ? ('<div class="ct-prov-row is-muted"><strong>Scope Notes:</strong> ' + escapeHtml(res.limitations.join(" · ")) + '</div>') : '') +
+                                '</div></details>')
+                            : '';
+
+        const retryCallsBtnHtml = (meta && (meta.filterCallsStatus === "PARTIAL_ERRORS" || meta.filterCallsStatus === "COOLDOWN_SKIPPED"))
+            ? ' <button type="button" class="ct-li-chip" style="border-color:rgba(244,63,94,0.5);color:#fda4af;" data-li-action="search">Retry Failed / 429</button>'
+            : '';
+
+        setHtmlIfChanged(outEl,
+            '<div class="ct-li-overview-grid">' +
+            '<div class="ct-lf10-slot"><span class="ct-lf10-lbl">List Name</span><span class="ct-lf10-val" style="font-size:12px;" title="' + escapeHtml(s.name) + '">' + escapeHtml(s.name) + '</span><span class="ct-lf10-sub">ID: ' + escapeHtml(s.id || "—") + (s.campaignName ? (' · ' + escapeHtml(s.campaignName)) : '') + '</span></div>' +
+            '<div class="ct-lf10-slot"><span class="ct-lf10-lbl">Total Contacts</span><span class="ct-lf10-val is-accent">' + (totalContactsVal !== null ? (totalContactsVal === 0 ? "0 — VERIFIED" : formatNumber(totalContactsVal)) : (listLoadingTagPerf ? "LOADING" : "NOT EXPOSED")) + '</span><span class="ct-lf10-sub">Tag membership (curr)</span></div>' +
+            '<div class="ct-lf10-slot"><span class="ct-lf10-lbl">Base Eligible</span><span class="ct-lf10-val">' + (baseEligVal !== null ? (baseEligVal === 0 ? "0 — VERIFIED" : formatNumber(baseEligVal)) : (listLoadingTagPerf ? "LOADING" : "NOT EXPOSED")) + '</span><span class="ct-lf10-sub">Ready &amp; !DNC &amp; !FDNC</span></div>' +
+            '<div class="ct-lf10-slot' + (listDialsVal === null ? ' is-na' : '') + '"><span class="ct-lf10-lbl">Dials (List-Specific)</span><span class="ct-lf10-val' + (listDialsVal === null ? ' is-na' : ' is-accent') + '" title="' + (listDialsVal === null ? 'SOURCE DOES NOT EXPOSE THIS METRIC without TagPerformance / Dedicated filter' : 'Verified List Outbound Dials') + '">' + (listDialsVal !== null ? (listDialsVal === 0 ? "0 — VERIFIED" : formatNumber(listDialsVal)) : (listLoadingTagPerf ? "LOADING — TagPerf" : "NOT EXPOSED BY SOURCE")) + '</span><span class="ct-lf10-sub">' + escapeHtml(tp ? ("Total Calls: " + formatNumber(tp.callsTotal) + " · " + (tp.timeZone || "America/New_York")) : (t.sharedFiltersCount > 0 ? "Needs TagPerf/Dedicated" : "TagPerf pending")) + '</span></div>' +
+            '<div class="ct-lf10-slot' + (listHumanVal === null ? ' is-na' : '') + '"><span class="ct-lf10-lbl">Human / Ag.Connect</span><span class="ct-lf10-val' + (listHumanVal === null ? ' is-na' : '') + '">' + (listHumanVal !== null ? (formatNumber(listHumanVal) + (listAgConnVal !== null ? (" / " + formatNumber(listAgConnVal)) : "")) : (listLoadingTagPerf ? "LOADING — TagPerf" : "NOT EXPOSED BY SOURCE")) + '</span><span class="ct-lf10-sub">' + escapeHtml(listConnRateVal !== null ? ("Human Conn: " + listConnRateVal + "%" + (tp && tp.connectionRateNative !== null ? (" · Ag%: " + tp.connectionRateNative + "%") : "")) : "Awaiting TagPerf") + '</span></div>' +
+            '<div class="ct-lf10-slot' + (listPitchesVal === null ? ' is-na' : '') + '"><span class="ct-lf10-lbl">Pitches (&gt;5 min)</span><span class="ct-lf10-val' + (listPitchesVal === null ? ' is-na' : ' is-green') + '">' + (listPitchesVal !== null ? (listPitchesVal === 0 ? "0 — VERIFIED" : formatNumber(listPitchesVal)) : (listLoadingTagPerf ? "LOADING — TagPerf" : "NOT EXPOSED BY SOURCE")) + '</span><span class="ct-lf10-sub">' + escapeHtml(listPitchRateVal !== null ? ("Pitch Rate: " + listPitchRateVal + "% · Native >5m") : "Requires TagPerf / >300s") + '</span></div>' +
+            '<div class="ct-lf10-slot"><span class="ct-lf10-lbl">Goals / SALE Dispo</span><span class="ct-lf10-val">' + (listGoalsVal !== null ? ((listGoalsVal === 0 && !listCallSaleVal) ? "0 — VERIFIED" : (formatNumber(listGoalsVal) + " / " + formatNumber(listCallSaleVal || 0))) : (listLoadingTagPerf ? "LOADING — TagPerf" : "NOT EXPOSED BY SOURCE")) + '</span><span class="ct-lf10-sub">Lifetime SALE disp: ' + (inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "—") + ' · Ver: ' + (t.verifiedSales !== null ? t.verifiedSales : "Not linked by list") + '</span></div>' +
+            '<div class="ct-lf10-slot' + (fl.length === 0 && scanIncomplete ? ' is-na' : '') + '"><span class="ct-lf10-lbl">Associated Filters</span><span class="ct-lf10-val' + (fl.length === 0 && scanIncomplete ? ' is-na' : '') + '">' + escapeHtml(assocValText) + '</span><span class="ct-lf10-sub">' + escapeHtml(assocSubText) + '</span></div>' +
+            '</div>' +
+            '<div class="ct-li-meta-bar">' +
+            '<span class="ct-li-meta-text">Match: <strong>' + escapeHtml(res.matchMode) + '</strong> · Period: <strong>' + escapeHtml(res.reportingPeriodLabel || state.listIntelPeriodLabel || "Today (ET)") + '</strong> · TZ: ' + escapeHtml(res.timezone || "America/New_York") + ' · Freshness: <strong>' + escapeHtml(res.freshness) + '</strong>' + (tp && tp.cacheStatus ? (' · TagPerf: <strong>' + escapeHtml(tp.cacheStatus) + '</strong>') : '') + (meta ? (' · Filters scanned: ' + meta.liveFiltersReturned + '/' + meta.liveFiltersTotal + (meta.liveFiltersComplete ? (meta.liveFiltersDetailMissing ? ' (SOURCE OMITTED filter_tags)' : ' (COMPLETE)') : ' (PARTIAL RESULTS)')) : '') + retryCallsBtnHtml + '</span>' +
+            '<div class="ct-li-exports">' +
+            '<button type="button" class="ct-li-chip" data-li-export="summary">List Summary CSV</button>' +
+            '<button type="button" class="ct-li-chip" data-li-export="filters">Filter Breakdown CSV</button>' +
+            '<button type="button" class="ct-li-chip" data-li-export="calls">Call Perf CSV</button>' +
+            '<button type="button" class="ct-li-chip" data-li-export="sales">Sales CSV</button>' +
+            '<button type="button" class="ct-li-chip" data-li-export="inventory">Inventory CSV</button>' +
+            '<button type="button" class="ct-li-chip" data-li-export="complete">Complete List CSV</button>' +
+            '</div></div>' +
+            '<div class="ri-table-card" style="margin-top:6px;"><div class="ri-table-scroll"><table class="ri-table">' +
+            '<thead><tr><th>Filter ID</th><th>Filter Name</th><th>Campaign</th><th>Relationship</th><th>Ownership</th><th class="ri-num">Dials</th><th class="ri-num">Human</th><th class="ri-num">Conn %</th><th class="ri-num">AMD</th><th class="ri-num">Abn</th><th class="ri-num">Pitches</th><th class="ri-num">SALE Cand.</th><th class="ri-num">Filter Cnt</th><th class="ri-num">TZ-Ignored</th><th>Confidence</th></tr></thead>' +
+            '<tbody>' + fRows + '</tbody>' +
+            '<tfoot><tr class="ri-total-row"><td>TOTAL</td><td>' + escapeHtml(fl.length === 0 && scanIncomplete ? "ATTRIBUTION NOT VERIFIED" : (fl.length + " filter(s)")) + '</td><td>' + escapeHtml(s.campaignName || "") + '</td><td>' + escapeHtml(fl.length === 0 && scanIncomplete ? "ATTRIBUTION NOT VERIFIED" : ((t.verifiedFiltersCount || 0) + " verified")) + '</td><td>' + escapeHtml(t.totalRowScope || "—") + '</td><td class="ri-num">' + escapeHtml(listTotalFooterText) + '</td><td class="ri-num">' + escapeHtml(listHumanFooterText) + '</td><td class="ri-num">' + (t.connectRate !== null ? t.connectRate + "%" : "—") + '</td><td class="ri-num">' + (t.machineAmd !== null ? formatNumber(t.machineAmd) : "—") + '</td><td class="ri-num">' + (t.abandoned !== null ? formatNumber(t.abandoned) : "—") + '</td><td class="ri-num">' + escapeHtml(listPitchFooterText) + '</td><td class="ri-num">' + (t.saleCandidatesApi !== null ? t.saleCandidatesApi : (t.verifiedSales !== null ? t.verifiedSales : "—")) + '</td><td></td><td></td><td>AGGREGATE</td></tr></tfoot>' +
+            '</table></div></div>' +
+            provenanceHtml);
+    }
+
+    async function runListIntelligenceSearch(rawQuery, searchOpts) {
+        const api = getListIntelApi();
+        if (!api) return;
+        const sOpts = searchOpts && typeof searchOpts === "object" ? searchOpts : {};
+        const forceRefresh = Boolean(sOpts.forceRefresh);
+        const q = String(rawQuery !== undefined ? rawQuery : "").trim();
+        const periodSel = document.querySelector('#ct-operations-dashboard-east3 [data-ref="listIntelPeriod"]');
+        const periodMap = { today: "Today (ET)", yesterday: "Yesterday (ET)", "7d": "Last 7 Days", "30d": "Last 30 Days" };
+        const pKey = (periodSel && periodSel.value) || state.listIntelPeriod || "today";
+        const pLabel = periodMap[pKey] || "Today (ET)";
+        state.listIntelPeriod = pKey;
+        state.listIntelPeriodLabel = pLabel;
+
+        const seq = (state.listSearchSeq || 0) + 1;
+        state.listSearchSeq = seq;
+        state.listIntelResult = null;
+        state.listIntelError = null;
+        if (!q) {
+            state.listIntelStatus = "EMPTY";
+            state.listIntelResult = api.resolveListSearch("", { period: pKey, periodLabel: pLabel });
+            renderListIntelResult();
+            return;
+        }
+        state.listIntelStatus = "LOADING";
+        renderListIntelResult();
+
+        const feed = (typeof getCachedSalesDomFeed === "function" ? getCachedSalesDomFeed() : null) || state.salesDomFeed || {};
+        let tagsPool = [];
+        let filtersPool = [];
+        let searchMeta = null;
+        let listContactInventory = null;
+        let tagPerformance = null;
+        let filterCallMetricsById = null;
+        let periodWindow = null;
+        if (Array.isArray(feed.tagsList)) tagsPool = tagsPool.concat(feed.tagsList);
+        if (Array.isArray(feed.liveFilters)) filtersPool = filtersPool.concat(feed.liveFilters);
+        if (Array.isArray(feed.campaignLiveFilters)) filtersPool = filtersPool.concat(feed.campaignLiveFilters);
+
+        // Route read-only GET queries strictly through content.js (dashboard.js must never call fetch directly)
+        // Two-phase progressive render: Phase 1 displays tag + live filter associations immediately (<2s),
+        // Phase 2 enriches /api/contacts/?tags__id= & /api/tagperformance/ breakdown without blocking!
+        try {
+            if (typeof window !== "undefined" && window.CT && typeof window.CT.queryListIntelligenceReadOnly === "function") {
+                const fastRemote = await window.CT.queryListIntelligenceReadOnly(q, { period: pKey, skipDeepMetrics: true, forceRefresh });
+                if (state.listSearchSeq !== seq) return; // stale request protection
+                if (fastRemote && fastRemote.error) {
+                    state.listIntelStatus = "ERROR";
+                    state.listIntelError = fastRemote.error;
+                    renderListIntelResult();
+                    return;
+                }
+                if (fastRemote && Array.isArray(fastRemote.tags)) tagsPool = tagsPool.concat(fastRemote.tags);
+                if (fastRemote && Array.isArray(fastRemote.liveFilters)) filtersPool = filtersPool.concat(fastRemote.liveFilters);
+                if (fastRemote && fastRemote.meta) searchMeta = fastRemote.meta;
+                if (fastRemote && fastRemote.periodWindow) periodWindow = fastRemote.periodWindow;
+
+                const fastResolved = api.resolveListSearch(q, {
+                    tags: tagsPool,
+                    liveFilters: filtersPool,
+                    campaigns: Array.isArray(state.campaigns) ? state.campaigns : [],
+                    period: pKey,
+                    periodLabel: pLabel,
+                    periodWindow,
+                    freshness: "LIVE (LOADING TAGPERF & CONTACTS…)",
+                    nowMs: Date.now()
+                });
+                if (searchMeta) fastResolved.searchMeta = searchMeta;
+                state.listIntelResult = fastResolved;
+                state.listIntelStatus = fastResolved.status;
+                renderListIntelResult();
+                if (fastResolved.status !== "FOUND") return;
+
+                // Phase 2: fetch authoritative /api/contacts/?tags__id= & /api/tagperformance/ breakdown INDEPENDENT of /api/calls/ throttle queue!
+                const contactsRemote = await window.CT.queryListIntelligenceReadOnly(q, { period: pKey, phase: "contacts", forceRefresh });
+                if (state.listSearchSeq !== seq) return;
+                if (contactsRemote && !contactsRemote.error) {
+                    if (contactsRemote.listContactInventory) listContactInventory = contactsRemote.listContactInventory;
+                    if (contactsRemote.tagPerformance) tagPerformance = contactsRemote.tagPerformance;
+                    if (contactsRemote.periodWindow) periodWindow = contactsRemote.periodWindow;
+                    if (contactsRemote.meta) searchMeta = contactsRemote.meta;
+                }
+                const midResolved = api.resolveListSearch(q, {
+                    tags: tagsPool,
+                    liveFilters: filtersPool,
+                    campaigns: Array.isArray(state.campaigns) ? state.campaigns : [],
+                    listContactInventory,
+                    tagPerformance,
+                    period: pKey,
+                    periodLabel: pLabel,
+                    periodWindow,
+                    freshness: "LIVE (LOADING FILTER CALLS…)",
+                    nowMs: Date.now()
+                });
+                if (searchMeta) midResolved.searchMeta = searchMeta;
+                state.listIntelResult = midResolved;
+                state.listIntelStatus = midResolved.status;
+                renderListIntelResult();
+                if (typeof render === "function") { try { render(); } catch (_) {} }
+
+                // Phase 3: fetch per-filter /api/calls/ counts (dedicated first, honors global 4.5s throttle & 429 cooldown)
+                const callsRemote = await window.CT.queryListIntelligenceReadOnly(q, { period: pKey, phase: "calls" });
+                if (state.listSearchSeq !== seq) return;
+                if (callsRemote && !callsRemote.error) {
+                    if (callsRemote.filterCallMetricsById) filterCallMetricsById = callsRemote.filterCallMetricsById;
+                    if (callsRemote.meta) searchMeta = callsRemote.meta;
+                }
+            }
+        } catch (err) {
+            if (state.listSearchSeq !== seq) return;
+            state.listIntelStatus = "ERROR";
+            state.listIntelError = "List search failed: " + String(err && err.message || err);
+            renderListIntelResult();
+            return;
+        }
+        if (state.listSearchSeq !== seq) return;
+        const fcStatus = (searchMeta && searchMeta.filterCallsStatus) ? String(searchMeta.filterCallsStatus) : "COMPLETE";
+        const resolved = api.resolveListSearch(q, {
+            tags: tagsPool,
+            liveFilters: filtersPool,
+            campaigns: Array.isArray(state.campaigns) ? state.campaigns : [],
+            listContactInventory,
+            tagPerformance,
+            filterCallMetricsById,
+            period: pKey,
+            periodLabel: pLabel,
+            periodWindow,
+            freshness: (fcStatus === "COOLDOWN_SKIPPED" || fcStatus === "PARTIAL_ERRORS") ? "LIVE (FILTER CALLS COOLDOWN)" : (fcStatus === "SHARED_SKIPPED_ACTIVE_LFT" ? "LIVE (LIST NATIVE COMPLETE)" : "LIVE"),
+            nowMs: Date.now()
+        });
+        if (searchMeta) resolved.searchMeta = searchMeta;
+        state.listIntelResult = resolved;
+        state.listIntelStatus = resolved.status;
+        renderListIntelResult();
+        if (typeof render === "function") { try { render(); } catch (_) {} }
+    }
+
+    function downloadListCsv(mode) {
+        const api = getListIntelApi();
+        if (!api || !state.listIntelResult) return;
+        const csv = api.exportListReportToCsvText(state.listIntelResult, mode || "summary");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "CT_EAST3_list_" + (mode || "summary") + ".csv");
+        document.body.appendChild(link);
+        link["click"]();
+        document.body.removeChild(link);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        showActionNotice("Downloaded List Intelligence (" + (mode || "summary") + ") CSV.");
+    }
+
+    function renderRoomIntelligenceTab(stats, prepared, nowMs) {
+        const bundle = getRoomIntelBundle(stats, prepared, nowMs);
+        if (!bundle) {
+            return '<div class="ri-shell"><div class="ri-header"><div class="ri-header-left"><h2 class="ri-title">ROOM INTELLIGENCE</h2><p class="ri-subtitle">RoomIntelligence module not initialized.</p></div><span class="ri-badge ri-badge-muted">UNAVAILABLE</span></div></div>';
+        }
+        const { roomSnap, forecastSnap, recsSnap } = bundle;
+        const rec = roomSnap.reconciliation;
+        const rt = roomSnap.totals || { totalAgents: 0, loggedIn: 0, available: 0, onCall: 0, postCall: 0, breakPaused: 0, unclassified: 0, readyTrue: 0, readyFalse: 0, registeredPhones: 0, phoneUnregisteredCount: 0, utilizationPct: null, uniqueAgentsDialing: null, dials: null, humanConnects: null, machineAmd: null, bridges: null, connectRate: null, avgDialsPerAgent: null, totalSales: 0, verifiedSales: 0, outboundSales: 0, inboundSales: 0, heldSales: 0, notEligible: 0, salesConversionRate: null, salesPer1000Dials: null, incompletePopulation: true };
+        const snapLabel = (roomSnap.snapshotId || ("ri-" + nowMs)) + " · " + new Date(nowMs).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET";
+        const sb = rec.salesBreakdown || { totalCandidates: rec.totalEligibleSales, verified: 0, held: 0, notEligible: 0, explanation: "" };
+        const subTab = state.roomSubTab || "overview";
+        const selRoomId = state.selectedRoomId || null;
+        const sortState = state.roomSort || { key: "loggedIn", dir: "desc" };
+        const sortedRooms = riSortRooms(roomSnap.rooms, sortState);
+
+        const totalRooms = roomSnap.rooms.filter(r => r.mapped).length;
+        const totalLoggedIn = roomSnap.rooms.reduce((a, r) => a + (r.loggedIn || 0), 0);
+        const totalAvail = roomSnap.rooms.reduce((a, r) => a + (r.available || 0), 0);
+        const totalOnCall = roomSnap.rooms.reduce((a, r) => a + (r.onCall || 0), 0);
+        const totalRegPhones = roomSnap.rooms.reduce((a, r) => a + (r.registeredPhones || 0), 0);
+        const totalVerSales = roomSnap.rooms.reduce((a, r) => a + (r.verifiedSales || 0), 0);
+        const hasCallAttr = rec.totalDialsAttributed > 0;
+        const totalHuman = rec.totalHumanAttributed || 0;
+        const convRateText = (hasCallAttr && totalHuman > 0) ? ((totalVerSales / totalHuman) * 100).toFixed(2) + "%" : "INSUFFICIENT DATA";
+
+        const freshCls = rec.dataFreshness === "LIVE" ? "ri-badge-live" : (rec.dataFreshness === "FRESH" ? "ri-badge-fresh" : "ri-badge-warn");
+        const statusDims = Array.isArray(rec.statusDimensions) && rec.statusDimensions.length > 0 ? rec.statusDimensions : [rec.overallStatus || "UNAVAILABLE"];
+        const primaryStatusText = rec.fullyReconciled ? "FULLY RECONCILED"
+            : (rec.workforceReconciled ? "WORKFORCE RECONCILED · CALLS/SALES INCOMPLETE" : "UNAVAILABLE");
+        const primaryStatusCls = rec.fullyReconciled ? "ri-badge-live" : (rec.workforceReconciled ? "ri-badge-warn" : "ri-badge-muted");
+
+        // A. Executive Header
+        const header =
+            '<div class="ri-header">' +
+            '<div class="ri-header-left">' +
+            '<div class="ri-title-row">' +
+            '<h2 class="ri-title">ROOM INTELLIGENCE</h2>' +
+            '<span class="ri-badge ' + freshCls + '"><span class="ri-badge-dot"></span>' + escapeHtml(rec.dataFreshness) + '</span>' +
+            '<span class="ri-badge ' + primaryStatusCls + '">' + escapeHtml(primaryStatusText) + '</span>' +
+            '</div>' +
+            '<p class="ri-subtitle">Room attribution derived from first 3 consecutive digits of authoritative Agent ID (e.g. Opener 7025007 → Room 702). Snapshot: <code>' + escapeHtml(snapLabel) + '</code></p>' +
+            '</div>' +
+            '<div class="ri-header-right">' +
+            '<button type="button" class="ri-action-btn" data-room-refresh="1">↻ Refresh</button>' +
+            '<button type="button" class="ri-action-btn ri-action-btn-primary" data-room-export="summary">↓ Export Summary</button>' +
+            '</div></div>';
+
+        // Multi-Dimensional Status Banner
+        const dimPills = statusDims.map(d => {
+            const cls = (d === "FULLY_RECONCILED" || d === "WORKFORCE_RECONCILED") ? "ri-badge-live"
+                : (d === "UNAVAILABLE" ? "ri-badge-muted" : "ri-badge-warn");
+            return '<span class="ri-badge ' + cls + '">' + escapeHtml(d) + '</span>';
+        }).join("");
+        const banner =
+            '<div class="ri-status-banner' + (rec.fullyReconciled ? " is-full" : "") + '">' +
+            '<div><strong>Data Status:</strong> ' + escapeHtml(sb.explanation) +
+            (rec.callAttributionIncomplete ? ' Per-agent dials/connects are not exposed on /api/agentstatuses/.' : '') + '</div>' +
+            '<div class="ri-status-pills">' + dimPills + '</div></div>';
+
+        // B. Executive KPI Strip (10 consistent cards, 5x2 grid)
+        const kpiStrip =
+            '<div class="ri-kpi-grid">' +
+            riKpiCard("Total Rooms", totalRooms, "Mapped · Unmapped: " + (rec.unmappedAgents > 0 ? "1" : "0"), { tone: "accent" }) +
+            riKpiCard("Eligible Agents", formatNumber(rec.totalEligibleAgents), "Mapped: " + rec.mappedAgents + " · Unmapped: " + rec.unmappedAgents) +
+            riKpiCard("Logged-In Agents", formatNumber(totalLoggedIn), "Live workforce snapshot", { tone: "green" }) +
+            riKpiCard("Available Agents", formatNumber(totalAvail), totalLoggedIn > 0 ? (((totalAvail / totalLoggedIn) * 100).toFixed(1) + "% of logged in") : "No active agents") +
+            riKpiCard("On-Call Agents", formatNumber(totalOnCall), totalLoggedIn > 0 ? (((totalOnCall / totalLoggedIn) * 100).toFixed(1) + "% of logged in") : "No active agents") +
+            riKpiCard("Registered Phones", formatNumber(totalRegPhones), "Tracked separately from agents", { tone: "accent" }) +
+            riKpiCard("Total Dials", hasCallAttr ? formatNumber(rec.totalDialsAttributed) : "UNAVAILABLE", hasCallAttr ? "Attributed per-agent calls" : "Not exposed on /api/agentstatuses/", { unavailable: !hasCallAttr }) +
+            riKpiCard("Human Connections", hasCallAttr ? formatNumber(totalHuman) : "UNAVAILABLE", hasCallAttr ? "Attributed human connects" : "Requires per-agent call log", { unavailable: !hasCallAttr }) +
+            riKpiCard("Verified Sales", formatNumber(totalVerSales), "Held: " + sb.held + " · Not Elig: " + sb.notEligible + " (Total: " + sb.totalCandidates + ")", { tone: totalVerSales > 0 ? "green" : "" }) +
+            riKpiCard("Conversion Rate", convRateText, hasCallAttr ? "Verified / Human Connects" : "Requires attributed connects", { unavailable: !hasCallAttr || totalHuman === 0 }) +
+            '</div>';
+
+        // C. Unified Segmented Navigation (7 sections + compact CSV chips)
+        const navItems = [
+            ["overview", "Executive Overview"],
+            ["workforce", "Workforce & Login"],
+            ["calls", "Call Performance"],
+            ["sales", "Sales Intelligence"],
+            ["forecast", "Forecasting"],
+            ["recommendations", "Recommendations (" + recsSnap.totalActive + ")"],
+            ["quality", "Data Quality & Reconciliation"]
+        ];
+        const subNav =
+            '<div class="ri-nav-bar">' +
+            '<div class="ri-nav-tabs">' +
+            navItems.map(([k, lbl]) =>
+                '<button type="button" class="ri-nav-tab' + (subTab === k && !selRoomId ? " is-active" : "") + '" data-room-subtab="' + k + '">' + escapeHtml(lbl) + '</button>'
+            ).join("") +
+            '</div>' +
+            '<div class="ri-nav-exports">' +
+            '<button type="button" class="ri-export-chip" data-room-export="summary">Summary CSV</button>' +
+            '<button type="button" class="ri-export-chip" data-room-export="workforce">Workforce CSV</button>' +
+            '<button type="button" class="ri-export-chip" data-room-export="calls">Calls CSV</button>' +
+            '<button type="button" class="ri-export-chip" data-room-export="sales">Sales CSV</button>' +
+            '<button type="button" class="ri-export-chip" data-room-export="agents">Agents CSV</button>' +
+            '<button type="button" class="ri-export-chip" data-room-export="complete">Complete CSV</button>' +
+            '</div></div>';
+
+        let body = "";
+        if (selRoomId) {
+            const room = roomSnap.rooms.find(r => r.roomId === selRoomId);
+            if (!room) {
+                body = '<div class="ri-drill-bar"><button type="button" class="ri-action-btn ri-action-btn-primary" data-room-back="1">← Back to All Rooms</button><span class="ri-subtitle">Room not found in current snapshot.</span></div>';
+            } else {
+                const agRows = room.agents.map(a =>
+                    '<tr>' +
+                    '<td><code>' + escapeHtml(a.originalAgentId) + '</code></td>' +
+                    '<td>' + escapeHtml(a.agentName) + '</td>' +
+                    '<td>' + escapeHtml(a.rawStatus) + '</td>' +
+                    '<td>' + (a.ready === null ? '<span class="ri-cell-muted">—</span>' : (a.ready ? '<span class="ri-badge ri-badge-live">TRUE</span>' : '<span class="ri-badge ri-badge-muted">FALSE</span>')) + '</td>' +
+                    '<td>' + (a.phoneRegistered === null ? '<span class="ri-cell-muted">—</span>' : (a.phoneRegistered ? '<span class="ri-badge ri-badge-fresh">Registered</span>' : '<span class="ri-badge ri-badge-danger">Not Registered</span>')) + '</td>' +
+                    '<td class="ri-num' + (a.dials === null ? ' ri-cell-muted' : '') + '">' + (a.dials !== null ? formatNumber(a.dials) : "UNAVAILABLE") + '</td>' +
+                    '<td class="ri-num' + (a.humanConnects === null ? ' ri-cell-muted' : '') + '">' + (a.humanConnects !== null ? formatNumber(a.humanConnects) : "UNAVAILABLE") + '</td>' +
+                    '<td class="ri-num">' + (a.connectRate !== null ? a.connectRate + "%" : "—") + '</td>' +
+                    '<td class="ri-num">' + a.verifiedSales + ' / ' + a.totalSales + '</td>' +
+                    '<td>' + (a.hasException ? ('<span class="ri-badge ri-badge-warn">' + escapeHtml(a.exceptionReason) + '</span>') : '<span class="ri-badge ri-badge-live">OK</span>') + '</td>' +
+                    '</tr>'
+                ).join("");
+                body =
+                    '<div class="ri-drill-bar">' +
+                    '<div><button type="button" class="ri-action-btn ri-action-btn-primary" data-room-back="1">← Back to All Rooms</button> ' +
+                    '<strong style="margin-left:12px;color:#f8fafc;font-size:14px;">' + (room.roomId === "UNMAPPED" ? "UNMAPPED ROOM" : ("ROOM " + escapeHtml(room.roomId))) + '</strong> ' +
+                    '<span class="ri-subtitle" style="margin-left:8px;">' + room.agents.length + ' registered agent(s) · ' + room.loggedIn + ' logged in · ' + room.registeredPhones + ' reg phones</span></div>' +
+                    riConfBadge(room.attributionConfidence) +
+                    '</div>' +
+                    '<div class="ri-subkpi-grid">' +
+                    riKpiCard("Workforce", room.loggedIn + " / " + room.totalAgents, "Avail: " + room.available + " · On Call: " + room.onCall + " · Wrap: " + room.postCall, { tone: "green" }) +
+                    riKpiCard("Registered Phones", room.registeredPhones, room.phoneUnregisteredCount + " unregistered exception(s)", { tone: room.phoneUnregisteredCount > 0 ? "amber" : "accent" }) +
+                    riKpiCard("Dials / Connects", room.dials !== null ? formatNumber(room.dials) : "UNAVAILABLE", room.dials !== null ? ("Human: " + formatNumber(room.humanConnects || 0)) : "Per-agent call log unavailable", { unavailable: room.dials === null }) +
+                    riKpiCard("Verified Sales", room.verifiedSales, "Held: " + room.heldSales + " · Not Elig: " + room.notEligible + " (Total Cand: " + room.totalSales + ")") +
+                    '</div>' +
+                    '<div class="ri-table-card"><div class="ri-table-scroll"><table class="ri-table">' +
+                    '<thead><tr><th>Original Agent ID</th><th>Name</th><th>Status</th><th>Ready</th><th>Phone</th><th class="ri-num">Dials</th><th class="ri-num">Human</th><th class="ri-num">Conn %</th><th class="ri-num">Ver / Cand.</th><th>Diagnosis</th></tr></thead>' +
+                    '<tbody>' + agRows + '</tbody></table></div></div>';
+            }
+        } else if (subTab === "overview") {
+            const insightsList = (bundle.api && typeof bundle.api.buildExecutiveInsights === "function")
+                ? bundle.api.buildExecutiveInsights(roomSnap, forecastSnap, stats)
+                : [];
+            const insightsHtml = insightsList.length > 0
+                ? ('<div class="ri-insights-grid">' + insightsList.map(ins =>
+                    '<div class="ri-insight-card' + (ins.tone && ins.tone !== "accent" ? (" is-" + ins.tone) : "") + '">' +
+                    '<div class="ri-insight-label">' + escapeHtml(ins.label) + '</div>' +
+                    '<div class="ri-insight-head">' + escapeHtml(ins.headline) + '</div>' +
+                    '<div class="ri-insight-detail">' + escapeHtml(ins.detail) + '</div></div>'
+                ).join("") + '</div>')
+                : "";
+            const chartGrid =
+                '<div class="ri-chart-grid">' +
+                renderRoomBarSvg("Room Productivity — Logged-In Agents", "Live snapshot", sortedRooms, "loggedIn", "linear-gradient(90deg,#0284c7,#38bdf8)", "", "No logged-in agents observed in the current snapshot.") +
+                renderWorkforceDistributionCard(roomSnap.rooms) +
+                renderSalesContributionCard(sb, roomSnap.rooms) +
+                renderRoomBarSvg("Dials by Room", "Per-agent attribution", sortedRooms, "dials", "linear-gradient(90deg,#6366f1,#a78bfa)", "", "CallTools /api/agentstatuses/ does not expose per-agent dial counts. Displaying UNAVAILABLE instead of fabricated zeros.") +
+                '</div>';
+            const rowsHtml = sortedRooms.map(r =>
+                '<tr>' +
+                '<td><button type="button" class="ri-room-link" data-room-select="' + escapeHtml(r.roomId) + '">' + (r.roomId === "UNMAPPED" ? "UNMAPPED" : ("Room " + escapeHtml(r.roomId))) + ' →</button></td>' +
+                '<td class="ri-num">' + r.totalAgents + '</td>' +
+                '<td class="ri-num"><strong>' + r.loggedIn + '</strong></td>' +
+                '<td class="ri-num">' + r.available + '</td>' +
+                '<td class="ri-num">' + r.onCall + '</td>' +
+                '<td class="ri-num">' + r.postCall + '</td>' +
+                '<td class="ri-num">' + r.breakPaused + '</td>' +
+                '<td class="ri-num">' + r.registeredPhones + '</td>' +
+                '<td class="ri-num' + (r.dials === null ? ' ri-cell-muted' : '') + '">' + (r.dials !== null ? formatNumber(r.dials) : "—") + '</td>' +
+                '<td class="ri-num' + (r.humanConnects === null ? ' ri-cell-muted' : '') + '">' + (r.humanConnects !== null ? formatNumber(r.humanConnects) : "—") + '</td>' +
+                '<td class="ri-num' + (r.connectRate === null ? ' ri-cell-muted' : '') + '">' + (r.connectRate !== null ? r.connectRate + "%" : "—") + '</td>' +
+                '<td class="ri-num">' + r.verifiedSales + '</td>' +
+                '<td class="ri-num">' + r.totalSales + '</td>' +
+                '<td class="ri-num' + (r.salesPer1000Dials === null ? ' ri-cell-muted' : '') + '">' + (r.salesPer1000Dials !== null ? r.salesPer1000Dials : "—") + '</td>' +
+                '<td>' + riConfBadge(r.attributionConfidence) + '</td>' +
+                '</tr>'
+            ).join("") || '<tr><td colspan="15" style="text-align:center;padding:24px;color:#94a3b8;">No agent records available yet.</td></tr>';
+            body = insightsHtml + chartGrid +
+                '<div class="ri-table-card">' +
+                '<div class="ri-table-header"><div><div class="ri-table-title">Room Performance Leaderboard</div><div class="ri-table-sub">Click any column header to sort · Click a room to drill down · Total Cand. includes Verified + Held + Not Eligible · — indicates UNAVAILABLE</div></div><span class="ri-badge ri-badge-muted">' + sortedRooms.length + ' room(s)</span></div>' +
+                '<div class="ri-table-scroll"><table class="ri-table"><thead><tr>' +
+                riSortTh("Room", "roomId", sortState, false) +
+                riSortTh("Reg. Agents", "totalAgents", sortState, true) +
+                riSortTh("Logged In", "loggedIn", sortState, true) +
+                riSortTh("Avail", "available", sortState, true) +
+                riSortTh("On Call", "onCall", sortState, true) +
+                riSortTh("Wrap", "postCall", sortState, true) +
+                riSortTh("Break", "breakPaused", sortState, true) +
+                riSortTh("Reg. Phones", "registeredPhones", sortState, true) +
+                riSortTh("Dials", "dials", sortState, true) +
+                riSortTh("Human", "humanConnects", sortState, true) +
+                riSortTh("Conn %", "connectRate", sortState, true) +
+                riSortTh("Ver. Sales", "verifiedSales", sortState, true) +
+                riSortTh("Total Cand.", "totalSales", sortState, true) +
+                riSortTh("Sales/1K", "salesPer1000Dials", sortState, true) +
+                '<th>Confidence</th>' +
+                '</tr></thead><tbody>' + rowsHtml + '</tbody>' +
+                '<tfoot><tr class="ri-total-row">' +
+                '<td>TOTAL (' + sortedRooms.length + ')</td>' +
+                '<td class="ri-num">' + rt.totalAgents + '</td>' +
+                '<td class="ri-num">' + rt.loggedIn + '</td>' +
+                '<td class="ri-num">' + rt.available + '</td>' +
+                '<td class="ri-num">' + rt.onCall + '</td>' +
+                '<td class="ri-num">' + rt.postCall + '</td>' +
+                '<td class="ri-num">' + rt.breakPaused + '</td>' +
+                '<td class="ri-num">' + rt.registeredPhones + '</td>' +
+                '<td class="ri-num">' + (rt.dials !== null ? formatNumber(rt.dials) : "—") + '</td>' +
+                '<td class="ri-num">' + (rt.humanConnects !== null ? formatNumber(rt.humanConnects) : "—") + '</td>' +
+                '<td class="ri-num">' + (rt.connectRate !== null ? rt.connectRate + "%" : "—") + '</td>' +
+                '<td class="ri-num">' + rt.verifiedSales + '</td>' +
+                '<td class="ri-num">' + rt.totalSales + '</td>' +
+                '<td class="ri-num">' + (rt.salesPer1000Dials !== null ? rt.salesPer1000Dials : "—") + '</td>' +
+                '<td>' + riConfBadge(rt.incompletePopulation ? "WORKFORCE_ONLY" : "HIGH") + '</td>' +
+                '</tr></tfoot></table></div></div>';
+        } else if (subTab === "workforce") {
+            const rowsHtml = sortedRooms.map(r =>
+                '<tr>' +
+                '<td><button type="button" class="ri-room-link" data-room-select="' + escapeHtml(r.roomId) + '">' + (r.roomId === "UNMAPPED" ? "UNMAPPED" : ("Room " + escapeHtml(r.roomId))) + ' →</button></td>' +
+                '<td class="ri-num">' + r.totalAgents + '</td>' +
+                '<td class="ri-num"><strong>' + r.loggedIn + '</strong></td>' +
+                '<td class="ri-num">' + r.available + '</td>' +
+                '<td class="ri-num">' + r.onCall + '</td>' +
+                '<td class="ri-num">' + r.postCall + '</td>' +
+                '<td class="ri-num">' + r.breakPaused + '</td>' +
+                '<td class="ri-num">' + r.unclassified + '</td>' +
+                '<td class="ri-num">' + r.readyTrue + ' / ' + r.readyFalse + '</td>' +
+                '<td class="ri-num">' + r.registeredPhones + '</td>' +
+                '<td class="ri-num">' + (r.phoneUnregisteredCount > 0 ? ('<span style="color:#fbbf24;font-weight:600;">' + r.phoneUnregisteredCount + '</span>') : '0') + '</td>' +
+                '<td class="ri-num' + (r.utilizationPct === null ? ' ri-cell-muted' : '') + '">' + (r.utilizationPct !== null ? r.utilizationPct + "%" : "—") + '</td>' +
+                '</tr>'
+            ).join("");
+            body = renderWorkforceDistributionCard(roomSnap.rooms) +
+                '<div class="ri-table-card"><div class="ri-table-header"><div><div class="ri-table-title">Workforce &amp; Login by Room</div><div class="ri-table-sub">Registered phones tracked separately from logged-in agent counts · Live snapshot only</div></div></div>' +
+                '<div class="ri-table-scroll"><table class="ri-table"><thead><tr>' +
+                riSortTh("Room", "roomId", sortState, false) +
+                riSortTh("Total", "totalAgents", sortState, true) +
+                riSortTh("Logged In", "loggedIn", sortState, true) +
+                riSortTh("Avail", "available", sortState, true) +
+                riSortTh("On Call", "onCall", sortState, true) +
+                riSortTh("Post Call", "postCall", sortState, true) +
+                riSortTh("Break/Paused", "breakPaused", sortState, true) +
+                '<th class="ri-num">Unclass.</th><th class="ri-num">Ready T/F</th>' +
+                riSortTh("Reg Phones", "registeredPhones", sortState, true) +
+                '<th class="ri-num">Phone Excep.</th><th class="ri-num">Util %</th></tr></thead><tbody>' + rowsHtml + '</tbody>' +
+                '<tfoot><tr class="ri-total-row">' +
+                '<td>TOTAL (' + sortedRooms.length + ')</td>' +
+                '<td class="ri-num">' + rt.totalAgents + '</td>' +
+                '<td class="ri-num">' + rt.loggedIn + '</td>' +
+                '<td class="ri-num">' + rt.available + '</td>' +
+                '<td class="ri-num">' + rt.onCall + '</td>' +
+                '<td class="ri-num">' + rt.postCall + '</td>' +
+                '<td class="ri-num">' + rt.breakPaused + '</td>' +
+                '<td class="ri-num">' + rt.unclassified + '</td>' +
+                '<td class="ri-num">' + rt.readyTrue + ' / ' + rt.readyFalse + '</td>' +
+                '<td class="ri-num">' + rt.registeredPhones + '</td>' +
+                '<td class="ri-num">' + rt.phoneUnregisteredCount + '</td>' +
+                '<td class="ri-num">' + (rt.utilizationPct !== null ? rt.utilizationPct + "%" : "—") + '</td>' +
+                '</tr></tfoot></table></div></div>';
+        } else if (subTab === "calls") {
+            const rowsHtml = sortedRooms.map(r =>
+                '<tr>' +
+                '<td><button type="button" class="ri-room-link" data-room-select="' + escapeHtml(r.roomId) + '">' + (r.roomId === "UNMAPPED" ? "UNMAPPED" : ("Room " + escapeHtml(r.roomId))) + ' →</button></td>' +
+                '<td class="ri-num">' + r.loggedIn + '</td>' +
+                '<td class="ri-num' + (r.uniqueAgentsDialing === null ? ' ri-cell-muted' : '') + '">' + (r.uniqueAgentsDialing !== null ? r.uniqueAgentsDialing : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num' + (r.dials === null ? ' ri-cell-muted' : '') + '">' + (r.dials !== null ? formatNumber(r.dials) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num' + (r.humanConnects === null ? ' ri-cell-muted' : '') + '">' + (r.humanConnects !== null ? formatNumber(r.humanConnects) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num' + (r.connectRate === null ? ' ri-cell-muted' : '') + '">' + (r.connectRate !== null ? r.connectRate + "%" : "—") + '</td>' +
+                '<td class="ri-num' + (r.machineAmd === null ? ' ri-cell-muted' : '') + '">' + (r.machineAmd !== null ? formatNumber(r.machineAmd) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num' + (r.bridges === null ? ' ri-cell-muted' : '') + '">' + (r.bridges !== null ? formatNumber(r.bridges) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-cell-muted">UNAVAILABLE</td>' +
+                '<td class="ri-num' + (r.avgDialsPerAgent === null ? ' ri-cell-muted' : '') + '">' + (r.avgDialsPerAgent !== null ? r.avgDialsPerAgent : "—") + '</td>' +
+                '<td>' + riConfBadge(r.attributionConfidence) + '</td></tr>'
+            ).join("");
+            body = '<div class="ri-table-card"><div class="ri-table-header"><div><div class="ri-table-title">Room Call Performance</div><div class="ri-table-sub">Logged In (live workforce) vs Dialing Agents (attributed calls). Dialing Agents shows UNAVAILABLE — never 0 — when per-agent calls are not exposed.</div></div></div>' +
+                '<div class="ri-table-scroll"><table class="ri-table"><thead><tr><th>Room</th><th class="ri-num">Logged In</th><th class="ri-num">Dialing Agents</th><th class="ri-num">Dials</th><th class="ri-num">Human</th><th class="ri-num">Conn %</th><th class="ri-num">Machine/AMD</th><th class="ri-num">Bridges</th><th>Pitches</th><th class="ri-num">Avg Dials/Ag</th><th>Confidence</th></tr></thead><tbody>' + rowsHtml + '</tbody>' +
+                '<tfoot><tr class="ri-total-row">' +
+                '<td>TOTAL (' + sortedRooms.length + ')</td>' +
+                '<td class="ri-num">' + rt.loggedIn + '</td>' +
+                '<td class="ri-num">' + (rt.uniqueAgentsDialing !== null ? rt.uniqueAgentsDialing : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num">' + (rt.dials !== null ? formatNumber(rt.dials) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num">' + (rt.humanConnects !== null ? formatNumber(rt.humanConnects) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num">' + (rt.connectRate !== null ? rt.connectRate + "%" : "—") + '</td>' +
+                '<td class="ri-num">' + (rt.machineAmd !== null ? formatNumber(rt.machineAmd) : "UNAVAILABLE") + '</td>' +
+                '<td class="ri-num">' + (rt.bridges !== null ? formatNumber(rt.bridges) : "UNAVAILABLE") + '</td>' +
+                '<td>UNAVAILABLE</td>' +
+                '<td class="ri-num">' + (rt.avgDialsPerAgent !== null ? rt.avgDialsPerAgent : "—") + '</td>' +
+                '<td>' + riConfBadge(rt.dials !== null ? "HIGH" : "WORKFORCE_ONLY") + '</td>' +
+                '</tr></tfoot></table></div></div>';
+        } else if (subTab === "sales") {
+            const rowsHtml = sortedRooms.map(r =>
+                '<tr>' +
+                '<td><button type="button" class="ri-room-link" data-room-select="' + escapeHtml(r.roomId) + '">' + (r.roomId === "UNMAPPED" ? "UNMAPPED" : ("Room " + escapeHtml(r.roomId))) + ' →</button></td>' +
+                '<td class="ri-num">' + r.totalSales + '</td>' +
+                '<td class="ri-num"><strong>' + r.verifiedSales + '</strong></td>' +
+                '<td class="ri-num">' + r.outboundSales + '</td>' +
+                '<td class="ri-num">' + r.inboundSales + '</td>' +
+                '<td class="ri-num">' + r.heldSales + '</td>' +
+                '<td class="ri-num">' + r.notEligible + '</td>' +
+                '<td class="ri-num' + (r.salesConversionRate === null ? ' ri-cell-muted' : '') + '">' + (r.salesConversionRate !== null ? r.salesConversionRate + "%" : "—") + '</td>' +
+                '<td class="ri-num' + (r.salesPer1000Dials === null ? ' ri-cell-muted' : '') + '">' + (r.salesPer1000Dials !== null ? r.salesPer1000Dials : "—") + '</td>' +
+                '<td class="ri-num">' + r.shareOfVerifiedSalesPct + '%</td></tr>'
+            ).join("");
+            body = renderSalesContributionCard(sb, roomSnap.rooms) +
+                '<div class="ri-table-card"><div class="ri-table-header"><div><div class="ri-table-title">Room Sales Intelligence</div><div class="ri-table-sub">' + escapeHtml(sb.explanation) + '</div></div></div>' +
+                '<div class="ri-table-scroll"><table class="ri-table"><thead><tr><th>Room</th><th class="ri-num">Total SALE</th><th class="ri-num">Verified</th><th class="ri-num">Outbound</th><th class="ri-num">Inbound</th><th class="ri-num">Held</th><th class="ri-num">Not Eligible</th><th class="ri-num">Conv %</th><th class="ri-num">Sales/1K</th><th class="ri-num">Share %</th></tr></thead><tbody>' + rowsHtml + '</tbody>' +
+                '<tfoot><tr class="ri-total-row">' +
+                '<td>TOTAL (' + sortedRooms.length + ')</td>' +
+                '<td class="ri-num">' + rt.totalSales + '</td>' +
+                '<td class="ri-num">' + rt.verifiedSales + '</td>' +
+                '<td class="ri-num">' + rt.outboundSales + '</td>' +
+                '<td class="ri-num">' + rt.inboundSales + '</td>' +
+                '<td class="ri-num">' + rt.heldSales + '</td>' +
+                '<td class="ri-num">' + rt.notEligible + '</td>' +
+                '<td class="ri-num">' + (rt.salesConversionRate !== null ? rt.salesConversionRate + "%" : "—") + '</td>' +
+                '<td class="ri-num">' + (rt.salesPer1000Dials !== null ? rt.salesPer1000Dials : "—") + '</td>' +
+                '<td class="ri-num">' + (rt.verifiedSales > 0 ? "100%" : "0%") + '</td>' +
+                '</tr></tfoot></table></div></div>';
+        } else if (subTab === "forecast") {
+            const sf = forecastSnap.salesForecast;
+            const lr = forecastSnap.leadRunwayForecast;
+            const cf = forecastSnap.connectionForecast;
+            body = '<div class="ri-subkpi-grid">' +
+                riKpiCard("Projected EOD Sales", sf.projectedEodSales !== null ? sf.projectedEodSales : "INSUFFICIENT DATA", "Confidence: " + sf.confidence + (sf.forecastRange ? (" · Range " + sf.forecastRange.low + "–" + sf.forecastRange.high) : ""), { unavailable: sf.projectedEodSales === null }) +
+                riKpiCard("Sales Pace / Hr", sf.currentPacePerHour !== null ? sf.currentPacePerHour : "UNAVAILABLE", "Elapsed: " + sf.elapsedHours + "h · Rem: " + sf.remainingHours + "h", { unavailable: sf.currentPacePerHour === null }) +
+                riKpiCard("Lead Runway", lr.estimatedRunwayHours !== null ? (lr.estimatedRunwayHours + "h") : "UNAVAILABLE", "Callable: " + (lr.verifiedCallableLeads !== null ? formatNumber(lr.verifiedCallableLeads) : "UNAVAILABLE") + " · Low(<2k): " + (lr.lowLeadRunwayTriggered ? "TRIGGERED" : "OK"), { tone: lr.lowLeadRunwayTriggered ? "amber" : "green", unavailable: lr.estimatedRunwayHours === null }) +
+                riKpiCard("Connect Rate Forecast", cf.currentConnectRate !== null ? (cf.currentConnectRate + "%") : "INSUFFICIENT DATA", "Sample: " + formatNumber(cf.sampleSize) + " dials", { tone: "accent", unavailable: cf.currentConnectRate === null }) +
+                '</div>' +
+                '<div class="ri-chart-card" style="min-height:auto;"><div class="ri-chart-head"><span class="ri-chart-title">Forecasting Guardrails</span><span class="ri-chart-meta">Conservative statistical policy</span></div>' +
+                '<div class="ri-rec-desc">Daily sales target is intentionally left unconfigured (<code>null</code>) rather than invented. Lead runway uses strict <code>&lt; 2,000</code> callable inventory threshold. Projections require verified sample size before extrapolating.</div></div>';
+        } else if (subTab === "recommendations") {
+            const recCards = recsSnap.recommendations.map(rc => {
+                const sevCls = rc.severity === "CRITICAL" ? "is-critical" : (rc.severity === "INFO" ? "is-info" : "");
+                const badgeCls = rc.severity === "CRITICAL" ? "ri-badge-danger" : (rc.severity === "INFO" ? "ri-badge-fresh" : "ri-badge-warn");
+                return '<div class="ri-rec-card ' + sevCls + '">' +
+                    '<div class="ri-rec-top"><span class="ri-badge ' + badgeCls + '">' + escapeHtml(rc.severity) + '</span><span class="ri-chart-meta">' + escapeHtml(rc.category) + ' · ' + escapeHtml(rc.scope) + ' · Conf: ' + escapeHtml(rc.confidence) + '</span></div>' +
+                    '<div class="ri-rec-title">' + escapeHtml(rc.title) + '</div>' +
+                    '<div class="ri-rec-desc">' + escapeHtml(rc.explanation) + '</div>' +
+                    '<div class="ri-rec-action"><strong>Recommended Action:</strong> ' + escapeHtml(rc.recommendedAction) + '</div></div>';
+            }).join("") || '<div class="ri-empty-state"><div class="ri-empty-title">NO ACTIVE RECOMMENDATIONS</div><div class="ri-empty-desc">All evaluated thresholds are within expected bounds.</div></div>';
+            body = '<div class="ri-rec-grid">' + recCards + '</div>';
+        } else {
+            const salesGateLabel = rec.salesReconciled ? "RECONCILED" : (rec.salesCandidateBalanced ? "INCOMPLETE" : "DELTA");
+            body = '<div class="ri-subkpi-grid">' +
+                riKpiCard("Workforce Mapping", rec.workforceReconciled ? "RECONCILED" : "DELTA", rec.mappedAgents + " mapped + " + rec.unmappedAgents + " unmapped = " + rec.totalEligibleAgents, { tone: rec.workforceReconciled ? "green" : "amber" }) +
+                riKpiCard("Call Attribution", rec.callAttributionComplete ? "COMPLETE" : "INCOMPLETE", rec.roomsWithDials + " room(s) with per-agent dials", { tone: rec.callAttributionComplete ? "green" : "amber" }) +
+                riKpiCard("Sales Verification", salesGateLabel, "Ver: " + sb.verified + " · Held: " + sb.held + " · NE: " + sb.notEligible + " (Total: " + sb.totalCandidates + ")", { tone: rec.salesReconciled ? "green" : "amber" }) +
+                riKpiCard("Duplicates & Invalid", rec.duplicateSalesDropped + " dup · " + rec.invalidRoomCount + " unmapped", "TZ: " + rec.timezone + " · " + rec.dataFreshness) +
+                '</div>' +
+                '<div class="ri-table-card"><div class="ri-table-header"><div class="ri-table-title">Reconciliation Gate Matrix</div></div><div class="ri-table-scroll"><table class="ri-table"><thead><tr><th>Dimension</th><th>Status</th><th>Evidence</th></tr></thead><tbody>' +
+                '<tr><td><strong>WORKFORCE_RECONCILED</strong></td><td>' + riConfBadge(rec.workforceReconciled ? "HIGH" : "UNAVAILABLE") + '</td><td>' + rec.mappedAgents + ' mapped + ' + rec.unmappedAgents + ' unmapped = ' + rec.totalEligibleAgents + ' eligible agents</td></tr>' +
+                '<tr><td><strong>CALL_ATTRIBUTION_INCOMPLETE</strong></td><td><span class="ri-badge ' + (rec.callAttributionIncomplete ? "ri-badge-warn" : "ri-badge-live") + '">' + (rec.callAttributionIncomplete ? "INCOMPLETE" : "COMPLETE") + '</span></td><td>' + (rec.callAttributionIncomplete ? "CallTools /api/agentstatuses/ omits per-agent dial, connect, bridge, and pitch fields." : (formatNumber(rec.totalDialsAttributed) + " dials attributed.")) + '</td></tr>' +
+                '<tr><td><strong>SALES_CANDIDATE_ACCOUNTING</strong></td><td><span class="ri-badge ' + (rec.salesCandidateBalanced ? "ri-badge-fresh" : "ri-badge-danger") + '">' + (rec.salesCandidateBalanced ? "BALANCED" : "DELTA") + '</span></td><td>' + rec.mappedSales + ' mapped + ' + rec.unmappedSales + ' unmapped = ' + rec.totalEligibleSales + ' SALE candidate(s)</td></tr>' +
+                '<tr><td><strong>SALES_RECONCILIATION_INCOMPLETE</strong></td><td><span class="ri-badge ' + (rec.salesReconciliationIncomplete ? "ri-badge-warn" : "ri-badge-live") + '">' + (rec.salesReconciliationIncomplete ? "INCOMPLETE" : "COMPLETE") + '</span></td><td>' + escapeHtml(sb.explanation) + '</td></tr>' +
+                '<tr><td><strong>FULLY_RECONCILED</strong></td><td><span class="ri-badge ' + (rec.fullyReconciled ? "ri-badge-live" : "ri-badge-muted") + '">' + (rec.fullyReconciled ? "YES" : "NO") + '</span></td><td>Requires workforce, call attribution, and sales verification gates to all pass simultaneously.</td></tr>' +
+                '</tbody></table></div></div>';
+        }
+
+        return '<div class="ri-shell">' + header + banner + kpiStrip + subNav + body + '</div>';
+    }
+
+    function downloadEnterpriseReportCsv() {
+        const tab = state.activeReportsTab || "lft-attribution";
+        if (!ENTERPRISE_REPORT_TABS.has(tab)) return;
+        const prepared = prepareCampaigns(state.campaigns);
+        const csv = exportEnterpriseReportToCsvText(tab, { prepared, nowMs: Date.now() });
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "CT_EAST3_" + tab + ".csv");
+        document.body.appendChild(link);
+        link["click"]();
+        document.body.removeChild(link);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        showActionNotice("Downloaded " + tab + " CSV report.");
+    }
+
+    function downloadAnyReportCsv(explicitTab) {
+        const tab = explicitTab || state.activeReportsTab || "overview";
+        if (ENTERPRISE_REPORT_TABS.has(tab)) {
+            downloadEnterpriseReportCsv();
+            return;
+        }
+        if (tab === "mis-reports") {
+            downloadMisCsvReport();
+            return;
+        }
+        if (tab === "room-intelligence") {
+            downloadRoomCsv("summary");
+            return;
+        }
+        const nowMs = Date.now();
+        const prepared = prepareCampaigns(state.campaigns);
+        const stats = summarize(prepared);
+        const esc = (v) => '"' + String(v !== undefined && v !== null ? v : "").replace(/"/g, '""') + '"';
+        const lines = [];
+        const tz = "America/New_York";
+        if (tab === "campaign-performance") {
+            lines.push(["Campaign", "ID", "Active", "Live Filter", "Logged In", "Waiting", "On Call", "Outbound Dials", "Human Connects", "Conn Rate %", "Agent Bridges", "Abandoned", "Goals", "Callable Pool", "TZ"].map(esc).join(","));
+            prepared.forEach(c => {
+                const cr = c.__outbound > 0 ? ((c.__human / c.__outbound) * 100).toFixed(2) : "SOURCE DOES NOT EXPOSE";
+                lines.push([c.name || "", c.__id || c.id || "", c.__active ? "ACTIVE" : "INACTIVE", c.liveFilter || "None", c.__loggedInAvailable ? c.__loggedIn : "NOT_EXPOSED", c.__waitingAvailable ? c.__waiting : "NOT_EXPOSED", c.__onCallAvailable ? c.__onCall : "NOT_EXPOSED", c.__outbound, c.__human, cr, c.__agentConnect, c.__abandoned, c.__goalsAvailable ? c.__goals : "NOT_EXPOSED", c.__contacts, tz].map(esc).join(","));
+            });
+            lines.push(["TOTAL", "", stats.total + " active", "", stats.loggedIn, stats.waiting, stats.onCall, stats.outbound, stats.connected, stats.outbound > 0 ? ((stats.connected / stats.outbound) * 100).toFixed(2) : "0.00", stats.agentConnect, stats.abandonmentTotal, stats.goals, stats.contacts, tz].map(esc).join(","));
+        } else if (tab === "sales-review") {
+            const ss = state.salesSummary || {};
+            const recs = Array.isArray(ss.records) ? ss.records : [];
+            lines.push(["Timestamp", "Lead/Phone", "Disposition", "Campaign", "Filter", "Status", "Reason", "TZ"].map(esc).join(","));
+            if (recs.length === 0) {
+                lines.push([new Date(nowMs).toISOString(), "NONE", "0 — VERIFIED", "All Campaigns", "All Filters", "COMPLETE", "0 verified/held sales candidates in current window", tz].map(esc).join(","));
+            } else {
+                recs.forEach(r => lines.push([r.timestamp || "", r.phone || r.leadName || "", r.disposition || "Sale", r.campaignName || "", r.filterName || "", r.bucket || r.status || "", r.reason || "", tz].map(esc).join(",")));
+            }
+        } else if (tab === "inbound-outbound") {
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            lines.push(["Type", "Name", "Offered / Dials", "Answered / Human", "Not Answered / Aban", "Rate %", "Waiting Now", "Max Wait s", "Goals", "TZ"].map(esc).join(","));
+            lines.push(["OUTBOUND_TOTAL", "Active Campaigns", stats.outbound, stats.connected, stats.abandonmentTotal, stats.outbound > 0 ? ((stats.connected / stats.outbound) * 100).toFixed(2) : "0.00", stats.waiting, stats.maxWait, stats.goals, tz].map(esc).join(","));
+            queues.forEach(q => {
+                const tot = queueNumber(q, "callsTodayTotal");
+                const ans = queueNumber(q, "callsTodayAnswered");
+                const na = inboundNotAnswered(q);
+                lines.push(["INBOUND_QUEUE", q.name || "", tot, ans, na !== null ? na : "SOURCE DOES NOT EXPOSE", tot > 0 ? ((ans / tot) * 100).toFixed(2) : "0.00", queueNumber(q, "waiting"), queueNumber(q, "waitMax"), queueNumber(q, "goals"), tz].map(esc).join(","));
+            });
+        } else if (tab === "filter-reports") {
+            const lfi = state.lastLfiSummary || (intelligenceEngine && intelligenceEngine.getLiveFilterIntelligenceSummary ? intelligenceEngine.getLiveFilterIntelligenceSummary({ campaigns: state.campaigns }) : null);
+            const inv = lfi && Array.isArray(lfi.inventory) ? lfi.inventory : [];
+            lines.push(["Filter ID", "Filter Name", "Campaign", "Active", "Callable Leads", "TZ-Ignored", "Dials Today", "Human Today", "Conn Rate %", "TZ"].map(esc).join(","));
+            inv.forEach(f => lines.push([f.filterId || f.id || "", f.name || "", f.campaignName || "", f.active !== false ? "ACTIVE" : "INACTIVE", f.availableLeads ?? "SOURCE DOES NOT EXPOSE", f.totalCount ?? "SOURCE DOES NOT EXPOSE", f.dialsToday ?? "ATTRIBUTION NOT VERIFIED", f.humanConnectsToday ?? "ATTRIBUTION NOT VERIFIED", (f.dialsToday > 0 && f.humanConnectsToday !== null) ? ((f.humanConnectsToday / f.dialsToday) * 100).toFixed(2) : "—", tz].map(esc).join(",")));
+        } else if (tab === "feed-health") {
+            const matrix = (typeof readCachedLocalJson === "function" ? readCachedLocalJson(PREFIX + "feed_health_v1") : null) || {};
+            lines.push(["Feed", "Status", "Last Updated ISO", "Age s", "Reason"].map(esc).join(","));
+            Object.keys(matrix).forEach(k => {
+                const it = matrix[k] || {};
+                const ts = Number(it.lastSuccessAt || it.observedAt || 0);
+                lines.push([k, it.status || it.state || "UNKNOWN", ts ? new Date(ts).toISOString() : "NONE", ts ? Math.round((nowMs - ts) / 1000) : "—", it.reason || it.lastError || ""].map(esc).join(","));
+            });
+        } else {
+            const queues = Array.isArray(state.queues) ? state.queues : [];
+            const inTot = summarizeInboundQueues(queues);
+            lines.push(["Metric", "Population", "Value", "Numerator", "Denominator", "Timezone", "Timestamp ISO"].map(esc).join(","));
+            lines.push(["Logged In Agents", "Active Workforce", stats.loggedIn, stats.loggedIn, stats.loggedIn, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+            lines.push(["Outbound Dials", "Active Campaigns", stats.outbound, stats.outbound, stats.outbound, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+            lines.push(["Human Connects", "Outbound Strict", stats.connected, stats.connected, stats.outbound, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+            lines.push(["Inbound Offered", "Active Queues", inTot.callsToday, inTot.callsToday, inTot.callsToday, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+            lines.push(["Inbound Answered", "Active Queues", inTot.answeredCalls, inTot.answeredCalls, inTot.callsToday, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+            lines.push(["Verified Sales", "Canonical Sale Review", state.salesSummary ? Number(state.salesSummary.strictlyVerifiedCount || 0) : 0, state.salesSummary ? Number(state.salesSummary.strictlyVerifiedCount || 0) : 0, stats.connected, tz, new Date(nowMs).toISOString()].map(esc).join(","));
+        }
+        const csv = lines.join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.setAttribute("download", "CT_EAST3_" + tab + ".csv");
+        document.body.appendChild(link);
+        link["click"]();
+        document.body.removeChild(link);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        showActionNotice("Downloaded " + tab + " CSV report.");
+    }
+
     async function exportCurrentReport() {
         const tab = state.activeReportsTab || "overview";
         const nowMs = Date.now();
@@ -10246,7 +12372,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         stats.runwayText = canonicalRunwayExport.runwayHeadline;
         let exportText = "";
 
-                if (tab === "overview") {
+                if (tab === "room-intelligence") {
+            html = renderRoomIntelligenceTab(stats, prepared, nowMs);
+        } else if (tab === "overview") {
             const isPre = (stats.dials === 0 && stats.connected === 0);
             const opCamp = state.operatingCampaign
                 ? (prepared.find(c => String(c.id) === String(state.operatingCampaign)) || { id: state.operatingCampaign, name: "Campaign #" + state.operatingCampaign })
@@ -10387,6 +12515,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             exportText = intelligenceEngine && intelligenceEngine.exportMisReportToCsv
                 ? intelligenceEngine.exportMisReportToCsv(misSummary)
                 : "";
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            exportText = exportEnterpriseReportToCsvText(tab, { prepared, nowMs });
+        } else if (tab === "room-intelligence") {
+            const bundle = getRoomIntelBundle(stats, prepared, nowMs);
+            exportText = bundle ? bundle.api.exportRoomReportToCsvText(bundle.roomSnap, "summary") : "";
         }
 
         try {
@@ -10606,7 +12739,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             (state.queues || []).map(q => (q.id || "") + ":" + (queueNumber(q, "waiting") || 0) + ":" + (queueNumber(q, "callsTodayTotal") || 0)).join(";"),
             state.salesSummary ? (state.salesSummary.strictlyVerifiedCount + ":" + state.salesSummary.candidateCount + ":" + state.salesSummary.holdCount + ":" + (state.salesSummary.excludeCount || 0) + ":" + (state.salesSummary.unresolvedCount || 0) + ":" + (state.salesSummary.updatedAt || 0) + ":" + ((state.salesSummary.auditLog && state.salesSummary.auditLog.length) || 0) + ":" + ((state.salesSummary.auditLog && state.salesSummary.auditLog[0] && state.salesSummary.auditLog[0].ts) || 0) + ":" + (state.salesReviewSearchQuery || "")) : (state.salesReviewSearchQuery || ""),
             state.misLedger ? (state.misLedger.updatedAt || state.misLedger.operationalDate || "") : "",
-            state.historicalData ? (state.historicalData.date || "") : ""
+            state.historicalData ? (state.historicalData.date || "") : "",
+            state.erFilters ? JSON.stringify(state.erFilters) : "",
+            state.roomSubTab || "overview",
+            state.selectedRoomId || "",
+            Array.isArray(state.agents) ? state.agents.length : 0
         ].join("|");
 
         if (refs.reportsCenterContent._lastTabInputSig === tabInputSig && refs.reportsCenterContent._lastRenderedTab === tab) {
@@ -10619,7 +12756,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         let html = "";
 
-                if (tab === "overview") {
+                if (tab === "room-intelligence") {
+            html = renderRoomIntelligenceTab(stats, prepared, nowMs);
+        } else if (tab === "overview") {
             const opCamp = state.operatingCampaign
                 ? (prepared.find(c => String(c.id) === String(state.operatingCampaign)) || { id: state.operatingCampaign, name: "Campaign #" + state.operatingCampaign })
                 : (ordered[0] || null);
@@ -10907,7 +13046,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                     '<strong>CURRENT SHIFT SALES</strong>' +
                                     '<span class="ct-sales-strip-badge ct-badge-verified">' + todayVCount + ' VERIFIED TODAY</span>' +
                                     '<span class="ct-sales-strip-badge ct-badge-held">' + todayHCount + ' HELD CANDIDATES</span>' +
-                                    '<span class="ct-sales-strip-badge ct-badge-unresolved">' + todayUCount + ' UNRESOLVED (LAR)</span>' +
+                                    '<span class="ct-sales-strip-badge ct-badge-unresolved">' + todayUCount + ' NOT ELIGIBLE / LAR SLOTS</span>' +
                                 '</div>' +
                                 '<div class="ct-sales-strip-meta">' +
                                     '<span>Operational Date: <strong>' + escapeHtml(summary ? (summary.dateKey || 'Today') : 'Today') + '</strong></span>' +
@@ -10938,6 +13077,41 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '</div>';
                     })()}
 
+                    ${(function () {
+                        if (typeof window === "undefined" || !window.CT || typeof window.CT.buildOperationalAdvisories !== "function") return "";
+                        const wfTr = state.workforceTransitions || null;
+                        const wfPri = state.workforceIntel && state.workforceIntel.primary ? state.workforceIntel.primary : null;
+                        const canon = state.canonicalCampaignMetrics || null;
+                        const tagCov = canon && canon.metrics && canon.metrics.liveCalls ? canon.metrics.liveCalls.value : 0;
+                        const fVerifiedCalls = canon && canon.tagAttr ? Number(canon.tagAttr.filterVerifiedCalls || 0) : 0;
+                        const unattrSales = canon && canon.metrics && canon.metrics.unattributedSales && Number.isFinite(Number(canon.metrics.unattributedSales.value)) ? Number(canon.metrics.unattributedSales.value) : 0;
+                        const fCallable = (lfiSummary && lfiSummary.availableLeads !== null && lfiSummary.availableLeads !== undefined) ? Number(lfiSummary.availableLeads) : null;
+                        const advList = window.CT.buildOperationalAdvisories({
+                            dials: stats.dials,
+                            humanConnects: stats.connected,
+                            filterCallable: fCallable,
+                            maxWaitSec: stats.maxWait || 0,
+                            waitingCallers: stats.waiting || 0,
+                            longWaitingAvailableCount: wfTr && Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable.length : 0,
+                            unverifiedOnCallCount: wfPri ? Number(wfPri.onCallUnverifiedTotal || 0) : 0,
+                            activeLiveCalls: Number(tagCov || 0),
+                            filterVerifiedCalls: fVerifiedCalls,
+                            unattributedSales: unattrSales,
+                            observedAt: nowMs
+                        });
+                        return '<div class="ct-decision-card" style="margin:0 0 12px 0;">' +
+                            '<div class="ct-decision-header" style="margin-bottom:8px;"><strong style="color:#38bdf8;font-size:12.5px;letter-spacing:0.4px;">OPERATIONAL DECISION SUPPORT — ADVISORY INTELLIGENCE (' + advList.length + ')</strong><span style="font-size:11px;color:#94a3b8;">Strictly Advisory · Read-Only · Canonical Evidence</span></div>' +
+                            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;">' +
+                            advList.map(function (a) {
+                                const borderCol = a.severity === "critical" ? "#ef4444" : (a.severity === "warning" ? "#f59e0b" : (a.severity === "good" ? "#22c55e" : "#38bdf8"));
+                                return '<div style="background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.22);border-left:3px solid ' + borderCol + ';border-radius:6px;padding:8px 10px;">' +
+                                    '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;"><strong style="font-size:12px;color:#f8fafc;">' + escapeHtml(a.title) + '</strong><span style="font-size:10px;font-weight:700;color:' + borderCol + ';text-transform:uppercase;">' + escapeHtml(a.severity) + '</span></div>' +
+                                    '<div style="font-size:11.5px;color:#cbd5e1;margin-bottom:4px;">' + escapeHtml(a.evidence) + '</div>' +
+                                    '<div style="font-size:11px;color:#94a3b8;">' + escapeHtml(a.recommendedAction) + ' <span style="opacity:0.75;">(' + escapeHtml(a.source) + ')</span></div>' +
+                                '</div>';
+                            }).join("") +
+                            '</div></div>';
+                    })()}
                     <!-- MAIN VISUALIZATIONS & ANALYTIC PANELS (2 ROWS OF 3 PANELS) -->
                     <div class="ct-visual-grid-3">
                         <!-- PANEL 1: CONVERSION FUNNEL -->
@@ -11064,7 +13238,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             </div>
                             <div style="display:flex;justify-content:space-between;padding:4px 6px;background:rgba(30,41,59,0.5);border-radius:4px;font-size:10.5px;margin-bottom:4px;">
                                 <span>Today's Held Candidates:</span>
-                                <strong style="color:#fbbf24;">${todayHCount} Held Candidates · ${todayUCount} Unresolved (LAR Slots)</strong>
+                                <strong style="color:#fbbf24;">${todayHCount} Held Candidates · ${todayUCount} Not Eligible / LAR Slots</strong>
                             </div>
                             <div style="display:flex;justify-content:space-between;padding:4px 6px;background:rgba(30,41,59,0.3);border-radius:4px;font-size:10px;margin-bottom:4px;">
                                 <span style="color:#94a3b8;">Prior Shift Isolation:</span>
@@ -11634,10 +13808,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </table>
                     </div>
                 </div>
+
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         } else if (tab === "campaign-performance") {
             const cpFeed = getCachedSalesDomFeed();
-            const cpLftTel = cpFeed && cpFeed.liveFilterApiTelemetry ? cpFeed.liveFilterApiTelemetry : null;
+            const cpOp = (typeof getOperatingCampaign === "function") ? getOperatingCampaign(ordered) : (ordered[0] || null);
+            const cpCid = cpOp ? String(cpOp.rawId || cpOp.id || "").replace(/[^0-9]/g, "") : "";
+            const cpCampLf = (typeof resolveCampaignLfApi === "function") ? resolveCampaignLfApi(cpFeed, cpCid) : null;
+            const cpFid = (cpCampLf && cpCampLf.filterId) ? String(cpCampLf.filterId) : (cpOp && cpOp.liveFilterId ? String(cpOp.liveFilterId) : "");
+            const cpLftTel = (typeof resolveCampaignScopedLftApi === "function") ? resolveCampaignScopedLftApi(cpFeed, cpCid, cpFid, 300000, false) : null;
             const cpLftMach = (cpLftTel && cpLftTel.machineConnects !== null && cpLftTel.machineConnects !== undefined && Number.isFinite(Number(cpLftTel.machineConnects))) ? Number(cpLftTel.machineConnects) : null;
             const cpLftMachDials = (cpLftTel && cpLftTel.dials !== null && cpLftTel.dials !== undefined && Number(cpLftTel.dials) > 0) ? Number(cpLftTel.dials) : 0;
             html = `
@@ -11787,6 +13968,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         } else if (tab === "sales-review") {
             const summary = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(nowMs) : null);
             const todayPart = (summary && summary.currentDay) || {};
@@ -11837,13 +14020,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const todayExclCount = rawExcludedList.length;
             const todayCandCount = todayVerCount + todayHeldCount + todayUnresCount + todayExclCount;
 
-            const histAuth = (intelligenceEngine && typeof intelligenceEngine.getAuthoritativeReconciledSales === "function")
-                ? intelligenceEngine.getAuthoritativeReconciledSales("2026-11-17", nowMs)
-                : [];
-            const histSales = Array.isArray(histPart.verifiedSales) && histPart.verifiedSales.length ? histPart.verifiedSales : histAuth.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
-            const histHeld = Array.isArray(histPart.heldCandidates) && histPart.heldCandidates.length ? histPart.heldCandidates : histAuth.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
-            const histVerCount = histSales.length || 3;
-            const histHeldCount = histHeld.length || 1;
+            const histSales = Array.isArray(histPart.verifiedSales) ? histPart.verifiedSales : [];
+            const histHeld = Array.isArray(histPart.heldCandidates) ? histPart.heldCandidates : [];
+            const histVerCount = histSales.length;
+            const histHeldCount = histHeld.length;
 
             html = `
                 <!-- 5-QUESTION DECISION FRAMEWORK -->
@@ -11852,7 +14032,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         <div class="ct-decision-title">
                             Authoritative Sales Verification Decision Framework
                         </div>
-                        <span class="ct-lfi-badge is-live">${todayVerCount} VERIFIED TODAY · ${todayHeldCount} HELD · ${todayUnresCount} UNRESOLVED (${todayCandCount} CANDIDATES)</span>
+                        <span class="ct-lfi-badge is-live">${todayVerCount} VERIFIED TODAY · ${todayHeldCount} HELD · ${todayUnresCount} NOT ELIGIBLE (${todayCandCount} CANDIDATES)</span>
                     </div>
                     <div class="ct-decision-grid">
                         <div class="ct-decision-item">
@@ -11865,7 +14045,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </div>
                         <div class="ct-decision-item">
                             <div class="ct-decision-q"><span class="ct-decision-q-badge">Q3</span> WHY DID IT HAPPEN?</div>
-                            <div class="ct-decision-ans">Today's candidates remain in HOLD or UNRESOLVED state until Recent Calls SALE disposition and Contact Tags affirmative YES confirmation are captured.</div>
+                            <div class="ct-decision-ans">Today's candidates remain in HOLD or NOT ELIGIBLE (LAR Slots) state until Recent Calls SALE disposition and Contact Tags affirmative YES confirmation are captured.</div>
                         </div>
                         <div class="ct-decision-item">
                             <div class="ct-decision-q"><span class="ct-decision-q-badge">Q4</span> HOW RELIABLE IS THE EVIDENCE?</div>
@@ -11875,7 +14055,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     <div class="ct-decision-item" style="margin-top:12px;">
                         <div class="ct-decision-q"><span class="ct-decision-q-badge">Q5</span> ACTION ITEMS</div>
                         <div class="ct-action-pills">
-                            <div class="ct-action-pill"><span class="ct-action-p-tag is-p1">P1</span><span>Conduct supervisor audio audit on ${todayHeldCount} held candidates and historical hold #56428906.</span></div>
+                            <div class="ct-action-pill"><span class="ct-action-p-tag is-p1">P1</span><span>Conduct supervisor audio audit on ${todayHeldCount} held candidates and ${histHeldCount} historical held candidates.</span></div>
                             <div class="ct-action-pill"><span class="ct-action-p-tag is-p2">P2</span><span>Enrich ${todayUnresCount} LAR goal slots by navigating /manager/recent-calls to harvest contact IDs.</span></div>
                         </div>
                     </div>
@@ -11894,7 +14074,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         <div class="ct-reports-kpi-sub">Pending YES Tag Audit</div>
                     </div>
                     <div class="ct-reports-kpi-card" data-ct-tooltip="unresolved_candidates">
-                        <div class="ct-reports-kpi-label">3. UNRESOLVED (LAR SLOTS)</div>
+                        <div class="ct-reports-kpi-label">3. NOT ELIGIBLE (LAR SLOTS)</div>
                         <div class="ct-reports-kpi-val is-accent">${todayUnresCount}</div>
                         <div class="ct-reports-kpi-sub">Awaiting Contact Link</div>
                     </div>
@@ -12039,11 +14219,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
 
-                <!-- CATEGORY 3: TODAY'S UNRESOLVED LAR GOAL SLOTS -->
+                <!-- CATEGORY 3: TODAY'S NOT ELIGIBLE / LAR GOAL SLOTS -->
                 <div class="ct-reports-section-box" data-sales-cat="cat3" style="margin-bottom:14px;border:1px solid rgba(56,189,248,0.35);background:rgba(15,23,42,0.75);">
                     <div class="ct-reports-section-header" style="border-bottom:1px solid rgba(56,189,248,0.2);padding-bottom:8px;">
                         <div>
-                            <strong style="color:#38bdf8;font-size:13px;letter-spacing:0.04em;">CATEGORY 3: TODAY'S UNRESOLVED LAR GOAL SLOTS (${todayUnresCount} SLOTS)</strong>
+                            <strong style="color:#38bdf8;font-size:13px;letter-spacing:0.04em;">CATEGORY 3: TODAY'S NOT ELIGIBLE / LAR GOAL SLOTS (${todayUnresCount} SLOTS)</strong>
                             <small style="display:block;color:#94a3b8;font-size:11px;margin-top:2px;">
                                 Incremental goal counters captured from Live Agent Report table without matching Recent Calls SALE rows. Kept 100% separate from held sales.
                             </small>
@@ -12180,7 +14360,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </table>
                     </div>
                 </div>
+
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         } else if (tab === "inbound-outbound") {
             const queues = Array.isArray(state.queues) ? state.queues : [];
             const inTotals = summarizeInboundQueues(queues);
@@ -12364,14 +14547,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </table>
                     </div>
                 </div>
+
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         } else if (tab === "feed-health") {
             const feeds = computeFeedHealthMatrix(nowMs);
             const hist = (intelligenceEngine && Array.isArray(intelligenceEngine.history)) ? intelligenceEngine.history : [];
             const dqFeed = typeof getCachedSalesDomFeed === "function" ? (getCachedSalesDomFeed() || {}) : {};
             const dqRcMeta = dqFeed.recentCallsMeta || {};
             const dqTagsCov = dqFeed.contactTagsCoverage || dqRcMeta.contactTagsCoverage || null;
-            const dqLftApi = dqFeed.liveFilterApiTelemetry || null;
+            const dqOp = (typeof getOperatingCampaign === "function") ? getOperatingCampaign(state.campaigns || []) : ((state.campaigns && state.campaigns[0]) || null);
+            const dqCid = dqOp ? String(dqOp.rawId || dqOp.id || "").replace(/[^0-9]/g, "") : "";
+            const dqCampLf = (typeof resolveCampaignLfApi === "function") ? resolveCampaignLfApi(dqFeed, dqCid) : null;
+            const dqFid = (dqCampLf && dqCampLf.filterId) ? String(dqCampLf.filterId) : (dqOp && dqOp.liveFilterId ? String(dqOp.liveFilterId) : "");
+            const dqLftApi = (typeof resolveCampaignScopedLftApi === "function") ? resolveCampaignScopedLftApi(dqFeed, dqCid, dqFid, 300000, false) : null;
             let dqWf = state.workforceIntel || null;
             if (!dqWf && dqFeed && Array.isArray(dqFeed.larAgents) && dqFeed.larAgents.length > 0 && intelligenceEngine && typeof intelligenceEngine.evaluateAgentWorkforceIntelligence === "function") {
                 dqWf = intelligenceEngine.evaluateAgentWorkforceIntelligence(dqFeed.larAgents, {
@@ -12543,7 +14733,42 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         </table>
                     </div>
                 </div>
+
+                ${(() => {
+                    const gRep = (intelligenceEngine && typeof intelligenceEngine.evaluateGuardianHealth === "function")
+                        ? intelligenceEngine.evaluateGuardianHealth({
+                            host: (typeof location !== "undefined" && location && location.hostname) ? location.hostname : "east-3.calltools.io",
+                            feedHealthMatrix: Array.isArray(state.lastFeedHealthMatrix) ? state.lastFeedHealthMatrix : []
+                        }, nowMs)
+                        : null;
+                    if (!gRep) return "";
+                    const stCls = gRep.guardianStatus === "HEALTHY" ? "is-ok" : (gRep.guardianStatus === "CRITICAL" ? "is-critical" : "is-warn");
+                    return '<div class="ct-reports-section-box" id="ct-guardian-panel" style="margin-top:14px;">' +
+                        '<div class="ct-reports-section-header">' +
+                            '<div>' +
+                                '<strong>CT Guardian — Runtime Health &amp; Bounded Safe Recovery</strong>' +
+                                '<small>Environment Lock: ' + (gRep.environmentLocked ? 'EAST-3 Verified' : 'MISMATCH') + ' · Audit Key: ct_east3_guardian_audit_v1</small>' +
+                            '</div>' +
+                            '<span class="ct-lfi-badge ' + stCls + '">' + escapeHtml(gRep.guardianStatus) + '</span>' +
+                        '</div>' +
+                        '<div class="ct-reports-table-wrap">' +
+                            '<table class="ct-reports-table"><thead><tr><th>CHECK</th><th>STATUS</th><th>DETAIL</th></tr></thead><tbody>' +
+                            gRep.checks.map(c => {
+                                const cCls = c.status === "HEALTHY" ? "is-ok" : (c.status === "CRITICAL" ? "is-critical" : "is-warn");
+                                return '<tr><td>' + escapeHtml(c.name) + '</td><td><span class="ct-lfi-badge ' + cCls + '">' + escapeHtml(c.status) + '</span></td><td>' + escapeHtml(c.detail) + '</td></tr>';
+                            }).join("") +
+                            '</tbody></table>' +
+                        '</div>' +
+                        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">' +
+                            '<button type="button" class="ct-review-btn" data-guardian-action="INVALIDATE_EXPIRED_CACHE">Invalidate Expired Cache</button>' +
+                            '<button type="button" class="ct-review-btn" data-guardian-action="RECOMPUTE_DERIVED_ROLLUPS">Recompute Derived Rollups</button>' +
+                            '<button type="button" class="ct-review-btn" data-guardian-action="RESET_STUCK_UI_STATE">Reset Stuck UI State</button>' +
+                        '</div>' +
+                    '</div>';
+                })()}
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         } else if (tab === "mis-reports") {
             const misSummary = intelligenceEngine && intelligenceEngine.getMisPerformanceSummary
                 ? intelligenceEngine.getMisPerformanceSummary(nowMs, {
@@ -12828,8 +15053,44 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             }).join('')}
                         </div>
                     </div>
+
+                    ${(() => {
+                        if (typeof window !== "undefined" && window.CT && typeof window.CT.queryDidReputationReadOnly === "function" && !state.didReputationSummary && !state.didReputationLoading && !state.didReputationError) {
+                            state.didReputationLoading = true;
+                            Promise.resolve(window.CT.queryDidReputationReadOnly({ forceRefresh: false }))
+                                .then(res => { state.didReputationSummary = res; state.didReputationLoading = false; renderReportsCenter(); })
+                                .catch(err => { state.didReputationLoading = false; state.didReputationError = String((err && err.message) || err || "Unavailable"); renderReportsCenter(); });
+                        }
+                        const did = state.didReputationSummary || null;
+                        const cf = (did && did.carrierFlags) ? did.carrierFlags : {};
+                        const statusTxt = did
+                            ? (did.coverageStatus + " (" + did.inspectedCount + " inspected / " + did.expectedScopeCount + " scope)")
+                            : (state.didReputationLoading ? "LOADING READ-ONLY..." : (state.didReputationError ? ("ERROR: " + state.didReputationError) : "UNAVAILABLE / CLICK REFRESH"));
+                        return '<div id="ct-did-reputation-mis-card" style="margin-top:16px;padding:12px;border:1px solid rgba(56,189,248,0.28);border-radius:8px;background:rgba(15,23,42,0.72);">' +
+                            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
+                                '<div>' +
+                                    '<h4 style="margin:0;font-size:12px;font-weight:800;color:#e2e8f0;text-transform:uppercase;letter-spacing:0.05em;">DID / CallerID Reputation (Read-Only /api/callerids/)</h4>' +
+                                    '<div style="font-size:11px;color:#94a3b8;margin-top:2px;">Status: ' + escapeHtml(statusTxt) + '</div>' +
+                                '</div>' +
+                                '<button type="button" class="ct-review-btn" data-did-reputation-refresh="1">Refresh DID Reputation</button>' +
+                            '</div>' +
+                            (did ? (
+                                '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;font-size:11px;">' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">TOTAL DIDS</div><strong>' + formatNumber(did.totalDids) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">NEGATIVE REP</div><strong style="color:#f87171;">' + formatNumber(did.negativeReputationCount) + (did.negativeReputationPct !== null ? (' (' + did.negativeReputationPct + '%)') : '') + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">AT&amp;T FLAGS</div><strong>' + formatNumber(cf.att || 0) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">VERIZON FLAGS</div><strong>' + formatNumber(cf.verizon || 0) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">T-MOBILE FLAGS</div><strong>' + formatNumber(cf.tmobile || 0) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">FTC / SPAM</div><strong>' + formatNumber((cf.ftc || 0) + (cf.trueSpam || 0)) + '</strong></div>' +
+                                '</div>' +
+                                '<div style="margin-top:6px;font-size:10px;color:#94a3b8;">Source Limitation: ' + escapeHtml(did.sourceLimitation || '') + '</div>'
+                            ) : '') +
+                        '</div>';
+                    })()}
                 </div>
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         }
 
         refs.reportsCenterContent._lastTabInputSig = tabInputSig;
@@ -12883,7 +15144,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const activeCampNames = fallbackActiveCamps.map(c => c.name).filter(Boolean);
             const wfAvailLeads = (opLeadRecon && opLeadRecon.availableLeads !== null && opLeadRecon.availableLeads !== undefined)
                 ? opLeadRecon.availableLeads
-                : (stats.contacts > 0 ? stats.contacts : null);
+                : null;
 
             let wfIntel = null;
             const wfNowMs = Date.now();
@@ -12925,6 +15186,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     state.workforceIntel = wfIntel;
                     state.workforceIntelAt = wfNowMs;
                     state._lastWfEvalSig = wfEvalSig;
+                    if (typeof window !== "undefined" && window.CT && typeof window.CT.recordWorkforceTransitions === "function") {
+                        const rawWfAgents = (wfIntel && Array.isArray(wfIntel.agents) && wfIntel.agents.length > 0)
+                            ? wfIntel.agents
+                            : (Array.isArray(wfFeed.agentStatuses) ? wfFeed.agentStatuses : []);
+                        state.workforceTransitions = window.CT.recordWorkforceTransitions(state.workforceTransitions, rawWfAgents, wfNowMs);
+                    }
                 }
                 if (typeof intelligenceEngine.syncWorkforceAlerts === "function") {
                     const wfAlertSig = [
@@ -12984,7 +15251,55 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
             state.reconciledLoggedIn = loggedIn;
             setText(refs.topOpLoggedIn, formatNumber(loggedIn));
-            setText(refs.topOpLoggedInSub, "LOGGED IN");
+            const staleExcl = Number((wfIntel && wfIntel.staleSessionsCount) || 0);
+            const phoneSum = wfIntel && wfIntel.phoneSummary ? wfIntel.phoneSummary : null;
+            const regPhones = Number((phoneSum && phoneSum.totalRegisteredPhones) ?? (wfIntel && (wfIntel.registeredPhonesCount ?? (wfIntel.reconciliationSummary && wfIntel.reconciliationSummary.registeredPhonesCount))) ?? 0);
+            const activeRegPhones = Number((phoneSum && phoneSum.activeRegisteredPhones) ?? (wfIntel && wfIntel.activeRegisteredPhonesCount) ?? 0);
+            const loggedOutRegPhones = Number((phoneSum && phoneSum.loggedOutRegisteredPhones) ?? (wfIntel && (wfIntel.loggedOutRegisteredPhonesCount ?? (wfIntel.reconciliationSummary && wfIntel.reconciliationSummary.loggedOutRegisteredPhonesCount))) ?? 0);
+            const teamSelectEl = refs.wfTeamSelect;
+            let activeTeamId = "";
+            let activeTeamLabel = "ALL TEAMS";
+            try { activeTeamId = String(localStorage.getItem("ct_east3_selected_team_id_v1") || "").trim(); } catch (_) {}
+            if (teamSelectEl && wfFeed && Array.isArray(wfFeed.teamsCatalog) && wfFeed.teamsCatalog.length > 0) {
+                const desiredSig = wfFeed.teamsCatalog.map(t => t.id + ":" + t.name).join("|");
+                if (teamSelectEl.getAttribute("data-teams-sig") !== desiredSig) {
+                    teamSelectEl.innerHTML = '<option value="">All Teams</option>' + wfFeed.teamsCatalog.map(t => '<option value="' + escapeHtml(String(t.id)) + '">' + escapeHtml(String(t.name)) + '</option>').join("");
+                    teamSelectEl.setAttribute("data-teams-sig", desiredSig);
+                }
+                if (teamSelectEl.value !== activeTeamId) teamSelectEl.value = activeTeamId;
+                if (!teamSelectEl._ctTeamBound) {
+                    teamSelectEl._ctTeamBound = true;
+                    teamSelectEl.addEventListener("change", function () {
+                        const nextTid = String(teamSelectEl.value || "").trim();
+                        try {
+                            if (nextTid) localStorage.setItem("ct_east3_selected_team_id_v1", nextTid);
+                            else localStorage.removeItem("ct_east3_selected_team_id_v1");
+                        } catch (_) {}
+                        try {
+                            window.dispatchEvent(new CustomEvent("ct-east3-team-changed", { detail: { teamId: nextTid } }));
+                        } catch (_) {}
+                    });
+                }
+                if (activeTeamId) {
+                    const foundTeam = wfFeed.teamsCatalog.find(t => String(t.id) === activeTeamId);
+                    if (foundTeam && foundTeam.name) activeTeamLabel = String(foundTeam.name).toUpperCase();
+                }
+            }
+            const tempWarn = (wfIntel && wfIntel.temporal && wfIntel.temporal.temporalConsistency === "TEMPORALLY_INCONSISTENT") ? " · TEMPORALLY INCONSISTENT" : "";
+            const teamNa = (!activeTeamId && wfIntel && wfIntel.scopes && wfIntel.scopes.teamAttributionAvailable === false) ? "" : "";
+            setText(refs.topOpLoggedInSub, "LOGGED IN · " + activeTeamLabel + (regPhones > 0 ? ("\n" + regPhones + " REG PHONES") : "") + (staleExcl > 0 ? (" · " + staleExcl + " stale") : "") + teamNa + tempWarn);
+            if (refs.topOpLoggedInSub) {
+                refs.topOpLoggedInSub.style.whiteSpace = "pre-line";
+                refs.topOpLoggedInSub.style.textAlign = "center";
+                refs.topOpLoggedInSub.style.lineHeight = "1.2";
+                refs.topOpLoggedInSub.style.fontSize = "8.5px";
+            }
+            if (refs.topOpLoggedInSub && phoneSum) {
+                const regIdleNum = Number(phoneSum.registeredIdlePhones || 0);
+                const onCallPhNum = Number(phoneSum.onCallPhones || 0);
+                const teamCatLen = (wfFeed && Array.isArray(wfFeed.teamsCatalog)) ? wfFeed.teamsCatalog.length : 0;
+                refs.topOpLoggedInSub.title = "Phones: " + regPhones + " total (" + regIdleNum + " Registered + " + onCallPhNum + " On Call) · " + activeRegPhones + " active / " + loggedOutRegPhones + " logged out" + (teamCatLen > 0 ? (" · " + teamCatLen + " CallTools teams indexed via /api/teams/minimal/") : "") + " · Native CallTools Live Agent Report counts 'Registered' only (excludes 'On Call' phones).";
+            }
             setText(refs.topOpOnCall, formatNumber(onCall));
             setText(refs.topOpOnCallPct, onCallPct);
             if (refs.topOpOnCallPctGauge) {
@@ -13001,8 +15316,26 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             setText(refs.wfWrapPct, postCallKnown ? pctStr(postCall) : "Awaiting LAR");
             if (refs.wfWrapBar) refs.wfWrapBar.style.width = postCallKnown ? pctWidth(postCall) : "0%";
 
+            const cCounts = wfIntel && wfIntel.canonicalModel && wfIntel.canonicalModel.statusCounts ? wfIntel.canonicalModel.statusCounts : null;
+            const pausedExplicit = wfIntel && wfIntel.primary ? Number(wfIntel.primary.explicitPaused || 0) : paused;
+            const pausedLobby = wfIntel && wfIntel.primary ? Number(wfIntel.primary.lobbyNotReady || 0) : 0;
+            const pausedParts = [];
+            if (cCounts) {
+                if (cCounts.explicitBreak > 0) pausedParts.push(cCounts.explicitBreak + " brk");
+                if (cCounts.lunch > 0) pausedParts.push(cCounts.lunch + " lunch");
+                if (cCounts.notAvailable > 0) pausedParts.push(cCounts.notAvailable + " NA");
+                if (cCounts.lobbyNotReady > 0) pausedParts.push(cCounts.lobbyNotReady + " lobby");
+            } else if (pausedLobby > 0) {
+                pausedParts.push(pausedExplicit + " brk");
+                pausedParts.push(pausedLobby + " lobby");
+            }
             setText(refs.topOpPaused, pausedKnown ? formatNumber(paused) : "—");
-            setText(refs.wfPausedPct, pausedKnown ? pctStr(paused) : "Awaiting LAR");
+            setText(refs.wfPausedPct, pausedKnown ? (pctStr(paused) + (pausedParts.length > 0 && (pausedLobby > 0 || (cCounts && (cCounts.lunch > 0 || cCounts.notAvailable > 0))) ? ("\n" + pausedParts.join(" · ")) : "")) : "Awaiting LAR");
+            if (refs.wfPausedPct) {
+                refs.wfPausedPct.style.whiteSpace = "pre-line";
+                refs.wfPausedPct.style.lineHeight = "1.15";
+                refs.wfPausedPct.style.textAlign = "right";
+            }
             if (refs.wfPausedBar) refs.wfPausedBar.style.width = pausedKnown ? pctWidth(paused) : "0%";
 
             // Freshness & Data Quality Warning (check both LAR and Live Phone Calls ages & completeness)
@@ -13098,7 +15431,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         ? (srcPrefix + " · " + lpcMeta.mappedCallsCount + " mapped / " + unmCnt + " unmapped")
                         : (srcPrefix + " · " + lpcMeta.mappedCallsCount + " mapped")) + ageSuffix;
                     setText(refs.wfActiveCallStatus, statusLabel);
-                    if (refs.wfActiveCallStatus) refs.wfActiveCallStatus.title = wfIntel.activeCallDurations.reason + (unmCnt > 0 ? (" (" + unmCnt + " call(s) could not map deterministically)") : "");
+                    if (refs.wfActiveCallStatus) refs.wfActiveCallStatus.title = wfIntel.activeCallDurations.reason + (unmCnt > 0 ? (" (" + unmCnt + " call(s) could not map deterministically)") : "") + (wfIntel.activeCallDurations.over10m.length === 0 && lpcMeta.mappedCallsCount > 0 ? (" — " + lpcMeta.mappedCallsCount + " mapped call(s) active; 0 exceed 10m threshold") : "");
                 } else {
                     setText(refs.wfActiveCallStatus, "Verified");
                     if (refs.wfActiveCallStatus) refs.wfActiveCallStatus.title = wfIntel.activeCallDurations.reason;
@@ -13112,19 +15445,31 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
 
             // Available / Zero-Live-Call Intelligence (Ready TRUE vs Ready FALSE)
-            if (wfIntel) {
-                setText(refs.wfAvailZeroTotal, formatNumber(wfIntel.availableZeroCall.total));
-                setText(refs.wfAvailReadyTrue, formatNumber(wfIntel.availableZeroCall.readyTrueCount));
-                setText(refs.wfAvailReadyFalse, formatNumber(wfIntel.availableZeroCall.readyFalseCount));
-                const availWithCallCnt = wfIntel.primary ? Number(wfIntel.primary.availableWithActiveCall || 0) : 0;
-                const availBreakTitle = "Zero-Call Available Ready Breakdown: " + wfIntel.availableZeroCall.readyTrueCount + " Ready=TRUE + " + wfIntel.availableZeroCall.readyFalseCount + " Ready=FALSE = " + wfIntel.availableZeroCall.total + " idle Available" + (availWithCallCnt > 0 ? (" (+ " + availWithCallCnt + " Available w/ active call = " + available + " total Available)") : "");
-                if (refs.wfAvailReadyTrue) refs.wfAvailReadyTrue.title = availBreakTitle;
-                if (refs.wfAvailReadyFalse) refs.wfAvailReadyFalse.title = availBreakTitle;
-                if (refs.topOpAvailable) refs.topOpAvailable.title = availBreakTitle;
-            } else {
-                setText(refs.wfAvailZeroTotal, "—");
-                setText(refs.wfAvailReadyTrue, "—");
-                setText(refs.wfAvailReadyFalse, "—");
+            try {
+                if (wfIntel) {
+                    const availWithCallCnt = wfIntel.primary ? Number(wfIntel.primary.availableWithActiveCall || 0) : 0;
+                    const availReadyMissingCnt = Number((wfIntel.availableZeroCall && wfIntel.availableZeroCall.readyMissingCount) || 0);
+                    const availZeroTotalNum = Number((wfIntel.availableZeroCall && wfIntel.availableZeroCall.total) || 0);
+                    const availUnknownCallsCnt = Math.max(0, Number(available || 0) - availZeroTotalNum - availWithCallCnt);
+                    setText(refs.wfAvailZeroTotal, availWithCallCnt > 0 ? (formatNumber(availZeroTotalNum) + " idle · " + formatNumber(availWithCallCnt) + " w/ call") : formatNumber(availZeroTotalNum));
+                    setText(refs.wfAvailReadyTrue, formatNumber((wfIntel.availableZeroCall && wfIntel.availableZeroCall.readyTrueCount) || 0));
+                    setText(refs.wfAvailReadyFalse, formatNumber((wfIntel.availableZeroCall && wfIntel.availableZeroCall.readyFalseCount) || 0));
+                    const availBreakTitle = "Available Breakdown (" + available + " total): " + ((wfIntel.availableZeroCall && wfIntel.availableZeroCall.readyTrueCount) || 0) + " Ready=TRUE + " + ((wfIntel.availableZeroCall && wfIntel.availableZeroCall.readyFalseCount) || 0) + " Ready=FALSE" + (availReadyMissingCnt > 0 ? (" + " + availReadyMissingCnt + " Ready=MISSING") : "") + " = " + availZeroTotalNum + " idle Available" + (availWithCallCnt > 0 ? (" + " + availWithCallCnt + " w/ active call") : "") + (availUnknownCallsCnt > 0 ? (" + " + availUnknownCallsCnt + " unknown call count") : "");
+                    if (refs.wfAvailReadyTrue) refs.wfAvailReadyTrue.title = availBreakTitle;
+                    if (refs.wfAvailReadyFalse) refs.wfAvailReadyFalse.title = availBreakTitle;
+                    if (refs.topOpAvailable) refs.topOpAvailable.title = availBreakTitle;
+                } else {
+                    setText(refs.wfAvailZeroTotal, "—");
+                    setText(refs.wfAvailReadyTrue, "—");
+                    setText(refs.wfAvailReadyFalse, "—");
+                }
+            } catch (wfReadyErr) {
+                setText(refs.wfAvailZeroTotal, "ERR");
+                setText(refs.wfAvailReadyTrue, "ERR");
+                setText(refs.wfAvailReadyFalse, "ERR");
+                if (typeof window !== "undefined" && window.CT && typeof window.CT.recordDiagnostic === "function") {
+                    window.CT.recordDiagnostic("dashboard:workforce_ready", "WF_READY_RENDER_ERROR", "error", String(wfReadyErr && wfReadyErr.message ? wfReadyErr.message : wfReadyErr));
+                }
             }
 
             // Dialer Assignment Context Strip
@@ -13354,30 +15699,28 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 refs.topOpInboundAbandoned.title = `Inbound Reconciliation: ${formatNumber(answered)} Answered (${answerRatePct}) + ${formatNumber(queueAbandonedVal)} Abandoned (In Queue) + ${formatNumber(remainingDrops)} Machine/IVR/Drops = ${formatNumber(received)} Total Received`;
             }
 
-            // CARD 4: LEAD INVENTORY (Unified freshness-ranked CallTools Live Filter count reconciled with Campaign pool)
+            // CARD 4: LEAD INVENTORY (Strict separation: Filter Callable vs Campaign Live Leads vs Ignore-TZ Total)
             const availLeads = (opLeadRecon && opLeadRecon.availableLeads !== null && opLeadRecon.availableLeads !== undefined)
                 ? opLeadRecon.availableLeads
-                : (stats.contacts !== undefined && stats.contacts !== null ? stats.contacts : null);
-            const useUnifiedSinglePool = Boolean(opLeadRecon && opLeadRecon.isSingleOperatingVerified && opLeadRecon.availableLeads !== null && opLeadRecon.availableLeads !== undefined);
-            const totalLeads = useUnifiedSinglePool
-                ? opLeadRecon.availableLeads
-                : (((stats.contacts !== undefined && stats.contacts !== null) || availLeads !== null)
-                    ? Math.max(Number(stats.contacts || 0), Number(availLeads || 0))
-                    : null);
-            const leadsUnavailable = Boolean(outboundFeedUnavailable && (!opLeadRecon || opLeadRecon.availableLeads === null || opLeadRecon.availableLeads === undefined));
-            setText(refs.topOpTotalLeads, (!leadsUnavailable && totalLeads !== null) ? formatNumber(totalLeads) : "—");
+                : null;
+            const opSelectedForLeads = getOperatingCampaigns(campForLfi);
+            const campLiveLeads = (opSelectedForLeads.length > 0 && typeof operatingLeadTotal === "function")
+                ? operatingLeadTotal(opSelectedForLeads)
+                : null;
+            const leadsUnavailable = Boolean(outboundFeedUnavailable && availLeads === null && campLiveLeads === null);
+            setText(refs.topOpTotalLeads, (!leadsUnavailable && campLiveLeads !== null) ? formatNumber(campLiveLeads) : "—");
             setText(refs.topOpAvailLeads, (!leadsUnavailable && availLeads !== null) ? formatNumber(availLeads) : "—");
-            if (opLeadRecon && opLeadRecon.sourceLabel) {
+            {
                 const availRow = refs.topOpAvailLeads && refs.topOpAvailLeads.closest ? refs.topOpAvailLeads.closest(".ct-op-card-row") : null;
                 const heroStat = refs.topOpTotalLeads && refs.topOpTotalLeads.closest ? refs.topOpTotalLeads.closest(".ct-top-op-hero-stat") : null;
-                const poolNote = "Callable now (" + opLeadRecon.sourceLabel + "): " + (availLeads !== null ? formatNumber(availLeads) : "—") +
-                    (opLeadRecon.totalMatchingContacts !== null ? (" · Filter Total Matching (Ignore TZ): " + formatNumber(opLeadRecon.totalMatchingContacts)) : "") +
-                    (stats.contacts !== undefined && stats.contacts !== null ? (" · Campaign Table Pool: " + formatNumber(stats.contacts)) : "");
+                const poolNote = "Filter Callable (" + ((opLeadRecon && opLeadRecon.sourceLabel) || "API") + "): " + (availLeads !== null ? formatNumber(availLeads) : "UNAVAILABLE") +
+                    ((opLeadRecon && opLeadRecon.totalMatchingContacts !== null) ? (" · Filter Ignore-TZ Total: " + formatNumber(opLeadRecon.totalMatchingContacts)) : "") +
+                    " · Campaign Live Leads (/api/campaignstatuses/): " + (campLiveLeads !== null ? formatNumber(campLiveLeads) : "UNAVAILABLE");
                 if (availRow) availRow.title = poolNote;
                 if (heroStat) heroStat.title = poolNote;
             }
-            setText(refs.topOpCallableLeads, availLeads !== null ? formatCompact(availLeads) : "N/A");
-            setText(refs.topOpAssignedLeads, totalLeads !== null ? formatCompact(totalLeads) : "N/A");
+            setText(refs.topOpCallableLeads, availLeads !== null ? formatCompact(availLeads) : "UNAVAILABLE");
+            setText(refs.topOpAssignedLeads, campLiveLeads !== null ? formatCompact(campLiveLeads) : "UNAVAILABLE");
 
             // CARD 5: QUEUE & WAIT (Authoritative Outbound Abandoned with FCC % & Wait Telemetry — never fabricate waits)
             setText(refs.topOpAvgWait, (stats.averageWait !== undefined && stats.averageWait !== null) ? (stats.averageWait + "s") : "0s");
@@ -13430,6 +15773,40 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             .replace(/\s+/g, " ")
             .trim()
             .toLowerCase();
+    }
+
+    function resolveCampaignLfApi(curFeed, cId) {
+        if (!curFeed || !cId) return null;
+        const now = Date.now();
+        const byCamp = (curFeed.campaignLiveFilterApiByCampaignId && typeof curFeed.campaignLiveFilterApiByCampaignId === "object")
+            ? curFeed.campaignLiveFilterApiByCampaignId : null;
+        const rec = (byCamp && byCamp[String(cId)]) ? byCamp[String(cId)]
+            : ((curFeed.campaignLiveFilterApi && String(curFeed.campaignLiveFilterApi.campaignId || "") === String(cId)) ? curFeed.campaignLiveFilterApi : null);
+        return (rec && rec.observedAt && (now - Number(rec.observedAt)) <= 120000) ? rec : null;
+    }
+
+    function resolveCampaignScopedLftApi(curFeed, cId, fId, maxAgeMs, requireComplete) {
+        if (!curFeed || !cId || !fId) return null;
+        const now = Date.now();
+        const cfMap = (curFeed.liveFilterApiByCampaignFilterKey && typeof curFeed.liveFilterApiByCampaignFilterKey === "object")
+            ? curFeed.liveFilterApiByCampaignFilterKey : null;
+        const byIdMap = (curFeed.liveFilterApiByFilterId && typeof curFeed.liveFilterApiByFilterId === "object")
+            ? curFeed.liveFilterApiByFilterId : null;
+        const cfKey = String(cId) + ":" + String(fId);
+        let raw = (cfMap && cfMap[cfKey]) ? cfMap[cfKey] : ((byIdMap && byIdMap[String(fId)]) ? byIdMap[String(fId)] : null);
+        if (!raw && curFeed.liveFilterApiTelemetry && typeof curFeed.liveFilterApiTelemetry === "object") {
+            const scalar = curFeed.liveFilterApiTelemetry;
+            if (scalar.campaignId && String(scalar.campaignId) === String(cId) && scalar.filterId && String(scalar.filterId) === String(fId)) {
+                raw = scalar;
+            }
+        }
+        if (!raw) return null;
+        if (raw.campaignId && String(raw.campaignId) !== String(cId)) return null;
+        if (String(raw.filterId || "") !== String(fId)) return null;
+        if (!raw.observedAt || (now - Number(raw.observedAt)) > (maxAgeMs || 300000)) return null;
+        if (requireComplete && !raw.isComplete) return null;
+        if (!requireComplete && !raw.isComplete && !(raw.source === "API_CALLS_LIVE_FILTER" && raw.dials !== null && raw.dials !== undefined)) return null;
+        return raw;
     }
 
     function resolveCampaignFilterLeadCounts(targetCamp, ctx) {
@@ -13547,8 +15924,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         opSet.forEach(function (camp) {
             const cId = (camp && (camp.rawId || camp.id)) ? String(camp.rawId || camp.id).replace(/[^0-9]/g, "") : "";
-            const campLfApi = (curFeed.campaignLiveFilterApi && cId && String(curFeed.campaignLiveFilterApi.campaignId || "") === cId && curFeed.campaignLiveFilterApi.observedAt && (Date.now() - Number(curFeed.campaignLiveFilterApi.observedAt)) <= 120000)
-                ? curFeed.campaignLiveFilterApi : null;
+            const byCampLf = (curFeed.campaignLiveFilterApiByCampaignId && typeof curFeed.campaignLiveFilterApiByCampaignId === "object") ? curFeed.campaignLiveFilterApiByCampaignId : null;
+            const rawCampLf = (byCampLf && cId && byCampLf[cId]) ? byCampLf[cId] : ((curFeed.campaignLiveFilterApi && cId && String(curFeed.campaignLiveFilterApi.campaignId || "") === cId) ? curFeed.campaignLiveFilterApi : null);
+            const campLfApi = (rawCampLf && rawCampLf.observedAt && (Date.now() - Number(rawCampLf.observedAt)) <= 120000) ? rawCampLf : null;
             const directRegEntry = (cId && directReg[cId]) ? directReg[cId] : null;
             let fName = camp && camp.liveFilter ? String(camp.liveFilter) : "";
             let fCount = (camp && camp.liveFilterCount !== undefined && camp.liveFilterCount !== null) ? Number(camp.liveFilterCount) : null;
@@ -13574,8 +15952,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const matches = invArr.filter(function (it) { return it && normalizeFilterNameForMatch(it.name) === targetNorm; });
                 if (matches.length === 1) invMatch = matches[0];
             }
-            const lftApiRaw = (fId && byIdMap && byIdMap[String(fId)]) ? byIdMap[String(fId)] : (curFeed.liveFilterApiTelemetry || null);
-            const lftApi = (lftApiRaw && lftApiRaw.isComplete && lftApiRaw.observedAt && (Date.now() - Number(lftApiRaw.observedAt)) <= 300000 && (!fId || String(lftApiRaw.filterId || "") === String(fId))) ? lftApiRaw : null;
+            const cfMap = (curFeed.liveFilterApiByCampaignFilterKey && typeof curFeed.liveFilterApiByCampaignFilterKey === "object") ? curFeed.liveFilterApiByCampaignFilterKey : null;
+            const lftApiRaw = (cId && fId && cfMap && cfMap[cId + ":" + String(fId)]) ? cfMap[cId + ":" + String(fId)] : ((fId && byIdMap && byIdMap[String(fId)]) ? byIdMap[String(fId)] : null);
+            const lftApi = (lftApiRaw && lftApiRaw.isComplete && lftApiRaw.observedAt && (Date.now() - Number(lftApiRaw.observedAt)) <= 300000 && (!lftApiRaw.campaignId || String(lftApiRaw.campaignId) === cId) && fId && String(lftApiRaw.filterId || "") === String(fId)) ? lftApiRaw : null;
 
             const r = resolveCampaignFilterLeadCounts(camp, {
                 cId, fId, fName, fCount, campLfApi, lftApi, directRegEntry, directInvRec, invMatch, invLastObsMs: directInv.lastObservedAt || null
@@ -13966,9 +16345,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const fidMap = readCachedLocalJson("ct_east3_filter_id_map_v1", 600) || {};
 
                 const curFeed = (typeof getCachedSalesDomFeed === "function" ? getCachedSalesDomFeed() : null) || state.salesDomFeed || {};
-                const campLfApi = (curFeed.campaignLiveFilterApi && cId && String(curFeed.campaignLiveFilterApi.campaignId || "") === String(cId) && curFeed.campaignLiveFilterApi.observedAt && (Date.now() - Number(curFeed.campaignLiveFilterApi.observedAt)) <= 120000)
-                    ? curFeed.campaignLiveFilterApi
-                    : null;
+                const campLfApi = resolveCampaignLfApi(curFeed, cId);
 
                 const directRegEntry = (cId && directReg[cId]) ? directReg[cId] : null;
                 let fId = (campLfApi && campLfApi.filterId) ? String(campLfApi.filterId) : (targetCamp.liveFilterId || (directRegEntry && directRegEntry.filterId) || null);
@@ -14018,9 +16395,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     }
                 }
 
-                const byIdMap = (curFeed.liveFilterApiByFilterId && typeof curFeed.liveFilterApiByFilterId === "object") ? curFeed.liveFilterApiByFilterId : null;
-                const lftApiRaw = (fId && byIdMap && byIdMap[String(fId)]) ? byIdMap[String(fId)] : (curFeed.liveFilterApiTelemetry || null);
-                const lftApi = (lftApiRaw && (lftApiRaw.isComplete || (lftApiRaw.source === "API_CALLS_LIVE_FILTER" && lftApiRaw.dials !== null && lftApiRaw.dials !== undefined)) && lftApiRaw.observedAt && (Date.now() - Number(lftApiRaw.observedAt)) <= 300000 && (!fId || String(lftApiRaw.filterId || "") === String(fId))) ? lftApiRaw : null;
+                const lftApi = resolveCampaignScopedLftApi(curFeed, cId, fId, 300000, false);
 
                 const resolvedCounts = resolveCampaignFilterLeadCounts(targetCamp, {
                     cId, fId, fName, fCount, campLfApi, lftApi, directRegEntry, directInvRec, invMatch, invLastObsMs
@@ -14078,15 +16453,19 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 if (refs.topFilterDialer) setText(refs.topFilterDialer, DIALER);
                 const campaignUnavailableOrDegraded = Boolean((targetCamp && targetCamp.__unavailable) || state.outboundAuthRequired || state.authRequired || state.outboundTableMissing || state.tableMissing || (state.outboundState && state.outboundState !== "LIVE"));
                 const lftApiErr = curFeed.liveFilterApiError && (!fId || String(curFeed.liveFilterApiError.filterId || "") === String(fId)) ? curFeed.liveFilterApiError : null;
+                const lftReconStat = (lftApi && lftApi.reconciliation && lftApi.reconciliation.status) ? String(lftApi.reconciliation.status).toUpperCase() : "";
+                const isActivelyReconciling = Boolean(isTargetingCurrent && hasPhase1ApiCounts && !lftApiErr && lftReconStat === "PAGINATING");
                 state.lftHealthState = campaignUnavailableOrDegraded
                     ? "UNAVAILABLE"
                     : (isTargetingCurrent && hasFullCallLogSource
                         ? "VERIFIED"
-                        : (isTargetingCurrent && hasPhase1ApiCounts && !lftApiErr
-                            ? "PARTIAL"
-                            : (isTargetingCurrent
-                                ? "UNVERIFIED"
-                                : ((fName && fSource !== "DOM_UNAVAILABLE") ? "STALE" : (fName ? "UNVERIFIED" : "AWAITING")))));
+                        : (isActivelyReconciling
+                            ? "RECONCILING"
+                            : (isTargetingCurrent && hasPhase1ApiCounts && !lftApiErr
+                                ? "PARTIAL"
+                                : (isTargetingCurrent
+                                    ? "UNVERIFIED"
+                                    : ((fName && fSource !== "DOM_UNAVAILABLE") ? "STALE" : (fName ? "UNVERIFIED" : "AWAITING"))))));
                 state.lftHealthReason = lftApiErr && lftApiErr.message
                     ? lftApiErr.message
                     : (campaignUnavailableOrDegraded
@@ -14098,21 +16477,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 : "NO API PER-CALL LOG")));
                 if (refs.topFilterVerificationState) {
                     if (campaignUnavailableOrDegraded) {
-                        setText(refs.topFilterVerificationState, "TARGETING: UNAVAILABLE (CAMPAIGN FEED DEGRADED)");
+                        setText(refs.topFilterVerificationState, "CALL LOG: UNAVAILABLE (CAMPAIGN FEED DEGRADED)");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-stale");
                         refs.topFilterVerificationState.title = "Campaign unavailable or Campaign Status API degraded (401/Source Error); historical filter totals are not marked VERIFIED as live campaign targeting.";
                     } else if (isTargetingCurrent && hasFullCallLogSource) {
-                        setText(refs.topFilterVerificationState, "TARGETING: VERIFIED");
+                        setText(refs.topFilterVerificationState, "CALL LOG: VERIFIED");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-verified");
                         refs.topFilterVerificationState.title = "Verified from CallTools /api/calls/ (" + formatNumber(lftApi.dials) + " per-call records)";
                     } else if (isTargetingCurrent && hasPhase1ApiCounts && !hasFullCallLogSource) {
-                        setText(refs.topFilterVerificationState, "TARGETING: PARTIAL (COUNTS LIVE)");
+                        setText(refs.topFilterVerificationState, isActivelyReconciling ? "CALL LOG: RECONCILING (COUNTS LIVE)" : "CALL LOG: PARTIAL (COUNTS LIVE)");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-stale");
                         refs.topFilterVerificationState.title = "Today's activity counts (" + formatNumber(lftApi.dials) + " dials) are live from CallTools /api/calls/; full per-call pass pagination is in progress.";
                     } else if (isTargetingCurrent && !hasFullCallLogSource) {
                         const unvReason = lftApiErr && lftApiErr.httpStatus === 401
-                            ? "TARGETING: UNVERIFIED (/api/calls/ HTTP 401)"
-                            : "TARGETING: UNVERIFIED (NO API PER-CALL LOG)";
+                            ? "CALL LOG: UNVERIFIED (/api/calls/ HTTP 401)"
+                            : "CALL LOG: UNVERIFIED (NO API PER-CALL LOG)";
                         setText(refs.topFilterVerificationState, unvReason);
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-unverified");
                         refs.topFilterVerificationState.title = (lftApiErr && lftApiErr.message)
@@ -14120,13 +16499,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             : "Assigned filter & available leads are observed from CallTools; per-filter dial/connected performance is UNVERIFIED until complete /api/calls/ records are available (DOM-only data is never marked VERIFIED).";
                     } else if (fName && fSource !== "DOM_UNAVAILABLE") {
                         const ageStr = fTimeMs ? formatAge(Math.floor((Date.now() - fTimeMs)/1000)) + " ago" : "STALE";
-                        setText(refs.topFilterVerificationState, "TARGETING: STALE (" + ageStr + ")");
+                        setText(refs.topFilterVerificationState, "CALL LOG: STALE (" + ageStr + ")");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-stale");
                     } else if (fName) {
-                        setText(refs.topFilterVerificationState, "TARGETING: UNVERIFIED");
+                        setText(refs.topFilterVerificationState, "CALL LOG: UNVERIFIED");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-unverified");
                     } else {
-                        setText(refs.topFilterVerificationState, "TARGETING: AWAITING OBSERVATION");
+                        setText(refs.topFilterVerificationState, "CALL LOG: AWAITING OBSERVATION");
                         setClass(refs.topFilterVerificationState, "ct-lft-verify-badge is-unavailable");
                     }
                 }
@@ -14140,15 +16519,239 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     setText(refs.topFilterSource, "Source: " + sourceLabel);
                 }
 
+                // Canonical Running State & Tag Attribution (Shared Single Source of Truth across all LFT sections)
+                const canonicalRunState = !fName ? "Unassigned"
+                    : ((campLfApi && campLfApi.runningState) ? String(campLfApi.runningState)
+                    : (targetCamp.active === false ? "ASSIGNED — NOT RUNNING" : "UNVERIFIED"));
+                const tagMapAll = (curFeed.liveFilterTagActivityByCampaignFilterKey && typeof curFeed.liveFilterTagActivityByCampaignFilterKey === "object")
+                    ? curFeed.liveFilterTagActivityByCampaignFilterKey : null;
+                const cfKey = (cId && fId) ? (String(cId) + ":" + String(fId)) : "";
+                const tagAttr = (cfKey && tagMapAll && tagMapAll[cfKey]) ? tagMapAll[cfKey] : null;
+                const tagAttrFresh = Boolean(tagAttr && tagAttr.observedAt && (Date.now() - Number(tagAttr.observedAt)) <= 180000);
+
                 // 2. Card 1: Assigned Live Filter
                 if (refs.topFilterName) {
                     setText(refs.topFilterName, fName || "No filter assigned");
                     refs.topFilterName.title = fName || "";
                 }
                 if (refs.topFilterStatus) {
-                    const st = fName ? (targetCamp.active !== false ? "Running" : "Idle") : "Unassigned";
-                    setText(refs.topFilterStatus, st);
-                    setClass(refs.topFilterStatus, "ct-lft-status-pill " + (fName && targetCamp.active !== false ? "is-assigned" : "is-unassigned"));
+                    const isRun = canonicalRunState === "RUNNING — VERIFIED";
+                    setText(refs.topFilterStatus, canonicalRunState);
+                    setClass(refs.topFilterStatus, "ct-lft-status-pill " + (isRun ? "is-assigned" : "is-unassigned"));
+                    if (campLfApi && campLfApi.runningReason) refs.topFilterStatus.title = String(campLfApi.runningReason);
+                }
+
+                // Render Tag-Level Running Lists & Inventory Reconciliation inside .ct-lft-panel
+                const lftTagsMetaEl = refs.lftTagsMeta || (root && root.querySelector('[data-ref="lftTagsMeta"]'));
+                const lftTagsBodyEl = refs.lftTagsBody || (root && root.querySelector('[data-ref="lftTagsBody"]'));
+                if (lftTagsBodyEl) {
+                    const runStateLabel = canonicalRunState;
+                    const tzTotal = (campLfApi && campLfApi.ignoreTimeZoneCount !== null && campLfApi.ignoreTimeZoneCount !== undefined) ? formatNumber(campLfApi.ignoreTimeZoneCount) : (fTotalMatches !== null ? formatNumber(fTotalMatches) : "UNAVAILABLE");
+                    if (lftTagsMetaEl) {
+                        if (tagAttr && tagAttrFresh) {
+                            const ageSec = Math.max(0, Math.floor((Date.now() - Number(tagAttr.observedAt)) / 1000));
+                            setText(lftTagsMetaEl, "Campaign #" + (cId || "—") + " · Filter #" + (fId || "—") + " · " + runStateLabel + " · Active LPCs: " + tagAttr.resolvedActiveCalls + "/" + tagAttr.totalActiveCalls + " resolved · " + ageSec + "s ago");
+                        } else {
+                            setText(lftTagsMetaEl, "Campaign #" + (cId || "—") + " · Filter #" + (fId || "—") + " · " + runStateLabel + " · Tag Attribution: UNVERIFIED");
+                        }
+                    }
+
+                    const fmtTagTs = function (iso) {
+                        if (!iso) return "—";
+                        const ms = Date.parse(iso);
+                        if (!Number.isFinite(ms)) return "—";
+                        try {
+                            return new Date(ms).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET";
+                        } catch (_) { return String(iso); }
+                    };
+
+                    const rlState = (typeof state !== "undefined" && state.rlFilters) ? state.rlFilters : { search: "", sortKey: "activeCalls", sortDir: "desc", group: "all" };
+                    const rlSearchLow = String(rlState.search || "").trim().toLowerCase();
+                    const rlGroup = rlState.group || "all";
+                    const rlSortKey = rlState.sortKey || "activeCalls";
+                    const rlSortDir = rlState.sortDir === "asc" ? 1 : -1;
+                    const campStatusText = targetCamp && targetCamp.active === false ? "INACTIVE" : "ACTIVE";
+                    const obsTimeStr = tagAttr && tagAttr.observedAt ? fmtTagTs(new Date(Number(tagAttr.observedAt)).toISOString()) : "—";
+                    const freshText = tagAttr && tagAttrFresh ? "FRESH" : (tagAttr ? "STALE" : "UNAVAILABLE");
+                    const runBadgeCls = runStateLabel === "RUNNING — VERIFIED" ? "is-verified" : ((runStateLabel === "ERROR" || runStateLabel === "ASSIGNED — NOT RUNNING") ? "is-danger" : "is-warn");
+
+                    const contextBarHtml =
+                        '<div class="ct-rl-context-bar">' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Campaign</span><strong class="ct-rl-ctx-val">#' + escapeHtml(cId || "—") + ' ' + escapeHtml(cName) + '</strong></div>' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Assigned Filter</span><strong class="ct-rl-ctx-val">' + (fId ? ('#' + escapeHtml(fId) + ' ') : '') + escapeHtml(fName || "None") + '</strong></div>' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Campaign Status</span><strong class="ct-rl-ctx-val"><span class="ct-rl-badge ' + (campStatusText === "ACTIVE" ? "is-verified" : "is-neutral") + '">' + escapeHtml(campStatusText) + '</span></strong></div>' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Filter Execution</span><strong class="ct-rl-ctx-val"><span class="ct-rl-badge ' + runBadgeCls + '">' + escapeHtml(runStateLabel) + '</span></strong></div>' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Reporting Period / TZ</span><strong class="ct-rl-ctx-val">Today · America/New_York</strong></div>' +
+                        '<div class="ct-rl-ctx-item"><span class="ct-rl-ctx-lbl">Last Observation</span><strong class="ct-rl-ctx-val">' + escapeHtml(obsTimeStr) + ' (' + escapeHtml(freshText) + ')</strong></div>' +
+                        '</div>';
+
+                    const writeLftTagsHtml = (typeof setHtmlIfChanged === "function")
+                        ? setHtmlIfChanged
+                        : function (el, h) { if (el && el._ctLastHtml !== h) { el._ctLastHtml = h; el.innerHTML = h; } };
+                    if (!tagAttr || !tagAttrFresh) {
+                        writeLftTagsHtml(lftTagsBodyEl,
+                            '<div class="ct-rl-shell">' +
+                            contextBarHtml +
+                            '<div class="ct-rl-warn-banner">UNVERIFIED — Fresh tag-level contact attribution from /api/livephonecalls/ + /api/contacts/ is not yet available (Filter Callable: ' + (fAvailContacts !== null ? formatNumber(fAvailContacts) : 'UNAVAILABLE') + ' · TZ-Ignored: ' + tzTotal + ').</div>' +
+                            '</div>');
+                    } else {
+                        const targetTags = Array.isArray(tagAttr.targetTags) ? tagAttr.targetTags : [];
+                        const removedTags = Array.isArray(tagAttr.removedTags) ? tagAttr.removedTags : [];
+                        const excludeTags = Array.isArray(tagAttr.excludeTags) ? tagAttr.excludeTags : [];
+                        const totActive = Number(tagAttr.totalActiveCalls || 0);
+                        const fvCalls = Number(tagAttr.filterVerifiedCalls !== undefined ? tagAttr.filterVerifiedCalls : (runStateLabel === "RUNNING — VERIFIED" ? (tagAttr.resolvedActiveCalls || 0) : 0));
+                        const cmCalls = Number(tagAttr.resolvedActiveCalls || 0);
+                        const caCalls = Number(tagAttr.campaignAssociatedCalls !== undefined ? tagAttr.campaignAssociatedCalls : (runStateLabel !== "RUNNING — VERIFIED" ? cmCalls : 0));
+                        const unvCalls = Number(tagAttr.unresolvedActiveCalls || 0);
+                        const attrCovPct = totActive > 0 ? ((fvCalls / totActive) * 100).toFixed(1) + "%" : "—";
+                        const f2cAttr = tagAttr.filterToCallAttributionStatus || (runStateLabel === "RUNNING — VERIFIED" && cmCalls > 0 ? "VERIFIED" : "UNVERIFIED");
+
+                        const filterAndSort = function (arr) {
+                            const filtered = arr.filter(function (t) {
+                                if (!t) return false;
+                                if (!rlSearchLow) return true;
+                                return String(t.tagId || "").toLowerCase().includes(rlSearchLow) || String(t.tagName || "").toLowerCase().includes(rlSearchLow);
+                            });
+                            filtered.sort(function (a, b) {
+                                const getV = function (x) {
+                                    if (rlSortKey === "accountContacts") return Number(x.totalTagContacts || 0);
+                                    if (rlSortKey === "dials") return Number(x.dialsToday || 0);
+                                    if (rlSortKey === "connections") return Number(x.humanConnections || 0);
+                                    if (rlSortKey === "sales") return Number(x.sales || 0);
+                                    return Number(x.activeCalls || 0);
+                                };
+                                const diff = getV(a) - getV(b);
+                                if (diff !== 0) return diff * rlSortDir;
+                                return String(a.tagId || "").localeCompare(String(b.tagId || ""));
+                            });
+                            return filtered;
+                        };
+
+                        const activeDialingTags = filterAndSort(targetTags.filter(t => t && t.status === "ACTIVE — VERIFIED"));
+                        const campAssocTags = filterAndSort(targetTags.filter(t => t && t.status === "CAMPAIGN-ASSOCIATED (FILTER UNVERIFIED)"));
+                        const recentlyDialedTags = filterAndSort(targetTags.filter(t => t && t.status === "RECENTLY DIALED"));
+                        const inactiveTags = filterAndSort(targetTags.filter(t => t && t.status !== "ACTIVE — VERIFIED" && t.status !== "CAMPAIGN-ASSOCIATED (FILTER UNVERIFIED)" && t.status !== "RECENTLY DIALED"));
+                        const exclFiltered = filterAndSort(excludeTags);
+                        const remFiltered = filterAndSort(removedTags);
+                        const allTargetsFiltered = filterAndSort(targetTags);
+
+                        const kpiGridHtml =
+                            '<div class="ct-rl-kpi-grid">' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Active Live Calls</span><strong class="ct-rl-kpi-val">' + formatNumber(totActive) + '</strong><span class="ct-rl-kpi-sub">Campaign #' + escapeHtml(cId || "—") + ' (/api/livephonecalls/)</span></div>' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Filter-Verified Calls</span><strong class="ct-rl-kpi-val" style="color:' + (fvCalls > 0 ? '#4ade80' : '#fbbf24') + ';">' + formatNumber(fvCalls) + '</strong><span class="ct-rl-kpi-sub">' + (fvCalls === 0 ? '0 proven from running filter' : 'Proven running-filter origin') + '</span></div>' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Contact-Matched Calls</span><strong class="ct-rl-kpi-val">' + formatNumber(cmCalls) + ' / ' + formatNumber(totActive) + '</strong><span class="ct-rl-kpi-sub">Contact tags resolved (/api/contacts/)</span></div>' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Campaign-Associated</span><strong class="ct-rl-kpi-val" style="color:#fbbf24;">' + formatNumber(caCalls) + '</strong><span class="ct-rl-kpi-sub">Matched tag, filter unverified</span></div>' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Unresolved Calls</span><strong class="ct-rl-kpi-val" style="color:' + (unvCalls > 0 ? '#f87171' : '#cbd5e1') + ';">' + formatNumber(unvCalls) + '</strong><span class="ct-rl-kpi-sub">Contact lookup incomplete</span></div>' +
+                            '<div class="ct-rl-kpi-card"><span class="ct-rl-kpi-lbl">Attribution Coverage %</span><strong class="ct-rl-kpi-val">' + escapeHtml(attrCovPct) + '</strong><span class="ct-rl-kpi-sub">Formula: ' + formatNumber(fvCalls) + ' / ' + formatNumber(totActive) + ' filter-verified</span></div>' +
+                            '</div>';
+
+                        const controlsBarHtml =
+                            '<div class="ct-rl-controls-bar">' +
+                            '<input type="search" data-rl-filter="search" value="' + escapeHtml(rlState.search || "") + '" placeholder="Search by List ID or exact name…" style="min-width:220px;flex:1 1 220px;">' +
+                            '<select data-rl-filter="group"><option value="all"' + (rlGroup === "all" ? " selected" : "") + '>All Sections</option><option value="supplying"' + (rlGroup === "supplying" ? " selected" : "") + '>Currently Supplying</option><option value="camp-assoc"' + (rlGroup === "camp-assoc" ? " selected" : "") + '>Campaign-Associated</option><option value="recent"' + (rlGroup === "recent" ? " selected" : "") + '>Recently Dialed</option><option value="inactive"' + (rlGroup === "inactive" ? " selected" : "") + '>Configured Inactive</option><option value="excluded"' + (rlGroup === "excluded" ? " selected" : "") + '>Excluded Lists</option><option value="removed"' + (rlGroup === "removed" ? " selected" : "") + '>Removed Lists</option></select>' +
+                            '<select data-rl-filter="sortKey"><option value="activeCalls"' + (rlSortKey === "activeCalls" ? " selected" : "") + '>Sort: Active Calls</option><option value="accountContacts"' + (rlSortKey === "accountContacts" ? " selected" : "") + '>Sort: Account Contacts</option><option value="dials"' + (rlSortKey === "dials" ? " selected" : "") + '>Sort: Dials</option><option value="connections"' + (rlSortKey === "connections" ? " selected" : "") + '>Sort: Human Conn.</option><option value="sales"' + (rlSortKey === "sales" ? " selected" : "") + '>Sort: Verified Sales</option></select>' +
+                            '<button type="button" class="ct-btn ct-btn-text" data-rl-action="sort-dir">' + (rlState.sortDir === "asc" ? "↑ Asc" : "↓ Desc") + '</button>' +
+                            '<button type="button" class="ct-btn ct-btn-primary" data-rl-action="export-csv">Export List CSV</button>' +
+                            '</div>';
+
+                        const f2cWarnHtml = f2cAttr === "UNVERIFIED"
+                            ? '<div class="ct-rl-warn-banner">FILTER-TO-CALL ATTRIBUTION: UNVERIFIED — Running filter state is <strong>' + escapeHtml(runStateLabel) + '</strong>. Contact resolution (' + cmCalls + '/' + totActive + ') proves contact tag membership only, not running-filter origin.</div>'
+                            : '';
+
+                        const fmtNumOr = (v, fb) => (v !== null && v !== undefined) ? formatNumber(v) : (fb || "UNAVAILABLE");
+                        const supplyingHtml = (rlGroup === "all" || rlGroup === "supplying") ? (
+                            '<div class="ct-rl-section">' +
+                            '<div class="ct-rl-section-head"><div><div class="ct-rl-section-title">C. Currently Supplying Lists (Filter-Verified)</div><div class="ct-rl-section-sub">Only lists with Level-4 FILTER-VERIFIED active calls appear here (' + activeDialingTags.length + ' lists)</div></div><span class="ct-rl-badge ' + (activeDialingTags.length > 0 ? "is-verified" : "is-neutral") + '">' + activeDialingTags.length + ' Verified Supplying</span></div>' +
+                            (activeDialingTags.length > 0
+                                ? '<div class="ct-rl-table-wrap"><table class="ct-rl-table"><thead><tr><th>List ID</th><th>Exact List Name</th><th>Role</th><th class="is-num">Active Calls</th><th class="is-num">Unique Dialed</th><th class="is-num">Dials</th><th class="is-num">Human Conn.</th><th class="is-num">Conn. Rate</th><th class="is-num">Verified Sales</th><th>Last Activity</th><th>Attribution Confidence</th></tr></thead><tbody>' +
+                                  activeDialingTags.map(t => '<tr><td><code>#' + escapeHtml(t.tagId) + '</code></td><td>' + escapeHtml(t.tagName) + '</td><td>' + escapeHtml(t.role) + '</td><td class="is-num"><strong>' + fmtNumOr(t.activeCalls, "UNVERIFIED") + '</strong></td><td class="is-num">' + fmtNumOr(t.uniqueContactsDialed, "UNVERIFIED") + '</td><td class="is-num">' + fmtNumOr(t.dialsToday, "UNVERIFIED") + '</td><td class="is-num">' + fmtNumOr(t.humanConnections, "UNVERIFIED") + '</td><td class="is-num">UNVERIFIED</td><td class="is-num">' + fmtNumOr(t.sales, "UNVERIFIED") + '</td><td>' + escapeHtml(fmtTagTs(t.lastActivityIso)) + '</td><td><span class="ct-rl-badge is-verified">' + escapeHtml(t.status) + '</span></td></tr>').join("") +
+                                  '</tbody></table></div>'
+                                : '<div class="ct-rl-empty-state"><strong>0 Filter-Verified Supplying Lists.</strong> Running filter state is <em>' + escapeHtml(runStateLabel) + '</em>. Campaign-associated lists are isolated in Section D below and are never promoted to Currently Supplying without filter-origin proof.</div>') +
+                            '</div>'
+                        ) : "";
+
+                        const campAssocHtml = (rlGroup === "all" || rlGroup === "camp-assoc") ? (
+                            '<div class="ct-rl-section">' +
+                            '<div class="ct-rl-section-head"><div><div class="ct-rl-section-title">D. Campaign-Associated — Filter Unverified</div><div class="ct-rl-section-sub">Contacts matched to campaign live calls, but running filter origin is unverified (' + campAssocTags.length + ' lists)</div></div><span class="ct-rl-badge is-warn">' + campAssocTags.length + ' Filter Unverified</span></div>' +
+                            (campAssocTags.length > 0
+                                ? '<div class="ct-rl-table-wrap"><table class="ct-rl-table"><thead><tr><th>List ID &amp; Name</th><th>Role</th><th class="is-num">Account Contacts</th><th class="is-num">Callable in Filter</th><th class="is-num">Active Calls</th><th>Contact Evidence</th><th>Filter Evidence</th><th>Last Activity</th><th>Missing Evidence</th></tr></thead><tbody>' +
+                                  campAssocTags.map(t => '<tr><td><code>#' + escapeHtml(t.tagId) + '</code> ' + escapeHtml(t.tagName) + '</td><td>' + escapeHtml(t.role) + '</td><td class="is-num">' + fmtNumOr(t.totalTagContacts, "UNAVAILABLE") + '</td><td class="is-num">UNAVAILABLE</td><td class="is-num"><strong>' + fmtNumOr(t.activeCalls, "0") + '</strong></td><td><span class="ct-rl-badge is-neutral">CONTACT-MATCHED</span></td><td><span class="ct-rl-badge is-warn">UNVERIFIED</span></td><td>' + escapeHtml(fmtTagTs(t.lastActivityIso)) + '</td><td>Running filter state: ' + escapeHtml(runStateLabel) + '</td></tr>').join("") +
+                                  '</tbody></table></div>'
+                                : '<div class="ct-rl-empty-state">No campaign-associated filter-unverified lists in the current snapshot.</div>') +
+                            '</div>'
+                        ) : "";
+
+                        const invPerfHtml = (rlGroup === "all") ? (
+                            '<div class="ct-rl-section">' +
+                            '<div class="ct-rl-section-head"><div><div class="ct-rl-section-title">E. List Inventory &amp; Performance</div><div class="ct-rl-section-sub">Account-wide contacts (/api/tags/) vs filter-callable &amp; list performance (' + allTargetsFiltered.length + ' configured target lists)</div></div><span class="ct-rl-badge is-neutral">' + escapeHtml(freshText) + '</span></div>' +
+                            '<div class="ct-rl-table-wrap"><table class="ct-rl-table"><thead><tr><th>List ID &amp; Name</th><th class="is-num">Account Contacts</th><th class="is-num">Callable in Filter</th><th class="is-num">Active Calls</th><th class="is-num">Unique Dialed</th><th class="is-num">Dials</th><th class="is-num">Human Conn.</th><th class="is-num">Conn. Rate</th><th class="is-num">Verified Sales</th><th>Depletion</th><th>Last Activity</th><th>Freshness</th></tr></thead><tbody>' +
+                            (allTargetsFiltered.length > 0
+                                ? allTargetsFiltered.slice(0, 25).map(t => '<tr><td><code>#' + escapeHtml(t.tagId) + '</code> ' + escapeHtml(t.tagName) + '</td><td class="is-num">' + fmtNumOr(t.totalTagContacts, "UNAVAILABLE") + '</td><td class="is-num">UNAVAILABLE</td><td class="is-num">' + fmtNumOr(t.activeCalls, "UNVERIFIED") + '</td><td class="is-num">' + fmtNumOr(t.uniqueContactsDialed, "UNVERIFIED") + '</td><td class="is-num">' + fmtNumOr(t.dialsToday, "UNVERIFIED") + '</td><td class="is-num">' + fmtNumOr(t.humanConnections, "UNVERIFIED") + '</td><td class="is-num">UNVERIFIED</td><td class="is-num">' + fmtNumOr(t.sales, "UNVERIFIED") + '</td><td>UNAVAILABLE</td><td>' + escapeHtml(fmtTagTs(t.lastActivityIso)) + '</td><td>' + escapeHtml(freshText) + '</td></tr>').join("")
+                                : '<tr><td colspan="12" style="text-align:center;color:#94a3b8;">No target lists match the current search filter.</td></tr>') +
+                            '</tbody></table></div></div>'
+                        ) : "";
+
+                        const renderMiniListPanel = function (secTitle, rows, emptyMsg, badgeCls, showWhenGroup) {
+                            if (rlGroup !== "all" && rlGroup !== showWhenGroup) return "";
+                            return '<div class="ct-rl-section">' +
+                                '<div class="ct-rl-section-head"><div><div class="ct-rl-section-title">' + escapeHtml(secTitle) + '</div></div><span class="ct-rl-badge ' + badgeCls + '">' + rows.length + '</span></div>' +
+                                (rows.length > 0
+                                    ? '<div class="ct-rl-table-wrap"><table class="ct-rl-table"><thead><tr><th>List ID &amp; Name</th><th class="is-num">Account Contacts</th><th>Last Activity</th><th>Status</th></tr></thead><tbody>' +
+                                      rows.slice(0, 20).map(t => '<tr><td><code>#' + escapeHtml(t.tagId) + '</code> ' + escapeHtml(t.tagName) + '</td><td class="is-num">' + fmtNumOr(t.totalTagContacts, "UNAVAILABLE") + '</td><td>' + escapeHtml(fmtTagTs(t.lastActivityIso)) + '</td><td><span class="ct-rl-badge ' + badgeCls + '">' + escapeHtml(t.status) + '</span></td></tr>').join("") +
+                                      '</tbody></table></div>'
+                                    : '<div class="ct-rl-empty-state">' + escapeHtml(emptyMsg) + '</div>') +
+                                '</div>';
+                        };
+
+                        const configuredSectionsHtml =
+                            '<div class="ct-rl-grid-2">' +
+                            renderMiniListPanel("F1. Recently Dialed Lists", recentlyDialedTags, "No recently dialed lists observed in the current window.", "is-neutral", "recent") +
+                            renderMiniListPanel("F2. Configured but Inactive Lists", inactiveTags, "No configured inactive lists match the current filter.", "is-neutral", "inactive") +
+                            renderMiniListPanel("F3. Excluded Lists", exclFiltered, "No excluded tags configured on this Live Filter.", "is-danger", "excluded") +
+                            renderMiniListPanel("F4. Removed Lists", remFiltered, "No target tags removed from this Live Filter in the current session.", "is-warn", "removed") +
+                            '</div>';
+
+                        const topMatchedChips = [...activeDialingTags, ...campAssocTags, ...recentlyDialedTags, ...remFiltered].slice(0, 8).map(function (t) {
+                            const isFv = t.status === "ACTIVE — VERIFIED";
+                            const isRem = String(t.status || "").includes("REMOVED");
+                            const cls = isFv ? "is-verified" : (isRem ? "is-danger" : "is-warn");
+                            return '<span class="ct-rl-badge ' + cls + '" title="' + escapeHtml(t.tagName) + '">#' + escapeHtml(t.tagId) + ' · ' + formatNumber(t.activeCalls || 0) + ' · ' + escapeHtml(t.status || (isFv ? 'ACTIVE — VERIFIED' : 'UNVERIFIED')) + '</span>';
+                        }).join(" ");
+                        const exclChipsHtml = exclFiltered.slice(0, 4).map(function (t) {
+                            return '<span class="ct-rl-badge is-danger">EXCL #' + escapeHtml(t.tagId) + ' ' + escapeHtml(t.tagName) + '</span>';
+                        }).join(" ");
+
+                        const reportActionsHtml =
+                            '<div class="ct-rl-controls-bar" style="justify-content:space-between;align-items:center;">' +
+                            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                            '<span style="font-size:11.5px;color:#94a3b8;font-weight:700;">Configured: ' + targetTags.length + ' Target · ' + excludeTags.length + ' Exclude · ' + removedTags.length + ' Removed</span>' +
+                            (topMatchedChips ? ('<span style="color:#475569;">|</span> ' + topMatchedChips) : '') +
+                            (exclChipsHtml ? (' ' + exclChipsHtml) : '') +
+                            '</div>' +
+                            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                            '<button type="button" class="ct-btn ct-btn-primary" data-rl-open-report="tag-inventory">VIEW LIST INTELLIGENCE</button>' +
+                            '<button type="button" class="ct-btn ct-btn-text" data-rl-open-report="filter-performance">OPEN FILTER PERFORMANCE</button>' +
+                            '<button type="button" class="ct-btn ct-btn-text" data-rl-open-report="lft-attribution">VIEW ATTRIBUTION REPORT</button>' +
+                            '</div>' +
+                            '</div>';
+
+                        const sourceFooterHtml =
+                            '<details class="ct-provenance-details ct-lft-tags-footer-details">' +
+                            '<summary class="ct-provenance-summary"><span>Authoritative Sources &amp; Attribution Reconciliation</span><span class="ct-provenance-pill">Filter-Ver: ' + fvCalls + ' · Camp-Assoc: ' + caCalls + ' · Unres: ' + unvCalls + '</span></summary>' +
+                            '<div class="ct-provenance-body">' +
+                            '<div class="ct-prov-row"><strong>Authoritative Sources:</strong> /api/campaigns/' + escapeHtml(cId) + '/ · /api/livefilters/' + escapeHtml(fId) + '/ · /api/tags/ · /api/livephonecalls/ · /api/calls/ · /api/contacts/&lt;id&gt;/</div>' +
+                            '<div class="ct-prov-row"><strong>Attribution Reconciliation:</strong> Active: ' + totActive + ' · Filter-Verified: ' + fvCalls + ' · Campaign-Associated: ' + caCalls + ' · Unresolved: ' + unvCalls + ' · Multi-tag overlaps: ' + tagAttr.multiTagOverlapCount + ' · Exclude conflicts: ' + tagAttr.excludeConflictCount + ' · Per-tag callable: UNAVAILABLE · Per-tag dials/sales: UNVERIFIED</div>' +
+                            '</div></details>';
+
+                        writeLftTagsHtml(lftTagsBodyEl,
+                            '<div class="ct-rl-shell">' +
+                            contextBarHtml +
+                            kpiGridHtml +
+                            f2cWarnHtml +
+                            reportActionsHtml +
+                            sourceFooterHtml +
+                            '</div>');
+                    }
                 }
                 if (refs.topFilterId) {
                     const cidDisplay = cId ? "#" + cId : "Unavailable";
@@ -14160,16 +16763,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     setClass(refs.topFilterBadge, "ct-tlf-badge " + (fName ? "is-assigned" : "is-unavailable"));
                 }
 
-                // 3. Slots 01-06 & Today's Filter Summary (Filter-Specific Attribution; Connected = Total Connected Calls)
-                const invDials = lftApi ? Number(lftApi.dials) : ((invMatch && invMatch.dialsToday !== null && invMatch.dialsToday !== undefined) ? Number(invMatch.dialsToday) : null);
-                const invHuman = lftApi ? Number(lftApi.humanConnects) : ((invMatch && invMatch.humanConnectsToday !== null && invMatch.humanConnectsToday !== undefined) ? Number(invMatch.humanConnectsToday) : null);
-                const invMachine = lftApi && lftApi.machineConnects !== undefined && lftApi.machineConnects !== null ? Number(lftApi.machineConnects) : ((invMatch && invMatch.machineConnectsToday !== null && invMatch.machineConnectsToday !== undefined) ? Number(invMatch.machineConnectsToday) : null);
-                const invConn = lftApi ? Number(lftApi.connectedTotal) : ((invMatch && invMatch.totalConnectedToday !== null && invMatch.totalConnectedToday !== undefined) ? Number(invMatch.totalConnectedToday) : invHuman);
-                const invAban = lftApi ? Number(lftApi.abandoned) : ((invMatch && invMatch.abandonedToday !== null && invMatch.abandonedToday !== undefined) ? Number(invMatch.abandonedToday) : null);
+                // 3. Slots 01-06 & Today's Filter Summary (Canonical Metric & Reconciliation Layer)
+                const actRecon = (window.CT && typeof window.CT.reconcileLftActivityMetrics === "function")
+                    ? window.CT.reconcileLftActivityMetrics(lftApi, invMatch, Date.now())
+                    : { available: hasPhase1ApiCounts, hasFullCallLog: hasFullCallLogSource, hasPhase1Counts: hasPhase1ApiCounts, dials: lftApi ? Number(lftApi.dials) : null, humanConnects: lftApi ? Number(lftApi.humanConnects) : null, machineConnects: lftApi && lftApi.machineConnects != null ? Number(lftApi.machineConnects) : null, abandoned: lftApi ? Number(lftApi.abandoned) : null, otherNoTalk: null, unknownOutcomes: null, residualOther: null, connectedTotal: lftApi ? Number(lftApi.connectedTotal) : null, humanConnectRate: null, machineRate: null, abandonmentRate: null, reconciled: false, reconStatus: "UNKNOWN", warnings: [] };
+                const invDials = actRecon.dials;
+                const invHuman = actRecon.humanConnects;
+                const invMachine = actRecon.machineConnects;
+                const invConn = actRecon.connectedTotal;
+                const invAban = actRecon.abandoned;
                 const invConnPct = (invDials !== null && invDials > 0 && invHuman !== null) ? ((invHuman / invDials) * 100).toFixed(2) + "%" : "—";
-                const invMachPct = (invDials !== null && invDials > 0 && invMachine !== null) ? ((invMachine / invDials) * 100).toFixed(2) + "%" : "—";
-                const invAbanObj = (invAban !== null && invHuman !== null) ? computeOutboundAbandonment(invAban, invHuman) : null;
-                const invAbanPct = (invAbanObj && invAbanObj.rate !== null && Number.isFinite(invAbanObj.rate)) ? (invAbanObj.rate.toFixed(2) + "%") : (invAban === 0 ? "0.00%" : "—");
+                const invMachPct = actRecon.machineRate !== null ? (actRecon.machineRate.toFixed(2) + "%") : "—";
+                const invAbanPct = actRecon.abandonmentRate !== null ? (actRecon.abandonmentRate.toFixed(2) + "%") : (invAban === 0 ? "0.00%" : "—");
                 const invEps = (lftApi && Array.isArray(lftApi.passes))
                     ? lftApi.passes.map(function (p) { return { attributedDials: p.dials, attributedHuman: p.humanConnects, attributedMachine: p.machineConnects, attributedTotalConnected: p.totalConnected, hasCounterAnomaly: false }; })
                     : ((invMatch && Array.isArray(invMatch.episodes)) ? invMatch.episodes : []);
@@ -14198,49 +16803,226 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 if (refs.lft02ConnRate) setText(refs.lft02ConnRate, hasPhase1ApiCounts ? invConnPct : "UNVERIFIED");
                 if (refs.lft02Abandoned) setText(refs.lft02Abandoned, hasPhase1ApiCounts && invAban !== null ? formatNumber(invAban) : "UNVERIFIED");
                 if (refs.lft02AbanRate) setText(refs.lft02AbanRate, hasPhase1ApiCounts ? invAbanPct : "UNVERIFIED");
+                const lft02OtherEl = refs.lft02Other || (root && root.querySelector('[data-ref="lft02Other"]'));
+                const lft02ReconEl = refs.lft02Recon || (root && root.querySelector('[data-ref="lft02Recon"]'));
+                if (lft02OtherEl) {
+                    if (!hasPhase1ApiCounts) {
+                        setText(lft02OtherEl, "UNVERIFIED");
+                    } else if (actRecon.otherNoTalk !== null) {
+                        const unkTxt = (actRecon.unknownOutcomes && actRecon.unknownOutcomes > 0) ? (" + " + formatNumber(actRecon.unknownOutcomes) + " unclass.") : "";
+                        setText(lft02OtherEl, formatNumber(actRecon.otherNoTalk) + unkTxt);
+                    } else if (actRecon.residualOther !== null) {
+                        setText(lft02OtherEl, formatNumber(actRecon.residualOther) + " (residual)");
+                    } else {
+                        setText(lft02OtherEl, "—");
+                    }
+                }
+                if (lft02ReconEl) {
+                    if (!hasPhase1ApiCounts) {
+                        setText(lft02ReconEl, "UNVERIFIED");
+                    } else if (actRecon.accountedTotal !== null && invDials !== null) {
+                        const okRecon = actRecon.reconciliationDelta === 0;
+                        setText(lft02ReconEl, (okRecon ? "MATCHED " : "DELTA ") + formatNumber(actRecon.accountedTotal) + " / " + formatNumber(invDials));
+                        lft02ReconEl.style.color = okRecon ? "#4ade80" : "#fbbf24";
+                    } else {
+                        setText(lft02ReconEl, "—");
+                    }
+                }
 
                 // Slot 03: Filter-Specific Sales from Canonical Current-Day Sales Ledger
                 const sSum = state.salesSummary || (intelligenceEngine && intelligenceEngine.getSalesIntelligenceSummary ? intelligenceEngine.getSalesIntelligenceSummary(Date.now()) : null);
-                const normFilterCmp = function (nm) {
-                    return String(nm || "").replace(/\s*\([0-9]{2,6}\)\s*/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
-                };
-                const normFilterLow = fName ? normFilterCmp(fName) : "";
-                const fidStr = fId ? String(fId).trim() : "";
-                const matchesFilterSale = function (rec) {
-                    if (!rec || rec.larSlotOnly) return false;
-                    const sFid = String(rec.liveFilterId || "").trim();
-                    const sFnameRaw = String(rec.liveFilterName || rec.liveFilter || "").trim();
-                    if (sFnameRaw.toLowerCase().includes("unattributed")) return false;
-                    if (fidStr && sFid && sFid === fidStr) return true;
-                    const sFnameNorm = normFilterCmp(sFnameRaw);
-                    if (normFilterLow && sFnameNorm && sFnameNorm === normFilterLow) return true;
-                    return false;
-                };
-                const rawSaleRecs = (sSum && Array.isArray(sSum.allCandidates)) ? sSum.allCandidates.filter(matchesFilterSale) : [];
-                const verSaleRecs = (sSum && Array.isArray(sSum.eligibleSales)) ? sSum.eligibleSales.filter(matchesFilterSale) : [];
-                const fTotalSale = rawSaleRecs.length;
-                const fVerSale = verSaleRecs.length;
-                const fVerRate = fTotalSale > 0 ? (((fVerSale / fTotalSale) * 100).toFixed(2) + "%") : "—";
-                const heldCntSlot03 = rawSaleRecs.filter(r => r && (r.eligibilityDecision === "HOLD" || r.verificationStatus === "HOLD" || r.status === "HELD")).length;
-                const exclCntSlot03 = rawSaleRecs.filter(r => r && (r.eligibilityDecision === "EXCLUDE" || r.verificationStatus === "EXCLUDED" || r.verificationStatus === "NOT_ELIGIBLE")).length;
+                const salesRecon = (window.CT && typeof window.CT.reconcileLftSalesMetrics === "function")
+                    ? window.CT.reconcileLftSalesMetrics(sSum, cId, fId, fName)
+                    : { available: Boolean(sSum), filterTotalSale: 0, filterVerified: 0, filterHeld: 0, filterNotEligible: 0, verificationRate: null, otherFilterSales: 0, inboundSales: 0, unattributedSales: 0, excludedFromFilterTotal: 0, reconciled: true, rawSaleRecs: [], verSaleRecs: [], warnings: [] };
+                const rawSaleRecs = salesRecon.rawSaleRecs || [];
+                const verSaleRecs = salesRecon.verSaleRecs || [];
+                const fTotalSale = salesRecon.available ? salesRecon.filterTotalSale : 0;
+                const fVerSale = salesRecon.available ? salesRecon.filterVerified : 0;
+                const fVerRate = salesRecon.verificationRate !== null ? (salesRecon.verificationRate.toFixed(2) + "%") : "—";
+                const heldCntSlot03 = salesRecon.available ? salesRecon.filterHeld : 0;
+                const exclCntSlot03 = salesRecon.available ? salesRecon.filterNotEligible : 0;
                 const lft03HeldEl = refs.lft03Held || (root && root.querySelector('[data-ref="lft03Held"]'));
                 const lft03NotEligEl = refs.lft03NotEligible || (root && root.querySelector('[data-ref="lft03NotEligible"]'));
-                if (lft03HeldEl) setText(lft03HeldEl, formatNumber(heldCntSlot03));
-                if (lft03NotEligEl) setText(lft03NotEligEl, formatNumber(exclCntSlot03));
-                if (refs.lft03TotalSale) setText(refs.lft03TotalSale, formatNumber(fTotalSale));
-                if (refs.lft03VerifiedSales) setText(refs.lft03VerifiedSales, formatNumber(fVerSale));
-                if (refs.lft03VerRate) setText(refs.lft03VerRate, fVerRate);
+                if (lft03HeldEl) setText(lft03HeldEl, salesRecon.available ? formatNumber(heldCntSlot03) : "UNVERIFIED");
+                if (lft03NotEligEl) setText(lft03NotEligEl, salesRecon.available ? formatNumber(exclCntSlot03) : "UNVERIFIED");
+                if (refs.lft03TotalSale) setText(refs.lft03TotalSale, salesRecon.available ? formatNumber(fTotalSale) : "UNVERIFIED");
+                if (refs.lft03VerifiedSales) setText(refs.lft03VerifiedSales, salesRecon.available ? formatNumber(fVerSale) : "UNVERIFIED");
+                if (refs.lft03VerRate) setText(refs.lft03VerRate, salesRecon.available ? fVerRate : "—");
                 if (refs.lft03TrendNote) {
-                    const globalSalesCount = sSum ? Number(sSum.totalRawSaleDispositions || (Array.isArray(sSum.allCandidates) ? sSum.allCandidates.filter(r => r && !r.larSlotOnly).length : 0) || 0) : 0;
-                    const exclOther = Math.max(0, globalSalesCount - fTotalSale);
-                    if (fTotalSale > 0) {
-                        const heldCnt = rawSaleRecs.filter(r => r.eligibilityDecision === "HOLD").length;
-                        const exclCnt = rawSaleRecs.filter(r => r.eligibilityDecision === "EXCLUDE").length;
-                        setText(refs.lft03TrendNote, "Filter-attributed: " + fVerSale + " Verified · " + heldCnt + " Held · " + exclCnt + " Not Elig.");
-                    } else if (exclOther > 0) {
-                        setText(refs.lft03TrendNote, exclOther + " unattributed/other-filter SALE excluded");
+                    if (!salesRecon.available) {
+                        setText(refs.lft03TrendNote, "UNVERIFIED — Sales ledger unavailable");
+                    } else if (fTotalSale > 0 || salesRecon.excludedFromFilterTotal > 0) {
+                        const parts = [];
+                        if (fTotalSale > 0) parts.push("Filter: " + fVerSale + " Ver · " + heldCntSlot03 + " Held · " + exclCntSlot03 + " Not Elig");
+                        if (salesRecon.otherFilterSales > 0) parts.push(salesRecon.otherFilterSales + " other-filter");
+                        if (salesRecon.inboundSales > 0) parts.push(salesRecon.inboundSales + " inbound");
+                        if (salesRecon.unattributedSales > 0) parts.push(salesRecon.unattributedSales + " unattributed");
+                        setText(refs.lft03TrendNote, parts.join(" · "));
                     } else {
-                        setText(refs.lft03TrendNote, "Historical series: Unavailable");
+                        setText(refs.lft03TrendNote, "0 SALE records today (Campaign/Filter reconciled)");
+                    }
+                }
+
+                // Primary Executive Overview Strip & Data Quality Warning Banner (Canonical Model)
+                const canonicalModel = (window.CT && typeof window.CT.buildCanonicalCampaignMetricModel === "function")
+                    ? window.CT.buildCanonicalCampaignMetricModel({
+                        nowMs: Date.now(),
+                        campaignId: cId,
+                        campaignName: cName,
+                        filterId: fId,
+                        filterName: fName,
+                        campaign: targetCamp,
+                        campLfApi: campLfApi,
+                        actRecon: actRecon,
+                        salesRecon: salesRecon,
+                        tagAttr: tagAttr,
+                        filterCallableLeads: fAvailContacts,
+                        filterIgnoreTzCount: (campLfApi && campLfApi.ignoreTimeZoneCount !== null && campLfApi.ignoreTimeZoneCount !== undefined) ? campLfApi.ignoreTimeZoneCount : fTotalMatches,
+                        filterInventoryObservedAt: fTimeMs,
+                        filterInventorySource: resolvedCounts.sourceLabel
+                    })
+                    : null;
+                state.canonicalCampaignMetrics = canonicalModel;
+                const lftExecStripEl = refs.lftExecStrip || (root && root.querySelector('[data-ref="lftExecStrip"]'));
+                if (lftExecStripEl) {
+                    const dialsRaw = (typeof invDials !== "undefined" && invDials !== null) ? invDials : (actRecon ? (actRecon.dials ?? actRecon.totalDials ?? actRecon.dialsCount) : null);
+                    const dialsVal = (dialsRaw !== undefined && dialsRaw !== null && Number.isFinite(Number(dialsRaw))) ? Number(dialsRaw) : null;
+                    const humanRaw = (typeof invHuman !== "undefined" && invHuman !== null) ? invHuman : (actRecon ? (actRecon.humanConnects ?? actRecon.human ?? actRecon.humanCount) : null);
+                    const humanVal = (humanRaw !== undefined && humanRaw !== null && Number.isFinite(Number(humanRaw))) ? Number(humanRaw) : null;
+                    const connRateVal = (dialsVal !== null && dialsVal > 0 && humanVal !== null) ? ((humanVal / dialsVal) * 100).toFixed(2) + "%" : null;
+                    const sTotal = (salesRecon && salesRecon.totalSales !== undefined) ? Number(salesRecon.totalSales) : 0;
+                    const sVer = (salesRecon && salesRecon.verifiedSales !== undefined) ? Number(salesRecon.verifiedSales) : 0;
+                    const sHeld = (salesRecon && salesRecon.heldSales !== undefined) ? Number(salesRecon.heldSales) : 0;
+                    const sNE = (salesRecon && salesRecon.notEligibleSales !== undefined) ? Number(salesRecon.notEligibleSales) : 0;
+                    const salesConvStr = (humanVal !== null && humanVal > 0) ? ((sVer / humanVal) * 100).toFixed(2) + "%" : null;
+                    const salesPer1kStr = (dialsVal !== null && dialsVal > 0) ? ((sVer / dialsVal) * 1000).toFixed(2) : null;
+                    const invLow = (fAvailContacts !== null && Number.isFinite(Number(fAvailContacts)) && Number(fAvailContacts) < 2000);
+                    const runwayVal = (canonicalModel && canonicalModel.runwayHours !== undefined && canonicalModel.runwayHours !== null) ? (canonicalModel.runwayHours + "h") : null;
+                    const slot = (lbl, val, sub, cls, valCls, title) =>
+                        '<div class="ct-lf10-slot' + (cls ? (" " + cls) : "") + '" title="' + escapeHtml(title || sub || lbl) + '">' +
+                        '<span class="ct-lf10-lbl">' + escapeHtml(lbl) + '</span>' +
+                        '<span class="ct-lf10-val' + (valCls ? (" " + valCls) : "") + '">' + escapeHtml(String(val)) + '</span>' +
+                        '<span class="ct-lf10-sub">' + escapeHtml(sub || "") + '</span></div>';
+
+                    state.lastLftCommandSnapshot = {
+                        campaignId: cId, campaignName: cName, filterId: fId, filterName: fName,
+                        totalMatches: fTotalMatches, callableLeads: fAvailContacts,
+                        dials: dialsVal, human: humanVal, connRate: connRateVal,
+                        salesVerified: sVer, salesHeld: sHeld, salesNE: sNE, salesTotal: sTotal,
+                        salesConv: salesConvStr, salesPer1k: salesPer1kStr, runway: runwayVal, timezone: "America/New_York"
+                    };
+
+                    const pitchesVerified = (lftApi && lftApi.isComplete && lftApi.pitchesOver300Billsec !== undefined && lftApi.pitchesOver300Billsec !== null && Number.isFinite(Number(lftApi.pitchesOver300Billsec)))
+                        ? Number(lftApi.pitchesOver300Billsec) : null;
+                    const pitchesObserved = (lftApi && lftApi.pitchesOver300BillsecObserved !== undefined && lftApi.pitchesOver300BillsecObserved !== null && Number.isFinite(Number(lftApi.pitchesOver300BillsecObserved)))
+                        ? Number(lftApi.pitchesOver300BillsecObserved) : null;
+                    const pitchesRateStr = (pitchesVerified !== null && humanVal !== null && humanVal > 0)
+                        ? ((pitchesVerified / humanVal) * 100).toFixed(2) + "%" : null;
+                    const pitchesSub = pitchesVerified !== null
+                        ? ("Talk >300s" + (pitchesRateStr ? (" · " + pitchesRateStr) : ""))
+                        : (pitchesObserved !== null && pitchesObserved > 0
+                            ? ("Partial: " + formatNumber(pitchesObserved) + " obs (log incomplete)")
+                            : "Needs complete >300s log");
+                    const pitchesTitle = pitchesVerified !== null
+                        ? ("Strictly >300s connected talk duration (billsec > 300). Total duration >300s: " + (lftApi.pitchesOver300Dur ?? "—"))
+                        : "Pitches (>300s) withheld until complete filter call log pagination completes";
+
+                    setInlineStyleSafe(lftExecStripEl, "display", "block", "important");
+                    setInlineStyleSafe(lftExecStripEl, "width", "100%", "important");
+                    const activeListRes = (state.listIntelStatus === "FOUND" && state.listIntelResult && state.listIntelResult.selected) ? state.listIntelResult : null;
+                    if (activeListRes) {
+                        const sel = activeListRes.selected;
+                        const tp = activeListRes.nativeTagPerformance || null;
+                        const inv = activeListRes.listContactInventory || null;
+                        const lm = activeListRes.metrics || {};
+                        const lTotal = (lm.listInventory && lm.listInventory.value !== null) ? lm.listInventory.value : sel.contactCount;
+                        const lElig = (lm.callableBaseEligible && lm.callableBaseEligible.value !== null) ? lm.callableBaseEligible.value : null;
+                        const lDials = (lm.dials && lm.dials.value !== null) ? lm.dials.value : null;
+                        const lHuman = (lm.humanConnects && lm.humanConnects.value !== null) ? lm.humanConnects.value : null;
+                        const lAgConn = (lm.humanAgentConnects && lm.humanAgentConnects.value !== null) ? lm.humanAgentConnects.value : null;
+                        const lConnRate = (lm.connectRate && lm.connectRate.value !== null) ? (lm.connectRate.value + "%") : null;
+                        const lPitches = (lm.pitches && lm.pitches.value !== null) ? lm.pitches.value : null;
+                        const lPitchRate = (lm.pitchRate && lm.pitchRate.value !== null) ? (lm.pitchRate.value + "%") : null;
+                        const lSaleDispo = (lm.callDispoSaleToday && lm.callDispoSaleToday.value !== null) ? lm.callDispoSaleToday.value : null;
+                        const lGoals = (lm.goals && lm.goals.value !== null) ? lm.goals.value : null;
+                        const lVerSales = (lm.verifiedSales && lm.verifiedSales.value !== null) ? lm.verifiedSales.value : null;
+                        const lPeriod = activeListRes.reportingPeriodLabel || "Today (ET)";
+                        const lTz = (tp && tp.timeZone) || activeListRes.timezone || "America/New_York";
+                        const scopeBanner =
+                            '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:4px 8px;margin-bottom:6px;border-radius:6px;background:rgba(14,165,233,0.14);border:1px solid rgba(56,189,248,0.35);font-size:10.5px;">' +
+                            '<span style="color:#e0f2fe;font-weight:800;">EXECUTIVE SCOPE: LIST #' + escapeHtml(sel.id || "—") + ' · ' + escapeHtml(sel.name) + ' · ' + escapeHtml(lPeriod) + ' (' + escapeHtml(lTz) + ')</span>' +
+                            '<span style="color:#94a3b8;">Filter-Wide #' + escapeHtml(fId || "—") + ' (non-list pool): ' + (dialsVal !== null ? formatNumber(dialsVal) : "—") + ' dials · ' + (humanVal !== null ? formatNumber(humanVal) : "—") + ' human · Clear search to return to filter view</span>' +
+                            '</div>';
+                        const slot03Title = (activeListRes.reportingPeriod === "today") ? "03 · Dials Today" : ("03 · Dials (" + lPeriod.replace(" (ET)", "") + ")");
+                        const lPitchRateDisplay = lPitchRate !== null ? lPitchRate : "SOURCE DOES NOT EXPOSE";
+                        const lPitchSub = lPitches !== null
+                            ? ("Pitch%: " + (lPitchRate !== null ? lPitchRate : "—") + " · Talk >300s · Native >5m")
+                            : "Requires TagPerf / >300s";
+                        const lConnNative = (tp && tp.connectionRateNative !== null) ? (tp.connectionRateNative + "%") : lConnRate;
+                        const lConnSub = (tp && tp.callsOutboundAgentConnect !== null && lDials > 0)
+                            ? ("AgConn " + formatNumber(tp.callsOutboundAgentConnect) + "/" + formatNumber(lDials) + " · Strict Human: " + (lConnRate || "—"))
+                            : (lDials !== null ? ("Denom: " + formatNumber(lDials)) : "Needs dials");
+                        const lCacheTag = (tp && tp.cacheStatus) ? (" · " + tp.cacheStatus) : "";
+                        const lSalesPer1kDisplay = (lVerSales !== null && lDials > 0) ? ((lVerSales / lDials) * 1000).toFixed(2) : "ATTRIBUTION NOT VERIFIED";
+                        state.lastLftCommandSnapshot.salesPer1k = lSalesPer1kDisplay;
+                        const lsLoadingTp = String(activeListRes.freshness || "").includes("LOADING TAGPERF");
+                        const listNumOrZero = (v, notExpLabel) => (v !== null && v !== undefined) ? (v === 0 ? "0 — VERIFIED" : formatNumber(v)) : (lsLoadingTp ? "LOADING — TagPerf" : (notExpLabel || "SOURCE DOES NOT EXPOSE"));
+                        setHtmlIfChanged(lftExecStripEl, scopeBanner +
+                            '<div class="ct-lf10-strip">' +
+                            slot("01 · List Inventory", lTotal !== null ? (lTotal === 0 ? "0 — VERIFIED" : formatNumber(lTotal)) : "NOT EXPOSED BY SOURCE", "List #" + (sel.id || "—") + " tag membership", lTotal === null ? "is-na" : "", lTotal === null ? "is-na" : "is-accent", "Current tag membership via /api/contacts/?tags__id=" + (sel.id || "")) +
+                            slot("02 · Callable Leads", lElig !== null ? (lElig === 0 ? "0 — VERIFIED" : formatNumber(lElig)) : (lsLoadingTp ? "LOADING — Contacts" : "NOT EXPOSED BY SOURCE"), "Pre-TZ eligible (ready & !DNC)", lElig === null ? "is-na" : "", lElig === null ? "is-na" : "is-accent", "List-specific pre-timezone/pre-suppress eligible contacts") +
+                            slot(slot03Title, listNumOrZero(lDials, "NOT EXPOSED BY SOURCE"), lPeriod + " · Calls " + (tp && tp.callsTotal !== null ? formatNumber(tp.callsTotal) : "—") + lCacheTag, lDials === null ? "is-na" : "", lDials === null ? "is-na" : "", "List-specific outbound dials from /api/tagperformance/ (Cache: " + ((tp && tp.cacheStatus) || "CURRENT") + ")") +
+                            slot("04 · Human Connects", listNumOrZero(lHuman, "NOT EXPOSED BY SOURCE"), lAgConn !== null ? ("AgConn: " + formatNumber(lAgConn) + " (Δ+" + (tp && tp.connectDeltaAgentMinusHuman !== null ? tp.connectDeltaAgentMinusHuman : 0) + ")") : "List human connects", lHuman === null ? "is-na" : "", lHuman === null ? "is-na" : "", "Strict Outbound Human strictly separated from Agent Connect") +
+                            slot("05 · Connection Rate", lConnNative !== null ? lConnNative : (lsLoadingTp ? "LOADING — TagPerf" : "NOT EXPOSED BY SOURCE"), lConnSub, lConnNative === null ? "is-na" : "", lConnNative === null ? "is-na" : "is-green", "Native TagPerformance Connection Rate = Calls Outbound Agent Connect / Calls Outbound; Strict Human % = Human / Outbound") +
+                            slot("06 · Pitches (>5 min)", listNumOrZero(lPitches, "NOT EXPOSED BY SOURCE"), lPitchSub, lPitches === null ? "is-na" : "", lPitches === null ? "is-na" : "is-green", "Native Calls >5Min & Pitch Rate = Pitches / Total Human (" + (tp && tp.totalHumanAll !== null ? formatNumber(tp.totalHumanAll) : (lHuman ?? "—")) + ")") +
+                            slot("07 · Verified Sales", lVerSales !== null ? (lVerSales === 0 ? "0 — VERIFIED" : formatNumber(lVerSales)) : "SOURCE DOES NOT EXPOSE", "Not linked per list ID", lVerSales === null ? "is-na" : "", lVerSales === null ? "is-na" : "is-green", "SOURCE DOES NOT EXPOSE THIS METRIC: Sale Review Verified/Held/NE is campaign/filter-level only") +
+                            slot("08 · Sales Candidates", listNumOrZero(lSaleDispo, "NOT EXPOSED BY SOURCE"), "Goals: " + (lGoals !== null ? lGoals : "—") + " · Life. disp: " + (inv && inv.saleDispContacts !== null ? inv.saleDispContacts : "—"), lSaleDispo === null ? "is-na" : "", lSaleDispo > 0 ? "is-amber" : (lSaleDispo === null ? "is-na" : ""), "Period Call Dispo:Sale & Goals vs Lifetime Contact SALE disposition") +
+                            slot("09 · Sales Conversion", (lVerSales !== null && lHuman > 0) ? ((lVerSales / lHuman) * 100).toFixed(2) + "%" : "ATTRIBUTION NOT VERIFIED", lVerSales === null ? "Needs per-list Verified Sales" : ("Denom: " + formatNumber(lHuman)), "is-na", "is-na", "Verified Sales / Verified Human Connects") +
+                            slot("10 · Sales per 1K Dials", lSalesPer1kDisplay, (lVerSales !== null && lDials > 0) ? ("Denom: " + formatNumber(lDials) + " dials") : ("Needs per-list Ver · Goals: " + (lGoals !== null ? lGoals : "—")), lVerSales === null ? "is-na" : "", lVerSales === null ? "is-na" : "is-accent", "(Verified Sales / Verified Dials) * 1,000") +
+                            '</div>');
+                    } else {
+                        const filterScopeBanner =
+                            '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:4px 8px;margin-bottom:6px;border-radius:6px;background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.2);font-size:10.5px;">' +
+                            '<span style="color:#cbd5e1;font-weight:800;">EXECUTIVE SCOPE: LIVE FILTER #' + escapeHtml(fId || "—") + ' · ' + escapeHtml(fName || "—") + ' (Campaign/Filter-Wide · Today ET)</span>' +
+                            '<span style="color:#94a3b8;">Search a specific list below to isolate list-only metrics</span>' +
+                            '</div>';
+                        const isPaginatingCalls = Boolean(lftApi && lftApi.dials > 0 && !lftApi.isComplete);
+                        const hasCallsErr = Boolean(lftApiErr && lftApiErr.message);
+                        const filterPitchFallback = hasCallsErr
+                            ? ("DATA REQUEST FAILED")
+                            : (isPaginatingCalls ? ("PARTIAL RESULTS (" + formatNumber((lftApi.reconciliation && lftApi.reconciliation.paginatedTotal) || 0) + "/" + formatNumber(lftApi.dials) + ")") : "ATTRIBUTION NOT VERIFIED");
+                        const filterPitchSub = pitchesVerified !== null
+                            ? ("Pitch%: " + (pitchesRateStr || "—") + " · Talk >300s")
+                            : pitchesSub;
+                        const filterSales1kDisplay = (dialsVal !== null && dialsVal > 0 && sVer !== null) ? ((sVer / dialsVal) * 1000).toFixed(2) : (hasCallsErr ? "DATA REQUEST FAILED" : "AWAITING DIALS");
+                        setHtmlIfChanged(lftExecStripEl, filterScopeBanner +
+                            '<div class="ct-lf10-strip">' +
+                            slot("01 · List Inventory", fTotalMatches !== null ? formatNumber(fTotalMatches) : "NOT EXPOSED BY SOURCE", "Filter #" + (fId || "—") + " matches", fTotalMatches === null ? "is-na" : "", fTotalMatches === null ? "is-na" : "is-accent", "Total leads matching active live filter rules") +
+                            slot("02 · Callable Leads", fAvailContacts !== null ? formatNumber(fAvailContacts) : "NOT EXPOSED BY SOURCE", invLow ? "Below 2,000 limit" : "Filter callable", invLow ? "is-danger" : (fAvailContacts === null ? "is-na" : ""), invLow ? "is-danger" : (fAvailContacts === null ? "is-na" : "is-accent"), "Filter-wide currently callable contacts") +
+                            slot("03 · Dials Today", dialsVal !== null ? (dialsVal === 0 ? "0 — VERIFIED" : formatNumber(dialsVal)) : (hasCallsErr ? "DATA REQUEST FAILED" : "LOADING — Filter Dials"), "Filter Today (ET)", dialsVal === null ? "is-na" : "", dialsVal === null ? "is-na" : "", "Filter-attributed calls today (America/New_York)") +
+                            slot("04 · Human Connects", humanVal !== null ? (humanVal === 0 ? "0 — VERIFIED" : formatNumber(humanVal)) : (hasCallsErr ? "DATA REQUEST FAILED" : "LOADING — Connects"), "Filter attributable", humanVal === null ? "is-na" : "", humanVal === null ? "is-na" : "", "Filter human-connected calls") +
+                            slot("05 · Connection Rate", connRateVal !== null ? connRateVal : "AWAITING DIALS", dialsVal ? ("Denom: " + formatNumber(dialsVal)) : "Needs dials", connRateVal === null ? "is-na" : "", connRateVal === null ? "is-na" : "is-green", "Filter Human Connects / Filter Dials Today") +
+                            slot("06 · Pitches (>5 min)", pitchesVerified !== null ? (pitchesVerified === 0 ? "0 — VERIFIED" : formatNumber(pitchesVerified)) : filterPitchFallback, filterPitchSub, pitchesVerified === null ? "is-na" : "", pitchesVerified === null ? "is-na" : "is-green", pitchesTitle) +
+                            slot("07 · Verified Sales", sVer === 0 ? "0 — VERIFIED" : formatNumber(sVer), "Filter verified", "", sVer > 0 ? "is-green" : "", "Confirmed Sale Review Verified sales attributed to this filter") +
+                            slot("08 · Sales Candidates", sTotal === 0 ? "0 — VERIFIED" : formatNumber(sTotal), "Held " + sHeld + " · NE " + sNE, "", sTotal > 0 ? "is-amber" : "", "Total Sale Review candidates (Verified / Held / Not Eligible)") +
+                            slot("09 · Sales Conversion", salesConvStr !== null ? salesConvStr : "AWAITING CONNECTS", humanVal ? ("Denom: " + formatNumber(humanVal) + " human") : "Needs connects", salesConvStr === null ? "is-na" : "", salesConvStr === null ? "is-na" : "is-accent", "Verified Sales / Filter Human Connects") +
+                            slot("10 · Sales per 1K Dials", filterSales1kDisplay, dialsVal ? ("Denom: " + formatNumber(dialsVal) + " dials") : "Needs dials", (dialsVal === null || dialsVal === 0) ? "is-na" : "", (dialsVal === null || dialsVal === 0) ? "is-na" : "is-accent", "(Verified Sales / Filter Dials Today) * 1,000") +
+                            '</div>');
+                    }
+                }
+                const lftDqBannerEl = refs.lftDqBanner || (root && root.querySelector('[data-ref="lftDqBanner"]'));
+                if (lftDqBannerEl) {
+                    const scopeWarns = (canonicalModel && Array.isArray(canonicalModel.scopeDiscrepancies)) ? canonicalModel.scopeDiscrepancies : [];
+                    const cooldownSec = (curFeed.callsRateLimitCooldownUntil && Number(curFeed.callsRateLimitCooldownUntil) > Date.now())
+                        ? Math.ceil((Number(curFeed.callsRateLimitCooldownUntil) - Date.now()) / 1000) : 0;
+                    const cooldownWarn = cooldownSec > 0 ? ["API Rate-Limit Cooldown active (" + cooldownSec + "s remaining for /api/calls/)"] : [];
+                    const allWarnings = [...cooldownWarn, ...(actRecon.warnings || []), ...(salesRecon.warnings || []), ...scopeWarns];
+                    if (allWarnings.length > 0) {
+                        lftDqBannerEl.hidden = false;
+                        setHtmlIfChanged(lftDqBannerEl, '<strong>DATA QUALITY &amp; SCOPE RECONCILIATION:</strong> ' + escapeHtml(allWarnings.join(" · ")));
+                    } else {
+                        lftDqBannerEl.hidden = true;
+                        setHtmlIfChanged(lftDqBannerEl, "");
                     }
                 }
 
@@ -14256,14 +17038,27 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 });
                 if (refs.lft04PassRows) {
                     if (!hasPhase1ApiCounts) {
-                        refs.lft04PassRows.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#fbbf24;padding:10px 4px;font-weight:700;">UNVERIFIED — Per-call Recent Calls log unavailable in passive read-only mode</td></tr>';
+                        setHtmlIfChanged(refs.lft04PassRows, '<tr><td colspan="4" style="text-align:center;color:#fbbf24;padding:10px 4px;font-weight:700;">UNVERIFIED — Per-call Recent Calls log unavailable in passive read-only mode</td></tr>');
                     } else if (invEps.length === 0) {
-                        const passMsg = (lftApi && lftApi.dials > 0 && !lftApi.passesComplete)
-                            ? "Syncing pass breakdown from /api/calls/…"
-                            : "No observed passes yet";
-                        refs.lft04PassRows.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:10px 0;">' + passMsg + '</td></tr>';
+                        const rStat = (lftApi && lftApi.reconciliation && lftApi.reconciliation.status) ? lftApi.reconciliation.status : "";
+                        const rReason = (lftApi && lftApi.reconciliation && lftApi.reconciliation.reason) ? lftApi.reconciliation.reason : "";
+                        let passMsg = "No observed passes yet";
+                        let passColor = "#94a3b8";
+                        if (lftApiErr && lftApiErr.message) {
+                            passMsg = "Unavailable: " + lftApiErr.message;
+                            passColor = "#f87171";
+                        } else if (rStat === "PARTIAL" || rStat === "TRUNCATED" || rStat === "DISCREPANCY") {
+                            passMsg = "Pass log incomplete (" + rStat + "): " + (rReason || "Pagination interrupted");
+                            passColor = "#fbbf24";
+                        } else if (lftApi && lftApi.dials > 0 && !lftApi.passesComplete) {
+                            const pgTot = (lftApi.reconciliation && lftApi.reconciliation.paginatedTotal !== undefined) ? lftApi.reconciliation.paginatedTotal : 0;
+                            passMsg = "Paginating /api/calls/ (" + formatNumber(pgTot) + " / " + formatNumber(lftApi.dials) + ")…";
+                        } else if (lftApi && lftApi.passesComplete) {
+                            passMsg = "0 completed passes (0 dials)";
+                        }
+                        setHtmlIfChanged(refs.lft04PassRows, '<tr><td colspan="4" style="text-align:center;color:' + passColor + ';padding:10px 4px;">' + escapeHtml(passMsg) + '</td></tr>');
                     } else {
-                        refs.lft04PassRows.innerHTML = invEps.map(function (ep, i) {
+                        setHtmlIfChanged(refs.lft04PassRows, invEps.map(function (ep, i) {
                             const pNum = i + 1;
                             const ed = Number(ep.attributedDials || 0);
                             const eh = Number(ep.attributedHuman || 0);
@@ -14274,7 +17069,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             const isBest = i === bestPassIdx;
                             const rowTip = "P" + pNum + ": " + formatNumber(ed) + " dials · " + formatNumber(eh) + " Human (" + er + ") · " + formatNumber(em) + " Machine/AMD";
                             return '<tr class="ct-lft-pass-row' + (isBest ? ' is-best' : '') + '" title="' + escapeHtml(rowTip) + '"><td>P' + pNum + (isBest ? ' ★' : '') + '</td><td>' + formatNumber(ed) + '</td><td>' + ehDisplay + '</td><td style="color:' + (isAnom ? '#fbbf24' : '#c084fc') + ' !important;">' + er + '</td></tr>';
-                        }).join("");
+                        }).join(""));
                     }
                 }
 
@@ -14323,7 +17118,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                 connectRate: cr,
                                 wilsonLcb: lcb,
                                 salesCount: salesCnt,
-                                salesConversionRate: salesCnt > 0 && human > 0 ? (salesCnt + " (" + ((salesCnt / human) * 100).toFixed(1) + "%)") : "0",
+                                salesConversionRate: dials >= 30 ? (salesCnt > 0 && human > 0 ? (salesCnt + " (" + ((salesCnt / human) * 100).toFixed(1) + "%)") : "0") : "UNVERIFIED",
                                 runsToday: it.runsToday || 0,
                                 count: avail,
                                 totalCount: tot,
@@ -14350,12 +17145,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const lcbStr = (item.wilsonLcb !== null && item.wilsonLcb !== undefined && (item.dials || 0) >= 30) ? ("LCB " + Number(item.wilsonLcb).toFixed(1) + "%") : "Pool Ready";
                     const sr = item.salesConversionRate || "0";
                     const lds = item.count !== null && item.count !== undefined ? formatNumber(item.count) : "—";
-                    const scopeLbl = item.scope === "TODAY" ? "TODAY" : (item.scope === "7D" ? "7D" : (item.scope === "HIST" ? "HIST" : (item.scope && item.scope.includes("LOW") ? "LOW N" : "READY")));
-                    let badgeText = rankNum === 1 ? "BEST" : ("#" + rankNum);
-                    let badgeColor = rankNum === 1 ? "#22c55e" : "#38bdf8";
-                    if (rankNum > 1 && topSalesItem && item.id && String(topSalesItem.id) === String(item.id) && (item.salesCount || 0) > 0) {
+                    const scopeLbl = item.scope === "TODAY" ? "TODAY" : (item.scope === "7D" ? "7D" : (item.scope === "HIST" ? "HIST" : (item.scope && item.scope.includes("LOW") ? "LOW N" : "UNTESTED")));
+                    const isProven = (item.dials || 0) >= 30;
+                    let badgeText = isProven ? (rankNum === 1 ? "BEST" : ("#" + rankNum)) : ("#" + rankNum + " READY");
+                    let badgeColor = isProven ? (rankNum === 1 ? "#22c55e" : "#38bdf8") : "#94a3b8";
+                    if (isProven && rankNum > 1 && topSalesItem && item.id && String(topSalesItem.id) === String(item.id) && (item.salesCount || 0) > 0) {
                         badgeText = "TOP SALES"; badgeColor = "#fbbf24";
-                    } else if (rankNum > 1 && topConnItem && item.id && String(topConnItem.id) === String(item.id)) {
+                    } else if (isProven && rankNum > 1 && topConnItem && item.id && String(topConnItem.id) === String(item.id)) {
                         badgeText = "HIGH CONN%"; badgeColor = "#a855f7";
                     }
                     const copyLine = "Next Filter #" + rankNum + ": " + String(item.name || "") + " (#" + (item.id || "") + ") | Conn: " + crVal + " (" + dialsStr + ") | Sales: " + sr + " | Avail Leads: " + lds;
@@ -14382,18 +17178,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     setText(refs.lft05ScopePill, hasToday && has7d ? "TODAY + 7D" : (has7d ? "7D LOOKUP" : (hasToday ? "LIVE TODAY" : "POOL READY")));
                 }
                 if (refs.lft05BestBox) {
-                    refs.lft05BestBox.innerHTML = altList[0]
+                    setHtmlIfChanged(refs.lft05BestBox, altList[0]
                         ? buildAltCardHtml(altList[0], 1)
-                        : '<div style="font-size:10.5px;color:#94a3b8;padding:12px 0;text-align:center;">Scanning active CallTools filters…</div>';
+                        : '<div style="font-size:10.5px;color:#94a3b8;padding:12px 0;text-align:center;">Scanning active CallTools filters…</div>');
                 }
                 if (refs.lft05AltBox) {
                     const moreCount = Math.max(0, altList.length - 1);
-                    refs.lft05AltBox.innerHTML = altList.length > 0
+                    setHtmlIfChanged(refs.lft05AltBox, altList.length > 0
                         ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;">' +
                             '<span style="font-size:11px;color:#cbd5e1;">' + (moreCount > 0 ? (moreCount + " more ranked") : "Top ranked filter") + '</span>' +
                             '<button type="button" class="ct-lft-view-more-btn" data-open-reports-tab="filter-reports">' + (moreCount > 0 ? ("View More (" + altList.length + ") →") : "Full Ranking →") + '</button>' +
                           '</div>'
-                        : '<div style="font-size:10px;color:#94a3b8;">—</div>';
+                        : '<div style="font-size:10px;color:#94a3b8;">—</div>');
                 }
                 if (refs.lft05LeadDelta) {
                     if (altList[0] && fAvailContacts > 0 && altList[0].count > 0) {
@@ -14423,6 +17219,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const allGenuineMoves = (lfiData && Array.isArray(lfiData.changeHistory))
                     ? lfiData.changeHistory.filter(function (h) {
                         if (!h || !h.previousFilter || !h.currentFilter) return false;
+                        if (cId && h.campaignId && String(h.campaignId).replace(/[^0-9]/g, "") !== String(cId)) return false;
                         if (!isTodayNyMove(h)) return false;
                         const pClean = cleanMoveName(h.previousFilter);
                         const cClean = cleanMoveName(h.currentFilter);
@@ -14443,12 +17240,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     });
                     const impactSummary = comparableCount > 0
                         ? ("Net Impact: " + (netImpact > 0 ? "+" : "") + formatNumber(netImpact))
-                        : "Impact: Unavailable";
+                        : (allGenuineMoves.length === 0 ? "Impact: Awaiting movement" : "Impact: Delta unrecorded");
                     setText(refs.lft06Summary, "Today: " + allGenuineMoves.length + " move" + (allGenuineMoves.length === 1 ? "" : "s") + " · " + impactSummary);
                 }
                 if (refs.lft06MovementsList) {
                     if (histMoves.length === 0) {
-                        refs.lft06MovementsList.innerHTML = '<div style="font-size:10.5px;color:#94a3b8;text-align:center;padding:12px 0;">No genuine filter movements recorded today</div>';
+                        setHtmlIfChanged(refs.lft06MovementsList, '<div style="font-size:10.5px;color:#94a3b8;text-align:center;padding:12px 0;">No genuine filter movements recorded today</div>');
                     } else {
                         const m = histMoves[0];
                         const pNum = (m.previousCount !== null && m.previousCount !== undefined && Number.isFinite(Number(m.previousCount))) ? Number(m.previousCount) : null;
@@ -14456,7 +17253,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         const pCnt = pNum !== null ? (" (" + formatNumber(pNum) + ")") : "";
                         const cCnt = cNum !== null ? (" (" + formatNumber(cNum) + ")") : "";
                         const copyStr = m.previousFilter + pCnt + " → " + m.currentFilter + cCnt + (m.confirmedAt ? (" [" + m.confirmedAt + "]") : "");
-                        let impactHtml = '<span class="ct-lft-move-impact is-flat">Impact: Unavailable</span>';
+                        let impactHtml = '<span class="ct-lft-move-impact is-flat">Impact: Delta unrecorded</span>';
                         if (pNum !== null && cNum !== null) {
                             const delta = cNum - pNum;
                             const cls = delta > 0 ? "is-up" : (delta < 0 ? "is-down" : "is-flat");
@@ -14465,7 +17262,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         }
                         const leadsHtml = '<span class="ct-lft-move-leads">Avail. Leads: <b>' + (cNum !== null ? formatNumber(cNum) : "Unavailable") + '</b></span>';
                         const moreMoves = Math.max(0, allGenuineMoves.length - 1);
-                        refs.lft06MovementsList.innerHTML = '<div class="ct-lft-focus-card ct-lft-move-focus">' +
+                        setHtmlIfChanged(refs.lft06MovementsList, '<div class="ct-lft-focus-card ct-lft-move-focus">' +
                             '<div class="ct-lft-focus-top">' +
                                 '<span style="display:flex;align-items:center;gap:5px;">' +
                                     '<span class="ct-lft-move-badge">LATEST</span>' +
@@ -14482,7 +17279,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;">' +
                             '<span style="font-size:11px;color:#cbd5e1;">' + (moreMoves > 0 ? (moreMoves + " earlier today") : "Latest transition") + '</span>' +
                             '<button type="button" class="ct-lft-view-more-btn" data-open-reports-tab="filter-reports">' + (moreMoves > 0 ? ("View More (" + allGenuineMoves.length + ") →") : "View History →") + '</button>' +
-                        '</div>';
+                        '</div>');
                     }
                 }
 
@@ -14505,7 +17302,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     if (hasFullCallLogSource && bestPassIdx >= 0) ins.push("✓ Pass P" + (bestPassIdx + 1) + " strongest (<strong style='color:#c084fc;'>" + bestPassRate.toFixed(2) + "%</strong>)");
                     if (fTotalSale > 0) ins.push("✓ Sales verification at <strong style='color:#fbbf24;'>" + fVerRate + "</strong> (" + fVerSale + " of " + fTotalSale + ")");
                     if (fAvailContacts !== null) ins.push("✓ Lead inventory " + (fAvailContacts > 5000 ? "<span style='color:#4ade80;'>healthy</span>" : "<span style='color:#fbbf24;'>low (" + formatNumber(fAvailContacts) + ")</span>"));
-                    refs.lftSumInsights.innerHTML = ins.length ? ins.join(" &nbsp; ") : "Awaiting live filter telemetry…";
+                    setHtmlIfChanged(refs.lftSumInsights, ins.length ? ins.join(" &nbsp; ") : "Awaiting live filter telemetry…");
                 }
                 const assignSnap = (window.CT && window.CT.resolveAuthoritativeAssignedFilterCopy && cId)
                     ? window.CT.resolveAuthoritativeAssignedFilterCopy({ campaignId: cId, prefix: PREFIX, now: Date.now() })
@@ -14635,9 +17432,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         }
 
         if (!visible.length) {
-            refs.activeSummaryRows.innerHTML = '<tr><td colspan="18" class="ct-active-empty">No campaigns match current filters.</td></tr>';
+            setHtmlIfChanged(refs.activeSummaryRows, '<tr><td colspan="18" class="ct-active-empty">No campaigns match current filters.</td></tr>');
             return;
         }
+        // Clear memoized empty HTML when real rows replace it so returning to 0 matches re-renders cleanly
+        refs.activeSummaryRows._ctLastHtml = "";
         const existingRows = Array.from(refs.activeSummaryRows.querySelectorAll("tr.ct-active-row"));
         const canReuseRows = existingRows.length === visible.length && existingRows.every(function (tr, idx) {
             return tr.dataset.campaignId === String(visible[idx].__id || "");
@@ -14901,7 +17700,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const c = selected[0];
                 const active = c.__active === true;
                 const status = active ? "LIVE" : c.__active === false ? "INACTIVE" : "CHECK";
-                refs.operatingSelectedList.innerHTML = '<span class="ct-operating-chip ' + (active ? 'is-live' : 'is-neutral') + '"><small>' + status + ' · ' + formatNumber(c.__loggedIn) + ' agents assigned</small></span>';
+                setHtmlIfChanged(refs.operatingSelectedList, '<span class="ct-operating-chip ' + (active ? 'is-live' : 'is-neutral') + '"><small>' + status + ' · ' + formatNumber(c.__loggedIn) + ' agents assigned</small></span>');
             } else {
                 const present = selected.map(function (c) {
                     const active = c.__active === true;
@@ -14913,7 +17712,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     const missTag = feedIsLive ? "UNAVAILABLE IN CURRENT FEED" : "AWAITING CURRENT FEED";
                     return '<span class="ct-operating-chip is-neutral"><b>Campaign #' + escapeHtml(id) + '</b><small>' + missTag + '</small></span>';
                 });
-                refs.operatingSelectedList.innerHTML = present.length || missing.length ? present.concat(missing).join('') : '<span class="ct-operating-empty">Choose one or more campaigns from the selector above.</span>';
+                setHtmlIfChanged(refs.operatingSelectedList, present.length || missing.length ? present.concat(missing).join('') : '<span class="ct-operating-empty">Choose one or more campaigns from the selector above.</span>');
             }
         }
 
@@ -14984,9 +17783,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         // Section C: Campaign Details (Logical clusters)
         if (refs.operatingCampaignCards) {
             if (!selected.length) {
-                refs.operatingCampaignCards.innerHTML = '<div class="ct-operating-campaign-empty">Select one or more campaigns to see each campaign’s live agent state and source-backed metrics separately.</div>';
+                setHtmlIfChanged(refs.operatingCampaignCards, '<div class="ct-operating-campaign-empty">Select one or more campaigns to see each campaign’s live agent state and source-backed metrics separately.</div>');
             } else {
-                refs.operatingCampaignCards.innerHTML = selected.map(function (c) {
+                const _opCardsSig = selected.map(function (c) {
+                    return [c.__id || c.id || "", c.__loggedIn, c.__waiting, c.__onCall, c.__wait, c.__waitToday, c.__outbound, c.__human, c.__agentConnect, c.__abandoned, c.__contacts, c.__active].join("|");
+                }).join("@@") + "::" + (lfiSummary && lfiSummary.availableLeads) + "::" + (state.salesSummary && state.salesSummary.outboundVerifiedCount) + "::" + (alignment && alignment.label);
+                if (refs.operatingCampaignCards._ctLastHtml !== _opCardsSig) {
+                    refs.operatingCampaignCards._ctLastHtml = _opCardsSig;
+                    refs.operatingCampaignCards.innerHTML = selected.map(function (c) {
                     const active = c.__active !== undefined ? c.__active === true : c.active === true;
                     const stateLabel = active ? "LIVE" : (c.__active === false || c.active === false) ? "INACTIVE" : "CHECK";
                     const runway = estimateCampaignRunway(c);
@@ -15114,6 +17918,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '</div>' +
                     '</article>';
                 }).join("");
+                }
             }
         }
 
@@ -15121,7 +17926,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (refs.operatingFindingsList) {
             const findings = [];
             if (!count) {
-                refs.operatingFindingsList.innerHTML = '<div class="ct-finding-pill"><b>NO SELECTION</b><span>Select one or more operating campaigns above to view operational findings.</span></div>';
+                setHtmlIfChanged(refs.operatingFindingsList, '<div class="ct-finding-pill"><b>NO SELECTION</b><span>Select one or more operating campaigns above to view operational findings.</span></div>');
                 if (refs.operatingFindingsBadge) {
                     setText(refs.operatingFindingsBadge, "NO SELECTION");
                     refs.operatingFindingsBadge.className = "ct-operating-findings-badge is-neutral";
@@ -15163,9 +17968,9 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 const findingsBadgeText = hasCritical ? "CRITICAL ALERTS" : hasWarning ? "AT RISK" : "NORMAL OPERATIONS";
 
                 if (!findings.length) {
-                    refs.operatingFindingsList.innerHTML = '<div class="ct-finding-pill is-good"><b>NORMAL OPERATIONS</b><span>All selected operating campaigns within healthy parameters · No wait or inventory alerts.</span></div>';
+                    setHtmlIfChanged(refs.operatingFindingsList, '<div class="ct-finding-pill is-good"><b>NORMAL OPERATIONS</b><span>All selected operating campaigns within healthy parameters · No wait or inventory alerts.</span></div>');
                 } else {
-                    refs.operatingFindingsList.innerHTML = findings.join("");
+                    setHtmlIfChanged(refs.operatingFindingsList, findings.join(""));
                 }
 
                 if (refs.operatingFindingsBadge) {
@@ -15299,8 +18104,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             let directInv = {};
             try { directReg = JSON.parse(localStorage.getItem(VERIFIED_FILTERS_KEY) || "{}"); } catch (e) {}
             try { directInv = JSON.parse(localStorage.getItem(LIVE_FILTERS_INVENTORY_KEY) || "{}"); } catch (e) {}
-            const campLfApiRaw = (curFeed.campaignLiveFilterApi && cId && String(curFeed.campaignLiveFilterApi.campaignId || "") === cId && curFeed.campaignLiveFilterApi.observedAt && (Date.now() - Number(curFeed.campaignLiveFilterApi.observedAt)) <= 120000)
-                ? curFeed.campaignLiveFilterApi : null;
+            const campLfApiRaw = resolveCampaignLfApi(curFeed, cId);
             const campFid = campaign.liveFilterId ? String(campaign.liveFilterId).trim() : "";
             const apiFid = (campLfApiRaw && campLfApiRaw.filterId) ? String(campLfApiRaw.filterId).trim() : "";
             const campLfIsNewerThanCamp = Boolean(campaign.liveFilterTimestamp && campLfApiRaw && campLfApiRaw.observedAt && Number(campLfApiRaw.observedAt) > Number(campaign.liveFilterTimestamp));
@@ -15311,9 +18115,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const fName = (campLfApi && campLfApi.filterName) ? String(campLfApi.filterName) : (campaign.liveFilter || "");
             const invItems = (directInv && directInv.items && typeof directInv.items === "object") ? directInv.items : {};
             const directInvRec = (fId && invItems[String(fId)]) ? invItems[String(fId)] : null;
-            const byIdMap = (curFeed.liveFilterApiByFilterId && typeof curFeed.liveFilterApiByFilterId === "object") ? curFeed.liveFilterApiByFilterId : null;
-            const lftApiRaw = (fId && byIdMap && byIdMap[String(fId)]) ? byIdMap[String(fId)] : (curFeed.liveFilterApiTelemetry || null);
-            const lftApi = (lftApiRaw && lftApiRaw.isComplete && lftApiRaw.observedAt && (Date.now() - Number(lftApiRaw.observedAt)) <= 180000 && fId && String(lftApiRaw.filterId || "").trim() === String(fId)) ? lftApiRaw : null;
+            const lftApi = resolveCampaignScopedLftApi(curFeed, cId, fId, 180000, true);
             const r = resolveCampaignFilterLeadCounts(campaign, {
                 cId, fId, fName,
                 fCount: (campaign.liveFilterCount !== undefined && campaign.liveFilterCount !== null) ? Number(campaign.liveFilterCount) : null,
@@ -15712,9 +18514,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             freshness: curWf ? (wfUnclass > 0 ? (wfUnclass + " Unclassified") : (curWf.evidenceStatus || "VERIFIED")) : "Awaiting LAR",
             errorReason: curWf ? (wfUnclass > 0 ? (wfUnclass + " Unclassified agent(s)" + (wfUnvOc > 0 ? (", +" + wfUnvOc + " Unv On-Call") : "")) : (curWf.dataQualityWarnings && curWf.dataQualityWarnings[0]) || "Exact logged-in reconciliation verified") : "Awaiting Workforce evaluation"
         });
-        const lftFeedErr = wfFeed && wfFeed.liveFilterApiError ? wfFeed.liveFilterApiError : null;
-        const lftFeedApi = wfFeed && wfFeed.liveFilterApiTelemetry ? wfFeed.liveFilterApiTelemetry : null;
-        const lftHealth = state.lftHealthState || (lftFeedErr ? "UNAVAILABLE" : (lftFeedApi && lftFeedApi.isComplete ? "VERIFIED" : "STANDBY"));
+        const callsCooldownActive = Boolean(wfFeed && wfFeed.callsRateLimitCooldownUntil && Number(wfFeed.callsRateLimitCooldownUntil) > now);
+        const fhOp = (typeof getOperatingCampaign === "function") ? getOperatingCampaign(state.campaigns || []) : ((state.campaigns && state.campaigns[0]) || null);
+        const fhCid = fhOp ? String(fhOp.rawId || fhOp.id || "").replace(/[^0-9]/g, "") : "";
+        const fhCampLf = (typeof resolveCampaignLfApi === "function") ? resolveCampaignLfApi(wfFeed, fhCid) : null;
+        const fhFid = (fhCampLf && fhCampLf.filterId) ? String(fhCampLf.filterId) : (fhOp && fhOp.liveFilterId ? String(fhOp.liveFilterId) : "");
+        const lftFeedApi = (typeof resolveCampaignScopedLftApi === "function") ? resolveCampaignScopedLftApi(wfFeed, fhCid, fhFid, 300000, false) : null;
+        const lftFeedErr = wfFeed && wfFeed.liveFilterApiError && (!fhFid || String(wfFeed.liveFilterApiError.filterId || "") === String(fhFid)) ? wfFeed.liveFilterApiError : null;
+        const lftHealth = callsCooldownActive ? "DEGRADED" : (state.lftHealthState || (lftFeedErr ? "UNAVAILABLE" : (lftFeedApi && lftFeedApi.isComplete ? "VERIFIED" : "STANDBY")));
+        if (callsCooldownActive && Array.isArray(result)) {
+            const rcFeed = result.find(x => x && x.key === "recentCalls");
+            if (rcFeed && (rcFeed.health === "LIVE" || rcFeed.health === "VERIFIED")) {
+                rcFeed.health = "DEGRADED";
+                rcFeed.errorReason = "CallTools /api/calls/ HTTP 429 cooldown active (" + Math.max(1, Math.ceil((Number(wfFeed.callsRateLimitCooldownUntil) - now) / 1000)) + "s remaining)";
+            }
+        }
         result.push({
             key: "liveFilterTargeting",
             name: "11. Live Filter Targeting (/api/calls/)",
@@ -15924,12 +18738,18 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         if (wfDegradedLive && !degradedFeeds.some(s => s.startsWith("Workforce"))) {
             degradedFeeds.push("Workforce (" + wfDegradedReason + ")");
         }
-        const lftStateCur = state.lftHealthState ? String(state.lftHealthState).toUpperCase() : null;
-        const lftUnvLive = Boolean(lftStateCur === "UNVERIFIED" || lftStateCur === "STALE" || lftStateCur === "UNAVAILABLE");
-        const lftReasonCur = state.lftHealthReason || (wfFeedSnap.liveFilterApiError && wfFeedSnap.liveFilterApiError.message) || "NO API PER-CALL LOG";
+        const healthRowsPre = typeof computeFeedHealthMatrix === "function" ? computeFeedHealthMatrix(now) : [];
+        const lftMatrixRowPre = Array.isArray(healthRowsPre) ? healthRowsPre.find(function (f) { return f && f.key === "liveFilterTargeting"; }) : null;
+        const lftMatrixHealthPre = (lftMatrixRowPre && lftMatrixRowPre.health) ? String(lftMatrixRowPre.health).toUpperCase() : null;
+        const lftStateCur = state.lftHealthState ? String(state.lftHealthState).toUpperCase() : lftMatrixHealthPre;
+        const lftUnvLive = Boolean(lftStateCur === "UNVERIFIED" || lftStateCur === "STALE" || lftStateCur === "UNAVAILABLE" || lftStateCur === "DEGRADED" || lftStateCur === "PARTIAL");
+        const lftReasonCur = state.lftHealthReason || (lftMatrixRowPre && lftMatrixRowPre.errorReason) || (wfFeedSnap.liveFilterApiError && wfFeedSnap.liveFilterApiError.message) || "NO API PER-CALL LOG";
+        const unverifiedFeeds = [];
         if (lftUnvLive) {
+            unverifiedFeeds.push("Live Filter Targeting (" + lftStateCur + ": " + lftReasonCur + ")");
             degradedFeeds.push("Live Filter Targeting (" + lftStateCur + ": " + lftReasonCur + ")");
         }
+        state.unverifiedFeeds = unverifiedFeeds.slice();
         const lpcAt = wfFeedSnap.livePhoneCallsAt ? Number(wfFeedSnap.livePhoneCallsAt) : null;
         const lpcMeta = wfFeedSnap.livePhoneCallsMeta || {};
         const lpcAgeSec = lpcAt ? Math.max(0, Math.round((now - lpcAt) / 1000)) : null;
@@ -16062,7 +18882,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
         const liveEl = (refs && refs.live && refs.live.isConnected) ? refs.live : (root ? root.querySelector('[data-ref="live"]') : null);
         if (liveEl) {
-            liveEl.innerHTML = '<span class="ct-live-pulse-dot">●</span> ' + escapeHtml(badgeText);
+            const _nextLiveHtml = '<span class="ct-live-pulse-dot">●</span> ' + escapeHtml(badgeText);
+            if (liveEl._ctLastHtml !== _nextLiveHtml) {
+                liveEl._ctLastHtml = _nextLiveHtml;
+                liveEl.innerHTML = _nextLiveHtml;
+            }
             setClass(liveEl, "ct-live " + badgeTone);
             liveEl.title = "Connection: " + globalState + " (Outbound: " + outboundState + ", Inbound: " + inboundState + ")";
         }
@@ -16076,7 +18900,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const isHealthyRefreshing = Boolean(globalState === "LIVE" && state.isMonitoringRefreshing && !extCtxLost && !buildMismatchObj && !engineMissing && degradedFeeds.length === 0 && !regUnhealthy);
             const isHealthyGlobal = (globalState === "LIVE" && (badgeTone === "is-good" || isHealthyRefreshing) && degradedFeeds.length === 0 && !regUnhealthy);
             const pillLabel = isHealthyGlobal ? (isHealthyRefreshing ? "UPDATING" : "LIVE") : (badgeTone === "is-critical" ? (globalState === "STALE" ? "STALE" : "ERROR") : (degradedFeeds.length > 0 ? "DEGRADED" : "UNVERIFIED"));
-            alertPillEl.innerHTML = '<span class="ct-alert-live-dot">●</span> ' + escapeHtml(pillLabel);
+            const _nextAlertPillHtml = '<span class="ct-alert-live-dot">●</span> ' + escapeHtml(pillLabel);
+            if (alertPillEl._ctLastHtml !== _nextAlertPillHtml) {
+                alertPillEl._ctLastHtml = _nextAlertPillHtml;
+                alertPillEl.innerHTML = _nextAlertPillHtml;
+            }
             alertPillEl.className = "ct-alert-live-pill" + (isHealthyGlobal ? (isHealthyRefreshing ? " is-warning" : "") : (" " + badgeTone));
             alertPillEl.title = "Registry: " + (registryMissing ? "Uninitialized" : "Active") + " | Evidence: " + (isHealthyGlobal ? (isHealthyRefreshing ? "Refreshing" : "Fresh") : (degradedFeeds.length ? degradedFeeds.join(", ") : badgeText)) + " | Global: " + globalState;
         }
@@ -17624,9 +20452,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             prefix: PREFIX,
             storage: typeof localStorage !== "undefined" ? localStorage : null
         });
-        if (typeof intelligenceEngine.ensureHistoricalMisBaseline === "function") {
-            try { intelligenceEngine.ensureHistoricalMisBaseline(); } catch (e) {}
-        }
     }
 
 
@@ -17952,6 +20777,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 '</tr>').join("")
             : '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:12px;">All active agents reconciled directly with zero unverified, active-call-available, or unclassified variance.</td></tr>';
 
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
+
         const backdrop = document.createElement("div");
         backdrop.id = "ct-wf-exceptions-modal";
         backdrop.className = "ct-adj-backdrop";
@@ -17979,9 +20818,14 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 '</table>' +
                 '<div style="font-size:11px;font-weight:700;color:#a78bfa;margin-bottom:4px;">INDIVIDUAL AGENT RECONCILIATION AUDIT (' + reconRows.length + ' VARIANCE ROWS)</div>' +
                 '<div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">' + escapeHtml(reconSummaryNote) + '</div>' +
-                '<table class="ct-wf-exc-table" style="width:100%;font-size:12px;">' +
+                '<table class="ct-wf-exc-table" style="width:100%;font-size:12px;margin-bottom:14px;">' +
                     '<thead><tr><th>Agent ID</th><th>Agent Name</th><th>CT Status</th><th>Web Phone</th><th>Live Calls</th><th>Classification</th><th>Reconciliation Detail</th></tr></thead>' +
                     '<tbody>' + reconRowsHtml + '</tbody>' +
+                '</table>' +
+                '<div style="font-size:11px;font-weight:700;color:#34d399;margin-bottom:4px;">STATE-TRANSITION HISTORY &amp; LONG-WAITING AVAILABLE (&gt;=120s: ' + longWaitList.length + ')</div>' +
+                '<table class="ct-wf-exc-table" style="width:100%;font-size:12px;">' +
+                    '<thead><tr><th>Agent ID</th><th>Agent Name</th><th>Status Transition</th><th>Ready Transition</th><th>Prev Duration</th><th>Observed</th></tr></thead>' +
+                    '<tbody>' + trRowsHtml + '</tbody>' +
                 '</table>' +
             '</div>' +
         '</div>';
@@ -18019,6 +20863,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 : '<table class="ct-wf-exc-table" style="width:100%;font-size:12px;"><thead><tr><th>Agent ID</th><th>Agent Name</th><th>Campaign</th><th>Active Call Duration</th></tr></thead><tbody>' +
                   list.map(a => '<tr><td style="font-family:monospace;">' + escapeHtml(a.agentId || a.agentName) + '</td><td>' + escapeHtml(a.agentName) + '</td><td>' + escapeHtml(a.campaignName || "—") + '</td><td style="font-family:monospace;color:#00f0ff;font-weight:700;">' + Math.floor(a.activeCallDurationSec / 60) + 'm ' + (a.activeCallDurationSec % 60) + 's</td></tr>').join("") +
                   '</tbody></table>');
+
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
 
         const backdrop = document.createElement("div");
         backdrop.id = "ct-wf-active-calls-modal";
@@ -18132,6 +20990,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 '<div style="color:#cbd5e1; font-size:10.5px;">' + escapeHtml(a.reason || "") + '</div>' +
             '</div>';
         }).join("");
+
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
 
         const backdrop = document.createElement("div");
         backdrop.id = "ct-incident-details-modal";
@@ -18274,6 +21146,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 { id: "rule_agent_staffing_movement", name: "Agent Login / Logout Staffing Alerts", description: "Separate enable/disable & minimum movement count for agent logins and logouts", scope: "OUTBOUND", thresholdDisplay: "Login >= 5 | Logout >= 5", loginEnabled: true, loginThresholdValue: 5, logoutEnabled: true, logoutThresholdValue: 5, unit: "agents", severity: "info", actionStandard: "Review live agent staffing and campaign allocation", enabled: true },
                 { id: "rule_sale_qualification", name: "Opener-to-Closer Transfer Qualification", description: "Mandatory sale verification", scope: "SALES", thresholdDisplay: "Room 856 → Ext 678 + Genuine Duration", severity: "info", actionStandard: "Audit provenance and sales ledger entry", enabled: true }
             ];
+
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
 
         const backdrop = document.createElement("div");
         backdrop.id = "ct-alert-rules-modal";
@@ -18699,6 +21585,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         let currentSearch = "";
         let currentSevFilter = "ALL";
         let currentStateFilter = "ALL";
+
+        const wfTr = state.workforceTransitions || { log: [], longWaitingAvailable: [] };
+        const trLog = Array.isArray(wfTr.log) ? wfTr.log : [];
+        const longWaitList = Array.isArray(wfTr.longWaitingAvailable) ? wfTr.longWaitingAvailable : [];
+        const trRowsHtml = trLog.length > 0
+            ? trLog.slice(0, 15).map(t => '<tr class="ct-wf-exc-row">' +
+                '<td style="font-family:monospace;font-weight:700;color:#e2e8f0;">' + escapeHtml(t.agentId) + '</td>' +
+                '<td>' + escapeHtml(t.agentName) + '</td>' +
+                '<td>' + escapeHtml(t.fromStatus || "—") + ' → <strong>' + escapeHtml(t.toStatus || "—") + '</strong></td>' +
+                '<td>' + escapeHtml(t.fromReady || "—") + ' → ' + escapeHtml(t.toReady || "—") + '</td>' +
+                '<td style="font-family:monospace;">' + Math.round(Number(t.durationInPrevMs || 0) / 1000) + 's</td>' +
+                '<td style="font-size:11px;color:#94a3b8;">' + escapeHtml(new Date(Number(t.ts || Date.now())).toLocaleTimeString([], { timeZone: "America/New_York", hour12: true, hour: "2-digit", minute: "2-digit", second: "2-digit" }) + " ET") + '</td>' +
+                '</tr>').join("")
+            : '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:10px;">No agent state transitions observed yet in current session.</td></tr>';
 
         const backdrop = document.createElement("div");
         backdrop.id = "ct-alert-log-modal";
@@ -19342,12 +22242,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         '<span class="ct-metric-label ct-alert-metric-label" ' + lblStyle + '><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline></svg> Leads Added</span>' +
                         '<strong class="ct-metric-val ct-alert-metric-val" ' + valGreen + '>' + escapeHtml(addedStr) + '</strong>' +
                     '</div>'
+                ) : (isLeadReduction ? (
+                    '<div class="ct-metric-cell ct-alert-metric-col" ' + cellStyle + '>' +
+                        '<span class="ct-metric-label ct-alert-metric-label" ' + lblStyle + '><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline></svg> Inventory Change</span>' +
+                        '<strong class="ct-metric-val ct-alert-metric-val" ' + valAmber + '>' + escapeHtml((a.previous != null ? formatNumber(a.previous) + ' → ' : '') + (typeof availLeads === "number" ? formatNumber(availLeads) : String(availLeads)) + (a.percentDiff ? ' (' + a.percentDiff + ')' : '')) + '</strong>' +
+                    '</div>'
                 ) : (
                     '<div class="ct-metric-cell ct-alert-metric-col" ' + cellStyle + '>' +
                         '<span class="ct-metric-label ct-alert-metric-label" ' + lblStyle + '><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg> Total Leads</span>' +
                         '<strong class="ct-metric-val ct-alert-metric-val" ' + valStyle + '>' + escapeHtml(typeof totalLeads === "number" ? formatNumber(totalLeads) : String(totalLeads)) + '</strong>' +
                     '</div>'
-                )) +
+                ))) +
                 '<div class="ct-metric-cell ct-alert-metric-col" ' + cellStyle + '>' +
                     '<span class="ct-metric-label ct-alert-metric-label" ' + lblStyle + '><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg> Status</span>' +
                     '<strong class="ct-metric-val ct-alert-metric-val" ' + leadStatusStyle + '>' + escapeHtml(leadStatusLabel) + '</strong>' +
@@ -19611,17 +22516,20 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
     }
 
     function renderAlertCountsHeader(criticalCount, warningCount, activeCount, totalCount) {
+        const writeHdrHtml = function (el, h) {
+            if (el && el._ctLastHtml !== h) { el._ctLastHtml = h; el.innerHTML = h; }
+        };
         if (refs.criticalCount) {
-            refs.criticalCount.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> ' + criticalCount + ' Critical';
+            writeHdrHtml(refs.criticalCount, '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> ' + criticalCount + ' Critical');
         }
         if (refs.warningCount) {
-            refs.warningCount.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> ' + warningCount + ' At Risk';
+            writeHdrHtml(refs.warningCount, '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg> ' + warningCount + ' At Risk');
         }
         if (refs.alertCount) {
-            refs.alertCount.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg> ' + activeCount + ' Active';
+            writeHdrHtml(refs.alertCount, '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg> ' + activeCount + ' Active');
         }
         if (refs.totalCount) {
-            refs.totalCount.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg> Total: ' + totalCount;
+            writeHdrHtml(refs.totalCount, '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg> Total: ' + totalCount);
         }
         const alertSection = root ? root.querySelector(".ct-alerts") : null;
         if (alertSection) {
@@ -19633,27 +22541,32 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const regDegraded = Boolean(regHealth && !regHealth.isHealthy && regHealth.evidenceState !== "INITIALIZING");
         const hasRegUnverified = Boolean(regHealth && Array.isArray(regHealth.unverifiedSources) && regHealth.unverifiedSources.length > 0);
         const lftStateHdr = state.lftHealthState ? String(state.lftHealthState).toUpperCase() : null;
-        const lftHdrBad = Boolean(lftStateHdr === "UNVERIFIED" || lftStateHdr === "STALE" || lftStateHdr === "UNAVAILABLE");
+        const lftHdrBad = Boolean(lftStateHdr === "UNVERIFIED" || lftStateHdr === "STALE" || lftStateHdr === "UNAVAILABLE" || lftStateHdr === "PARTIAL" || lftStateHdr === "DEGRADED");
         const isHealthyConn = (!state.connectionState || state.connectionState === "LIVE") && degList.length === 0 && !regDegraded && !hasRegUnverified && !lftHdrBad;
         const degDetail = degList.length
             ? degList.join(", ")
             : ((regHealth && ((regHealth.degradedSources && regHealth.degradedSources.length) || (regHealth.unverifiedSources && regHealth.unverifiedSources.length)))
                 ? regHealth.explanation
-                : (state.connectionState && state.connectionState !== "LIVE"
-                    ? ("Connection: " + state.connectionState)
-                    : "Evidence feed awaiting verification"));
+                : (lftHdrBad
+                    ? ("Live Filter Targeting: " + lftStateHdr + (state.lftHealthReason ? (" (" + state.lftHealthReason + ")") : ""))
+                    : (state.connectionState && state.connectionState !== "LIVE"
+                        ? ("Connection: " + state.connectionState)
+                        : "Evidence feed awaiting verification")));
         const regCountsInfo = (state && state.alertRegistryCounts) ? state.alertRegistryCounts : null;
         const suppressedCntHdr = regCountsInfo ? Number(regCountsInfo.suppressedRegCount || 0) : 0;
         const outsideFilterCntHdr = regCountsInfo && regCountsInfo.filteredByCampaign ? Math.max(0, Number(regCountsInfo.unfilteredTotal || 0) - totalCount) : 0;
+        const isPartialOnly = Boolean(lftStateHdr === "PARTIAL" && degList.length === 0 && !regDegraded && !hasRegUnverified && (!state.connectionState || state.connectionState === "LIVE"));
         const alertSubText = totalCount
-            ? (DIALER + " • " + totalCount + " ACTIVE INCIDENT" + (totalCount === 1 ? "" : "S") + " REQUIRING REVIEW" + (!isHealthyConn ? (" • FEED EVIDENCE DEGRADED (" + degDetail + ")") : ""))
+            ? (DIALER + " • " + totalCount + " ACTIVE INCIDENT" + (totalCount === 1 ? "" : "S") + " REQUIRING REVIEW" + (!isHealthyConn ? (" • " + (isPartialOnly ? "PARTIAL COVERAGE" : "FEED EVIDENCE DEGRADED") + " (" + degDetail + ")") : ""))
             : (isHealthyConn
                 ? (DIALER + " • LIVE MONITORING ACTIVE • ALL SYSTEMS HEALTHY")
-                : (outsideFilterCntHdr > 0
-                    ? (DIALER + " • REGISTRY ACTIVE (0 IN CAMPAIGN FILTER · " + outsideFilterCntHdr + " GLOBAL INCIDENT" + (outsideFilterCntHdr === 1 ? "" : "S") + ") • EVIDENCE DEGRADED: " + degDetail)
-                    : (suppressedCntHdr > 0
-                        ? (DIALER + " • REGISTRY ACTIVE (0 UNHANDLED · " + suppressedCntHdr + " DISMISSED/ACK) • EVIDENCE DEGRADED: " + degDetail)
-                        : (DIALER + " • REGISTRY ACTIVE (0 INCIDENTS) • EVIDENCE DEGRADED: " + degDetail + " (NON-INCIDENT TELEMETRY STATE)"))));
+                : (isPartialOnly
+                    ? (DIALER + " • REGISTRY ACTIVE (0 INCIDENTS) • PARTIAL COVERAGE: " + degDetail)
+                    : (outsideFilterCntHdr > 0
+                        ? (DIALER + " • REGISTRY ACTIVE (0 IN CAMPAIGN FILTER · " + outsideFilterCntHdr + " GLOBAL INCIDENT" + (outsideFilterCntHdr === 1 ? "" : "S") + ") • EVIDENCE DEGRADED: " + degDetail)
+                        : (suppressedCntHdr > 0
+                            ? (DIALER + " • REGISTRY ACTIVE (0 UNHANDLED · " + suppressedCntHdr + " DISMISSED/ACK) • EVIDENCE DEGRADED: " + degDetail)
+                            : (DIALER + " • REGISTRY ACTIVE (0 INCIDENTS) • EVIDENCE DEGRADED: " + degDetail + " (NON-INCIDENT TELEMETRY STATE)")))));
         setText(refs.alertSubtitle, alertSubText);
     }
 
@@ -19775,15 +22688,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const label = total === 1 ? "🔔 1 Active Alert" : ("🔔 " + total + " Active Alerts");
         [refs.headerAlertBell, refs.collapsedAlertBell].forEach(function (btn) {
             if (!btn) return;
-            if (total <= 0) {
-                btn.style.display = "none";
-                btn.classList.remove("is-critical", "is-warning", "is-info");
-            } else {
-                btn.style.display = "inline-flex";
-                btn.textContent = label;
-                btn.classList.remove("is-critical", "is-warning", "is-info");
-                btn.classList.add(sevCls);
-            }
+            const nextCls = total <= 0 ? "ct-header-alert-bell" : ("ct-header-alert-bell " + sevCls);
+            const nextDisp = total <= 0 ? "none" : "inline-flex";
+            if (btn.style.display !== nextDisp) btn.style.display = nextDisp;
+            if (total > 0) setText(btn, label);
+            if (btn.className !== nextCls) btn.className = nextCls;
         });
     }
 
@@ -20062,7 +22971,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
 
             const toast = document.createElement("div");
             toast.className = "ct-live-toast " + desc.toneCls;
-            toast.style.setProperty("--ct-toast-dur", Math.round(desc.autoHideMs / 1000) + "s");
+            setInlineStyleSafe(toast, "--ct-toast-dur", Math.round(desc.autoHideMs / 1000) + "s");
             toast.setAttribute("data-toast-key", entry.tKey);
             if (alertIdAttr) toast.setAttribute("data-alert-id", alertIdAttr);
             if (condKeyAttr) toast.setAttribute("data-condition-key", condKeyAttr);
@@ -20551,9 +23460,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         const detailsAction = card.node.querySelector('.ct-details-action');
         if (detailsAction) {
             const expanded = !card.collapsed && !state.allCollapsed;
-            detailsAction.textContent = expanded ? "COLLAPSE" : "EXPAND";
-            detailsAction.title = expanded ? "Collapse campaign details" : "Expand campaign details";
-            detailsAction.setAttribute("aria-label", expanded ? "Collapse campaign details" : "Expand campaign details");
+            setText(detailsAction, expanded ? "COLLAPSE" : "EXPAND");
+            const nextDetTitle = expanded ? "Collapse campaign details" : "Expand campaign details";
+            if (detailsAction.title !== nextDetTitle) {
+                detailsAction.title = nextDetTitle;
+                detailsAction.setAttribute("aria-label", nextDetTitle);
+            }
         }
 
         METRICS.forEach(function (metric) {
@@ -21352,24 +24264,33 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         _lastSalesIngestAt = nowMs;
         _lastSalesIngestDateKey = currentDateKey;
         state.salesSummary = summary;
-        if (feed && feed.campaignLiveFilterApi && feed.campaignLiveFilterApi.campaignId && feed.campaignLiveFilterApi.filterName) {
+        if (feed && (feed.campaignLiveFilterApiByCampaignId || feed.campaignLiveFilterApi)) {
             try {
-                const clf = feed.campaignLiveFilterApi;
                 const vReg = JSON.parse(localStorage.getItem(VERIFIED_FILTERS_KEY) || "{}");
-                const ex = vReg[String(clf.campaignId)] || {};
-                if (!ex.timestamp || Number(clf.observedAt || 0) >= Number(ex.timestamp)) {
-                    vReg[String(clf.campaignId)] = Object.assign({}, ex, {
-                        campaignId: String(clf.campaignId),
-                        campaignName: clf.campaignName || ex.campaignName || ("Campaign #" + clf.campaignId),
-                        liveFilter: clf.filterName,
-                        filter: clf.filterName,
-                        filterId: clf.filterId ? String(clf.filterId) : ex.filterId,
-                        filterCount: clf.filterCount !== null && clf.filterCount !== undefined ? Number(clf.filterCount) : ex.filterCount,
-                        source: "API_CAMPAIGNS",
-                        timestamp: Number(clf.observedAt || nowMs)
-                    });
-                    localStorage.setItem(VERIFIED_FILTERS_KEY, JSON.stringify(vReg));
+                const clfList = [];
+                if (feed.campaignLiveFilterApiByCampaignId && typeof feed.campaignLiveFilterApiByCampaignId === "object") {
+                    Object.values(feed.campaignLiveFilterApiByCampaignId).forEach(function (v) { if (v) clfList.push(v); });
                 }
+                if (feed.campaignLiveFilterApi) clfList.push(feed.campaignLiveFilterApi);
+                let vRegChanged = false;
+                clfList.forEach(function (clf) {
+                    if (!clf || !clf.campaignId || !clf.filterName) return;
+                    const ex = vReg[String(clf.campaignId)] || {};
+                    if (!ex.timestamp || Number(clf.observedAt || 0) >= Number(ex.timestamp)) {
+                        vReg[String(clf.campaignId)] = Object.assign({}, ex, {
+                            campaignId: String(clf.campaignId),
+                            campaignName: clf.campaignName || ex.campaignName || ("Campaign #" + clf.campaignId),
+                            liveFilter: clf.filterName,
+                            filter: clf.filterName,
+                            filterId: clf.filterId ? String(clf.filterId) : ex.filterId,
+                            filterCount: clf.filterCount !== null && clf.filterCount !== undefined ? Number(clf.filterCount) : ex.filterCount,
+                            source: "API_CAMPAIGNS",
+                            timestamp: Number(clf.observedAt || nowMs)
+                        });
+                        vRegChanged = true;
+                    }
+                });
+                if (vRegChanged) localStorage.setItem(VERIFIED_FILTERS_KEY, JSON.stringify(vReg));
             } catch (eReg) {}
         }
         if (feed && Array.isArray(feed.recentApiTransitions) && intelligenceEngine && typeof intelligenceEngine.recordTargetingTransition === "function") {
@@ -22011,10 +24932,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             setText(refs.inboundHeroMaxWait, "—");
             setText(refs.inboundHeroMaxWaitNote, "No verified wait signal");
             Object.keys(refs.inboundKpis).forEach(function (k) { updateInboundKpi(k, "—", connecting ? "Automatic Queue feed starting" : "Awaiting verified Queue data"); });
-            if (refs.inboundStaffing) refs.inboundStaffing.innerHTML = '';
-            if (refs.inboundSignals) { refs.inboundSignals.innerHTML = ''; refs.inboundSignals.style.display = 'none'; }
-            if (refs.inboundFocus) refs.inboundFocus.innerHTML = '<div class="ct-inbound-empty"><strong>' + (blocked ? (state.queueFeedStatus === "AUTH_REQUIRED" ? 'INBOUND FEED AUTH REQUIRED' : 'INBOUND FEED LOAD ERROR') : (connecting ? 'INBOUND AUTO-FEED STARTING' : 'INBOUND FEED NOT LOADED')) + '</strong><span>' + (blocked ? (state.queueFeedStatus === "AUTH_REQUIRED" ? 'The native Queue context is showing the CallTools login screen, so stale queue numbers are intentionally hidden.' : 'The native Queue context could not load. No stale queue numbers are presented as live.') : (connecting ? 'The monitor is loading the native CallTools Queues DOM. No extra tab or window is required.' : 'No verified Queue data is currently available.')) + '</span></div>';
-            if (refs.inboundTable) refs.inboundTable.innerHTML = '';
+            if (refs.inboundStaffing) setHtmlIfChanged(refs.inboundStaffing, '');
+            if (refs.inboundSignals) { setHtmlIfChanged(refs.inboundSignals, ''); refs.inboundSignals.style.display = 'none'; }
+            if (refs.inboundFocus) setHtmlIfChanged(refs.inboundFocus, '<div class="ct-inbound-empty"><strong>' + (blocked ? (state.queueFeedStatus === "AUTH_REQUIRED" ? 'INBOUND FEED AUTH REQUIRED' : 'INBOUND FEED LOAD ERROR') : (connecting ? 'INBOUND AUTO-FEED STARTING' : 'INBOUND FEED NOT LOADED')) + '</strong><span>' + (blocked ? (state.queueFeedStatus === "AUTH_REQUIRED" ? 'The native Queue context is showing the CallTools login screen, so stale queue numbers are intentionally hidden.' : 'The native Queue context could not load. No stale queue numbers are presented as live.') : (connecting ? 'The monitor is loading the native CallTools Queues DOM. No extra tab or window is required.' : 'No verified Queue data is currently available.')) + '</span></div>');
+            if (refs.inboundTable) setHtmlIfChanged(refs.inboundTable, '');
             return;
         }
 
@@ -22174,16 +25095,16 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             }
 
             refs.inboundFocus.className = 'ct-inbound-findings ' + demandTone;
-            refs.inboundFocus.innerHTML =
+            setHtmlIfChanged(refs.inboundFocus,
                 '<div class="ct-inbound-findings-head">' +
                 '<strong>INBOUND OPERATIONAL FINDINGS</strong>' +
                 '<span class="ct-inbound-findings-badge ' + demandTone + '">' + badgeLabel + '</span>' +
                 '</div>' +
-                '<div class="ct-inbound-findings-list">' + findingsHtml + '</div>';
+                '<div class="ct-inbound-findings-list">' + findingsHtml + '</div>');
         }
 
         if (refs.inboundSignals) {
-            refs.inboundSignals.innerHTML = '';
+            setHtmlIfChanged(refs.inboundSignals, '');
             refs.inboundSignals.style.display = 'none';
         }
 
@@ -22194,7 +25115,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const archivedRows = archived.map(function (q, index) {
                 return { q:q, id: queueId(q, index), index:index, name:String(q.name || "Unnamed Queue").trim() || "Unnamed Queue", loggedIn:queueNumber(q,"loggedIn"), today:queueNumber(q,"callsTodayTotal"), answered:queueNumber(q,"callsTodayAnswered"), notAnswered:inboundNotAnswered(q), waiting:queueNumber(q,"waiting"), onCall:queueNumber(q,"onQueueCalls"), maxWait:queueNumber(q,"waitMax"), goals:queueNumber(q,"goals"), archived:true };
             });
-            refs.inboundTable.innerHTML = sorted.concat(archivedRows).map(function (row) {
+            setHtmlIfChanged(refs.inboundTable, sorted.concat(archivedRows).map(function (row) {
                 const archivedRow = Boolean(row.archived);
                 const qWait = row.maxWait, qWaiting = row.waiting, qToday = row.today, qAnswered = row.answered, qNotAnswered = row.notAnswered, qLoggedIn = row.loggedIn;
                 const qRate = qToday > 0 ? (qAnswered / qToday * 100).toFixed(1) + "%" : "—";
@@ -22213,7 +25134,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     '<span class="ct-qcol-goals">' + formatNumber(row.goals) + '</span>' +
                     '<span class="ct-qcol-state"><em>' + stateLabel + '</em></span>' +
                     '</div>';
-            }).join('');
+            }).join(''));
         }
 
         if (refs.inboundNote) {
@@ -22446,6 +25367,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     </div>
                 </div>
             `;
+        } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+            html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
         }
         return `
             <div class="ct-kpi" data-kpi="${escapeHtml(key)}">
