@@ -246,7 +246,7 @@ test("FINAL CLOSURE 429 & PAGINATION: fast 2-success cooldown recovery, Page-1 c
     const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
     assert.ok(contentSrc.includes("calls429Consecutive > 0 && globalCallsRateLimitUntil <= Date.now() && callsSuccessStreak >= 2"), "Must recover calls429Consecutive after 2 post-cooldown 200s");
     assert.ok(contentSrc.includes("const CALLS_MIN_GAP_MS = 4500;"), "Must preserve CALLS_MIN_GAP_MS = 4500");
-    assert.ok(contentSrc.includes("Number(fCache.lastSuccessfulPage || 0) >= 1"), "Must skip re-fetching Page 1 when Page 1 checkpoint already succeeded");
+    assert.ok(contentSrc.includes("const skipPage1 = Boolean(fCache.callsById.size > 0 && hasValidNextUrl);"), "Must skip re-fetching Page 1 only when a valid server nextPageUrl exists");
     assert.ok(contentSrc.includes("if (pagesFetchedThisCycle > 0 || fCache.callsById.size > 0)"), "Must flush PARTIAL/PAUSED_RATE_LIMIT checkpoint even if page 2 fails immediately");
 
     const dashSrc = fs.readFileSync(path.join(ROOT, "src", "dashboard.js"), "utf8");
@@ -291,4 +291,14 @@ test("DEEP ARCH: atomic navigator.locks cross-context scheduler, nextPageUrl fol
         })
     ]);
     assert.equal(maxConcurrent, 1, "Two simultaneous contexts must never execute concurrently inside atomic lock");
+});
+
+test("FINAL ARCH CLOSURE: zero fabricated page URLs, legacy checkpoint migration, 404 blacklist, priority queue, and fail-closed", () => {
+    const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
+    assert.ok(!contentSrc.includes('rebuildBaseUrl + "&page=" + pgNum'), "Must NEVER manufacture page URLs from pgNum");
+    assert.ok(contentSrc.includes("failedContinuationUrls"), "404 continuation URLs must be recorded and never retried automatically");
+    assert.ok(contentSrc.includes("callsPriorityQueue"), "Must prioritize essential counts/sales above historical pagination backfill");
+    assert.ok(contentSrc.includes("failing closed for non-essential /api/calls/ backfill"), "Must fail closed if shared Web Locks unavailable in browser");
+    assert.ok(contentSrc.includes("callsRequestAuditLog"), "Must record consumer/priority/status audit log for every /api/calls/ request");
+    assert.ok(contentSrc.includes("nextPageUrl: (typeof fCache.nextPageUrl ==="), "saveLftCallsToIdb must persist nextPageUrl, queryFingerprint, and failedContinuationUrls");
 });
