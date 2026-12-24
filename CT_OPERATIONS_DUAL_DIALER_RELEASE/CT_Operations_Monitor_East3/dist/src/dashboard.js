@@ -5726,6 +5726,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             <button type="button" class="ct-header-nav-btn" data-ref="headerAgentMonitor" title="Inspect Workforce Investigation &amp; Active Call Exceptions">Agent Monitor</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerReportsCenter" title="Jump to Enterprise Reports Center">Reports Center</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerRoomIntel" title="Open Room Intelligence, Forecasting &amp; Recommendations">Room Intel</button>
+                            <button type="button" class="ct-header-nav-btn" data-ref="headerDidIntel" title="Open Independent DID Intelligence &amp; Reputation Center">DID Intel</button>
                             <button type="button" class="ct-header-nav-btn" data-ref="headerLiveFilters" title="Jump to Live Filter Targeting">Live Filters</button>
                             <button type="button" class="ct-feeds-pill-btn ct-op-pill-feeds" data-ref="feedsHealthPill" title="Inspect independent health of all monitored data feeds" style="display:none;">Feeds</button>
                             <button class="ct-header-refresh ct-op-btn-icon" type="button" data-ref="headerRefresh" aria-label="Refresh live CallTools data" title="Refresh live CallTools data">↻</button>
@@ -6935,6 +6936,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             headerAgentMonitor: root.querySelector('[data-ref="headerAgentMonitor"]'),
             headerReportsCenter: root.querySelector('[data-ref="headerReportsCenter"]'),
             headerRoomIntel: root.querySelector('[data-ref="headerRoomIntel"]'),
+            headerDidIntel: root.querySelector('[data-ref="headerDidIntel"]'),
             headerLiveFilters: root.querySelector('[data-ref="headerLiveFilters"]'),
             topOpCommandBar: root.querySelector('[data-ref="topOpCommandBar"]'),
             topOpLoggedIn: root.querySelector('[data-ref="topOpLoggedIn"]'),
@@ -8100,6 +8102,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     return;
                 }
 
+                const didOpenBtn = event.target.closest("[data-open-did-intel]");
+                if (didOpenBtn) {
+                    event.preventDefault();
+                    if (typeof openDidIntelCenter === "function") openDidIntelCenter();
+                    return;
+                }
+
                 const didRepBtn = event.target.closest("[data-did-reputation-refresh]");
                 if (didRepBtn) {
                     event.preventDefault();
@@ -8905,6 +8914,13 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                 state.activeReportsTab = "room-intelligence";
                 writeStorage("ct_east3_active_reports_tab", "room-intelligence");
                 openReportsCenter();
+            });
+        }
+        if (refs.headerDidIntel) {
+            refs.headerDidIntel.addEventListener("click", function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof openDidIntelCenter === "function") openDidIntelCenter();
             });
         }
         if (refs.headerLiveFilters) {
@@ -15026,13 +15042,28 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                                         <td><strong>Month-to-Date (MTD)</strong></td>
                                         <td>${mtd.daysCount || 1} days</td>
                                         <td>${formatNumber(mtd.dials || 0)}</td>
-                                        <td>${formatNumber(mtd.connects || 0)}</td>
+                                        <td>${formatNumber(mtd.hellos !== undefined ? mtd.hellos : (mtd.connects || 0))}</td>
                                         <td>${formatNumber(mtd.bridges || 0)}</td>
                                         <td><strong style="color:#4ade80;">${formatNumber(mtd.verifiedSales || 0)}</strong></td>
                                         <td>${mtd.connectRate !== null && mtd.connectRate !== undefined ? mtd.connectRate.toFixed(2) + "%" : "—"}</td>
                                         <td>${mtd.bridgeRate !== null && mtd.bridgeRate !== undefined ? mtd.bridgeRate.toFixed(2) + "%" : "—"}</td>
                                         <td>${mtd.inboundAnswerRate !== null && mtd.inboundAnswerRate !== undefined ? mtd.inboundAnswerRate.toFixed(2) + "%" : "—"}</td>
                                     </tr>
+                                    ${(() => {
+                                        const wow = (misSummary && misSummary.wow) ? misSummary.wow : null;
+                                        if (!wow) return "";
+                                        return '<tr>' +
+                                            '<td><strong>Week-over-Week (WoW · ' + escapeHtml(wow.baselineDateKey || "7d ago") + ')</strong></td>' +
+                                            '<td>' + (wow.baselineAvailable ? "AVAILABLE" : "HISTORICAL_UNAVAILABLE") + '</td>' +
+                                            '<td>' + renderDelta(wow.dials, false) + '</td>' +
+                                            '<td>' + renderDelta(wow.connects, false) + '</td>' +
+                                            '<td>' + renderDelta(wow.bridges, false) + '</td>' +
+                                            '<td>' + renderDelta(wow.verifiedSales, false) + '</td>' +
+                                            '<td>' + renderDelta(wow.connectRate, true) + '</td>' +
+                                            '<td>MTD Pitches: ' + (mtd.pitches !== null && mtd.pitches !== undefined ? formatNumber(mtd.pitches) : "UNAVAILABLE") + '</td>' +
+                                            '<td>—</td>' +
+                                        '</tr>';
+                                    })()}
                                 </tbody>
                             </table>
                         </div>
@@ -15067,23 +15098,28 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                         }
                         const did = state.didReputationSummary || null;
                         const cf = (did && did.carrierFlags) ? did.carrierFlags : {};
+                        const insp = did ? Number(did.inspectedCount || 0) : 0;
+                        const uninsp = did ? Number(did.uninspectedCount !== undefined ? did.uninspectedCount : Math.max(0, (did.totalDids || 0) - insp)) : 0;
                         const statusTxt = did
-                            ? (did.coverageStatus + " (" + did.inspectedCount + " inspected / " + did.expectedScopeCount + " scope)")
+                            ? (did.coverageStatus + " (" + insp + " inspected / " + uninsp + " uninspected / " + (did.totalDids || 0) + " total)")
                             : (state.didReputationLoading ? "LOADING READ-ONLY..." : (state.didReputationError ? ("ERROR: " + state.didReputationError) : "UNAVAILABLE / CLICK REFRESH"));
                         return '<div id="ct-did-reputation-mis-card" style="margin-top:16px;padding:12px;border:1px solid rgba(56,189,248,0.28);border-radius:8px;background:rgba(15,23,42,0.72);">' +
                             '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
                                 '<div>' +
-                                    '<h4 style="margin:0;font-size:12px;font-weight:800;color:#e2e8f0;text-transform:uppercase;letter-spacing:0.05em;">DID / CallerID Reputation (Read-Only /api/callerids/)</h4>' +
+                                    '<h4 style="margin:0;font-size:12px;font-weight:800;color:#e2e8f0;text-transform:uppercase;letter-spacing:0.05em;">DID / CallerID Reputation Summary (Read-Only /api/callerids/)</h4>' +
                                     '<div style="font-size:11px;color:#94a3b8;margin-top:2px;">Status: ' + escapeHtml(statusTxt) + '</div>' +
                                 '</div>' +
-                                '<button type="button" class="ct-review-btn" data-did-reputation-refresh="1">Refresh DID Reputation</button>' +
+                                '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                                    '<button type="button" class="ct-review-btn" data-did-reputation-refresh="1">Refresh DID Summary</button>' +
+                                    '<button type="button" class="ct-review-btn is-approve" data-open-did-intel="1">Open DID Intelligence Center &rarr;</button>' +
+                                '</div>' +
                             '</div>' +
                             (did ? (
                                 '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;font-size:11px;">' +
                                     '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">TOTAL DIDS</div><strong>' + formatNumber(did.totalDids) + '</strong></div>' +
-                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">NEGATIVE REP</div><strong style="color:#f87171;">' + formatNumber(did.negativeReputationCount) + (did.negativeReputationPct !== null ? (' (' + did.negativeReputationPct + '%)') : '') + '</strong></div>' +
-                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">AT&amp;T FLAGS</div><strong>' + formatNumber(cf.att || 0) + '</strong></div>' +
-                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">VERIZON FLAGS</div><strong>' + formatNumber(cf.verizon || 0) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">UNINSPECTED</div><strong style="color:#fbbf24;">' + formatNumber(uninsp) + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">FLAGGED REP</div><strong style="color:#f87171;">' + (insp > 0 ? (formatNumber(did.negativeReputationCount) + ' (' + did.negativeReputationPct + '%)') : 'UNINSPECTED') + '</strong></div>' +
+                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">AT&amp;T / VZN</div><strong>' + formatNumber(cf.att || 0) + ' / ' + formatNumber(cf.verizon || 0) + '</strong></div>' +
                                     '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">T-MOBILE FLAGS</div><strong>' + formatNumber(cf.tmobile || 0) + '</strong></div>' +
                                     '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">FTC / SPAM</div><strong>' + formatNumber((cf.ftc || 0) + (cf.trueSpam || 0)) + '</strong></div>' +
                                 '</div>' +
@@ -20160,17 +20196,17 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             const existingLow = state.recentAlerts.find(function (a) {
                 return a && (a.conditionKey === selected.__id + ":LOW_LEADS" || (runway.shared && a.conditionKey === "REALTIME:LOW_LEADS"));
             });
-            // Canonical Low Lead Runway rule: strictly BELOW threshold (2,000) verified callable leads only (0 is handled by exhaustion rule)
+            // Canonical Low Lead Runway rule: strictly BELOW threshold (2,000) verified callable leads, including verified 0
             if (verifiedLeads === null || !Number.isFinite(verifiedLeads)) {
-                // Missing, stale, unverified or mismatched inventory: never trigger false Low Lead Runway alert
+                // Missing, stale, unverified or mismatched inventory: UNKNOWN; never trigger false Low Lead Runway alert
                 return;
             }
-            if (verifiedLeads >= threshold || verifiedLeads === 0) {
-                // Recovery to >= threshold (2,000) or transition to 0-lead exhaustion resolves Low Lead Runway
+            if (verifiedLeads >= threshold) {
+                // Recovery to >= threshold (2,000) resolves Low Lead Runway
                 clearRunwayForScope();
                 return;
             }
-            // Strictly 0 < verifiedLeads < threshold
+            // Strictly 0 <= verifiedLeads < threshold
             const severity = (verifiedLeads < 500 || (runway.measured && runway.minutes <= 5)) ? "critical" : "warning";
             const runwayText = runway.measured ? ("~" + runway.label + " at observed depletion rate") : ("below " + formatNumber(threshold) + " verified callable leads");
             if (existingLow) {
@@ -25722,6 +25758,382 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
         } catch (error) {
             return;
         }
+    }
+
+    // =========================================================================
+    // INDEPENDENT DID INTELLIGENCE & REPUTATION CENTER (13 VIEWS — EAST-3)
+    // Isolated from MIS and Sales Review. Virtualized 6,680-DID Explorer.
+    // =========================================================================
+    const DID_TABS = [
+        { id: "overview", label: "1. Executive Overview" },
+        { id: "inventory", label: "2. Inventory & Lifecycle" },
+        { id: "reputation", label: "3. Reputation Intelligence" },
+        { id: "carrier-risk", label: "4. Carrier Risk & SIP 6xx" },
+        { id: "spam-complaints", label: "5. Spam & Complaints" },
+        { id: "usage-efficiency", label: "6. Usage & Efficiency" },
+        { id: "group-intel", label: "7. Caller ID Groups" },
+        { id: "campaign-attr", label: "8. Campaign Attribution" },
+        { id: "explorer", label: "9. Individual DID Explorer" },
+        { id: "historical", label: "10. Historical Intelligence" },
+        { id: "alerts", label: "11. Alerts & Exceptions" },
+        { id: "data-quality", label: "12. Data Quality & Recon" },
+        { id: "reports-exports", label: "13. Reports & Exports" }
+    ];
+
+    function getDidIntelOverlay() {
+        let el = typeof document !== "undefined" ? document.getElementById("ct-did-intel-overlay") : null;
+        if (!el && typeof document !== "undefined" && document.body) {
+            el = document.createElement("div");
+            el.id = "ct-did-intel-overlay";
+            el.setAttribute("role", "dialog");
+            el.setAttribute("aria-label", "EAST-3 DID Intelligence & Reputation Center");
+            document.body.appendChild(el);
+            el.addEventListener("click", handleDidIntelClick);
+            el.addEventListener("input", handleDidIntelFilterChange);
+            el.addEventListener("change", handleDidIntelFilterChange);
+        }
+        return el;
+    }
+
+    function openDidIntelCenter() {
+        state.didCenterOpen = true;
+        if (!state.didCenterTab) state.didCenterTab = "overview";
+        if (!state.didCenterFilters) state.didCenterFilters = { groupId: "all", repStatus: "all", geoState: "all", search: "", minDials: 0, page: 1, pageSize: 50, sortKey: "dialsToday", sortDir: "desc" };
+        const el = getDidIntelOverlay();
+        if (el) el.classList.add("is-open");
+        if (!state.didReconciledData && !state.didCenterLoading) {
+            refreshDidIntelData(false);
+        } else {
+            renderDidIntelCenter();
+        }
+    }
+
+    function closeDidIntelCenter() {
+        state.didCenterOpen = false;
+        state.didSelectedRecordId = null;
+        const el = typeof document !== "undefined" ? document.getElementById("ct-did-intel-overlay") : null;
+        if (el) el.classList.remove("is-open");
+    }
+
+    function refreshDidIntelData(forceRefresh) {
+        if (typeof window === "undefined" || !window.CT || typeof window.CT.syncDidIntelligenceReadOnly !== "function") {
+            state.didCenterError = "CT.syncDidIntelligenceReadOnly unavailable in current context";
+            renderDidIntelCenter();
+            return;
+        }
+        if (state.didCenterLoading) return;
+        state.didCenterLoading = true;
+        state.didCenterError = null;
+        renderDidIntelCenter();
+        Promise.resolve(window.CT.syncDidIntelligenceReadOnly({ forceRefresh: Boolean(forceRefresh) }))
+            .then(raw => {
+                const mod = typeof CTDataIntelligence !== "undefined" ? CTDataIntelligence : (window.CTDataIntelligence || {});
+                const didLib = mod.DIDIntelligence;
+                if (didLib && typeof didLib.reconcileDidDataset === "function") {
+                    const rec = didLib.reconcileDidDataset(raw, Date.now());
+                    state.didReconciledData = rec;
+                    if (typeof didLib.recordDidDailySnapshot === "function") {
+                        didLib.recordDidDailySnapshot(rec, typeof localStorage !== "undefined" ? localStorage : null, Date.now());
+                    }
+                    if (intelligenceEngine && intelligenceEngine.incidentRegistry && rec.completeness === "COMPLETE") {
+                        if (rec.totals.inspectedCount === 0 && typeof intelligenceEngine.upsertIncident === "function") {
+                            intelligenceEngine.upsertIncident({
+                                dedupKey: "did_reputation_uninspected",
+                                metric: "DID_REPUTATION_COVERAGE",
+                                status: "UNVERIFIED",
+                                severity: "warning",
+                                targetId: "EAST-3_DID_POOL",
+                                targetName: "Account DID Pool (" + rec.totals.uniqueDids + " DIDs)",
+                                message: "0 / " + rec.totals.uniqueDids + " DIDs have completed CallTools reputation checks (uninspected != clean)."
+                            });
+                        }
+                    }
+                }
+                state.didCenterLoading = false;
+                renderDidIntelCenter();
+            })
+            .catch(err => {
+                state.didCenterLoading = false;
+                state.didCenterError = String((err && err.message) || err || "DID sync failed");
+                renderDidIntelCenter();
+            });
+    }
+
+    function getFilteredDidRows(rec) {
+        const rows = Array.isArray(rec?.rows) ? rec.rows : [];
+        const f = state.didCenterFilters || {};
+        const q = String(f.search || "").trim().toLowerCase();
+        const gid = f.groupId && f.groupId !== "all" ? Number(f.groupId) : null;
+        const rep = f.repStatus && f.repStatus !== "all" ? f.repStatus : null;
+        const geo = f.geoState && f.geoState !== "all" ? f.geoState : null;
+        const minD = Number(f.minDials || 0);
+        const filtered = rows.filter(r => {
+            if (gid !== null && !(r.groupIds || []).includes(gid)) return false;
+            if (rep && r.reputationStatus !== rep) return false;
+            if (geo && r.geoState !== geo) return false;
+            if (minD > 0 && r.dialsToday < minD) return false;
+            if (q && !(String(r.phoneNumber || "").toLowerCase().includes(q) || String(r.id).includes(q) || String(r.name || "").toLowerCase().includes(q) || String(r.geoState || "").toLowerCase().includes(q))) return false;
+            return true;
+        });
+        const sKey = f.sortKey || "dialsToday";
+        const dir = f.sortDir === "asc" ? 1 : -1;
+        filtered.sort((a, b) => {
+            const va = a[sKey] ?? -1;
+            const vb = b[sKey] ?? -1;
+            if (typeof va === "string" || typeof vb === "string") return String(va).localeCompare(String(vb)) * dir;
+            return (Number(va) - Number(vb)) * dir;
+        });
+        return filtered;
+    }
+
+    function triggerDidCsvDownload(mode) {
+        const mod = typeof CTDataIntelligence !== "undefined" ? CTDataIntelligence : (window.CTDataIntelligence || {});
+        const didLib = mod.DIDIntelligence;
+        if (!didLib || !state.didReconciledData) return;
+        const hist = didLib.getDidHistoricalSummary(typeof localStorage !== "undefined" ? localStorage : null, state.didReconciledData.pacificDateKey);
+        const csv = didLib.exportDidReportToCsvText(state.didReconciledData, mode, hist);
+        if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof document !== "undefined") {
+            const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "CT_EAST3_DID_" + mode + "_" + (state.didReconciledData.pacificDateKey || "today") + ".csv";
+            document.body.appendChild(a);
+            if (typeof MouseEvent === "function") {
+                a.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            }
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    }
+
+    function handleDidIntelFilterChange(event) {
+        const t = event.target;
+        if (!t) return;
+        const f = state.didCenterFilters || (state.didCenterFilters = { groupId: "all", repStatus: "all", geoState: "all", search: "", minDials: 0, page: 1, pageSize: 50, sortKey: "dialsToday", sortDir: "desc" });
+        if (t.matches("[data-did-filter-group]")) { f.groupId = t.value; f.page = 1; renderDidIntelCenter(); }
+        else if (t.matches("[data-did-filter-rep]")) { f.repStatus = t.value; f.page = 1; renderDidIntelCenter(); }
+        else if (t.matches("[data-did-filter-geo]")) { f.geoState = t.value; f.page = 1; renderDidIntelCenter(); }
+        else if (t.matches("[data-did-filter-min-dials]")) { f.minDials = Number(t.value || 0); f.page = 1; renderDidIntelCenter(); }
+        else if (t.matches("[data-did-filter-search]")) { f.search = t.value; f.page = 1; renderDidIntelCenter(); }
+    }
+
+    function handleDidIntelClick(event) {
+        const t = event.target;
+        if (!t) return;
+        if (t.closest("[data-did-close]")) { closeDidIntelCenter(); return; }
+        if (t.closest("[data-did-sync]")) { refreshDidIntelData(true); return; }
+        const tabBtn = t.closest("[data-did-tab]");
+        if (tabBtn) { state.didCenterTab = tabBtn.getAttribute("data-did-tab"); renderDidIntelCenter(); return; }
+        const csvBtn = t.closest("[data-did-csv]");
+        if (csvBtn) { triggerDidCsvDownload(csvBtn.getAttribute("data-did-csv")); return; }
+        const rowEl = t.closest("[data-did-open-id]");
+        if (rowEl) { state.didSelectedRecordId = Number(rowEl.getAttribute("data-did-open-id")); state.didDrawerCalls = null; renderDidIntelCenter(); return; }
+        if (t.closest("[data-did-drawer-close]")) { state.didSelectedRecordId = null; renderDidIntelCenter(); return; }
+        const pgBtn = t.closest("[data-did-page]");
+        if (pgBtn && state.didCenterFilters) { state.didCenterFilters.page = Math.max(1, Number(pgBtn.getAttribute("data-did-page"))); renderDidIntelCenter(); return; }
+        const sortBtn = t.closest("[data-did-sort]");
+        if (sortBtn && state.didCenterFilters) {
+            const k = sortBtn.getAttribute("data-did-sort");
+            if (state.didCenterFilters.sortKey === k) state.didCenterFilters.sortDir = state.didCenterFilters.sortDir === "desc" ? "asc" : "desc";
+            else { state.didCenterFilters.sortKey = k; state.didCenterFilters.sortDir = "desc"; }
+            renderDidIntelCenter();
+            return;
+        }
+        const callProbeBtn = t.closest("[data-did-fetch-calls]");
+        if (callProbeBtn && window.CT && typeof window.CT.queryDidRecentCallsReadOnly === "function") {
+            const ph = callProbeBtn.getAttribute("data-did-fetch-calls");
+            state.didDrawerCallsLoading = true;
+            renderDidIntelCenter();
+            window.CT.queryDidRecentCallsReadOnly(ph).then(res => { state.didDrawerCalls = res; state.didDrawerCallsLoading = false; renderDidIntelCenter(); }).catch(err => { state.didDrawerCalls = { error: String(err && err.message || err) }; state.didDrawerCallsLoading = false; renderDidIntelCenter(); });
+        }
+    }
+
+    function renderDidIntelCenter() {
+        if (!state.didCenterOpen) return;
+        const el = getDidIntelOverlay();
+        if (!el) return;
+        const rec = state.didReconciledData || null;
+        const tab = state.didCenterTab || "overview";
+        const f = state.didCenterFilters || { groupId: "all", repStatus: "all", geoState: "all", search: "", minDials: 0, page: 1, pageSize: 50 };
+        const mod = typeof CTDataIntelligence !== "undefined" ? CTDataIntelligence : (window.CTDataIntelligence || {});
+        const didLib = mod.DIDIntelligence;
+        const hist = didLib ? didLib.getDidHistoricalSummary(typeof localStorage !== "undefined" ? localStorage : null, rec ? rec.pacificDateKey : null) : null;
+        const tot = rec ? rec.totals : {};
+        const repBadgeCls = (tot.flagged || 0) > 0 ? "is-flagged" : ((tot.inspectedCount || 0) > 0 ? "is-clean" : "is-uninspected");
+        const repSummaryLabel = rec ? ((tot.inspectedCount || 0) === 0 ? ("UNINSPECTED (0/" + formatNumber(tot.uniqueDids) + " Checked)") : (formatNumber(tot.inspectedCount) + " Checked / " + formatNumber(tot.flagged) + " Flagged")) : "SYNCING...";
+
+        let bodyHtml = "";
+        if (state.didCenterLoading && !rec) {
+            bodyHtml = '<div class="ct-did-banner is-info">Syncing deduplicated CallTools DID Inventory, /api/callerids/stats/, Groups, and Strategies (Read-Only)...</div>';
+        } else if (state.didCenterError && !rec) {
+            bodyHtml = '<div class="ct-did-banner is-warn">DID Sync Error: ' + escapeHtml(state.didCenterError) + '</div>';
+        } else if (rec) {
+            const filteredRows = getFilteredDidRows(rec);
+            const covBanner = tot.inspectedCount === 0
+                ? '<div class="ct-did-banner is-warn"><strong>Reputation Coverage: 0 / ' + formatNumber(tot.uniqueDids) + ' Inspected (UNINSPECTED).</strong> CallTools Last Reputation Check On is null across all DIDs. Uninspected does NOT mean verified clean. SIP 6xx carrier rejections &amp; Human Connect telemetry remain active below.</div>'
+                : "";
+
+            if (tab === "overview") {
+                bodyHtml = covBanner +
+                    '<div class="ct-did-kpi-grid">' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Unique Account DIDs</div><div class="ct-did-kpi-val">' + formatNumber(tot.uniqueDids) + '</div><div class="ct-did-kpi-sub">' + escapeHtml(rec.completeness) + ' (' + formatNumber(rec.pagination.statsDupStripped) + ' dup stats stripped)</div></div>' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Active Today (Dialed)</div><div class="ct-did-kpi-val">' + formatNumber(tot.activeTodayCount) + '</div><div class="ct-did-kpi-sub">' + (tot.utilizationPct || 0) + '% of total · Pool: ' + (tot.activePoolUtilizationPct !== null ? tot.activePoolUtilizationPct + '%' : '—') + '</div></div>' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Dials Today (US/Pacific)</div><div class="ct-did-kpi-val">' + formatNumber(tot.dialsToday) + '</div><div class="ct-did-kpi-sub">Lifetime: ' + formatNumber(tot.lifetimeDials) + '</div></div>' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Human Connect Rate</div><div class="ct-did-kpi-val">' + (tot.humanRatePct !== null ? tot.humanRatePct + '%' : '—') + '</div><div class="ct-did-kpi-sub">' + formatNumber(tot.humanToday) + ' Human · ' + (tot.attemptsPerHuman !== null ? tot.attemptsPerHuman + ' att/hum' : '—') + '</div></div>' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">SIP 6xx Rejections</div><div class="ct-did-kpi-val" style="color:#f87171;">' + formatNumber(tot.sip6xxToday) + '</div><div class="ct-did-kpi-sub">' + (tot.sip6xxRatePct !== null ? tot.sip6xxRatePct + '%' : '—') + ' across ' + formatNumber(tot.didsWithSip6xx) + ' DIDs</div></div>' +
+                        '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Reputation State</div><div class="ct-did-kpi-val" style="font-size:15px;">' + escapeHtml(repSummaryLabel) + '</div><div class="ct-did-kpi-sub">Verified Clean: ' + formatNumber(tot.verifiedClean) + ' · Flagged: ' + formatNumber(tot.flagged) + '</div></div>' +
+                    '</div>' +
+                    '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Caller ID Groups Summary (Unique Union = ' + formatNumber(tot.uniqueDids) + ')</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Group</th><th>Reported Size</th><th>Unique DIDs</th><th>Active Today</th><th>Util %</th><th>Dials Today</th><th>Human %</th><th>SIP 6xx</th><th>Lifetime</th></tr></thead><tbody>' +
+                    rec.groupsSummary.map(g => '<tr><td><strong>' + escapeHtml(g.name) + '</strong> (#' + g.id + ')</td><td>' + formatNumber(g.reportedSize) + '</td><td>' + formatNumber(g.uniqueCount) + '</td><td>' + formatNumber(g.activeTodayCount) + '</td><td>' + g.utilizationPct + '%</td><td>' + formatNumber(g.dialsToday) + '</td><td>' + (g.humanRatePct !== null ? g.humanRatePct + '%' : '—') + '</td><td>' + formatNumber(g.sip6xxToday) + '</td><td>' + formatNumber(g.lifetimeDials) + '</td></tr>').join("") +
+                    '</tbody></table></div></div>';
+            } else if (tab === "inventory") {
+                const topStates = Object.entries(rec.geoStates || {}).sort((a, b) => b[1] - a[1]).slice(0, 15);
+                bodyHtml = '<div class="ct-did-kpi-grid">' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Campaign Enabled</div><div class="ct-did-kpi-val">' + formatNumber(tot.campaignEnabledTrue) + '</div><div class="ct-did-kpi-sub">Disabled: ' + formatNumber(tot.campaignEnabledFalse) + '</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">STI Verified (Attested)</div><div class="ct-did-kpi-val">' + formatNumber(tot.stiVerifiedTrue) + '</div><div class="ct-did-kpi-sub">Note: STI != Clean Reputation</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Inbound Routes Linked</div><div class="ct-did-kpi-val">' + formatNumber(tot.inboundRouteLinked) + '</div><div class="ct-did-kpi-sub">1:1 DID Routing</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Recently Deleted</div><div class="ct-did-kpi-val">' + (tot.recentlyDeletedCount !== null ? formatNumber(tot.recentlyDeletedCount) : '—') + '</div><div class="ct-did-kpi-sub">Retired DIDs</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">10DLC / SMS / CNAM</div><div class="ct-did-kpi-val">' + formatNumber(tot.tendlcLinked) + ' / ' + formatNumber(tot.smsEnabled) + '</div><div class="ct-did-kpi-sub">CNAM Set: ' + formatNumber(tot.cnamPopulated) + '</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Avg Lifetime Dials/DID</div><div class="ct-did-kpi-val">' + formatNumber(tot.avgLifetimeDialsPerDid || 0) + '</div><div class="ct-did-kpi-sub">Account Total: ' + formatNumber(tot.lifetimeDials) + '</div></div>' +
+                    '</div><div class="ct-did-panel"><h4 class="ct-did-panel-title">Age Cohorts &amp; Top Geographic Jurisdictions (state field = US/CA Region)</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Age Cohort</th><th>DIDs</th><th>Active Today</th><th>Dials</th><th>Human %</th><th>SIP 6xx</th></tr></thead><tbody>' +
+                    Object.entries(rec.ageCohorts).map(([k, v]) => '<tr><td>' + escapeHtml(k) + '</td><td>' + formatNumber(v.count) + '</td><td>' + formatNumber(v.active) + '</td><td>' + formatNumber(v.dials) + '</td><td>' + (v.dials > 0 ? ((v.human / v.dials) * 100).toFixed(2) + '%' : '—') + '</td><td>' + formatNumber(v.sip6xx) + '</td></tr>').join("") +
+                    '</tbody></table></div><div style="margin-top:10px;font-size:11px;color:#94a3b8;">Top Regions: ' + topStates.map(([st, cnt]) => escapeHtml(st) + ': ' + formatNumber(cnt)).join(" · ") + '</div></div>';
+            } else if (tab === "reputation") {
+                bodyHtml = covBanner + '<div class="ct-did-kpi-grid">' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Verified Clean</div><div class="ct-did-kpi-val" style="color:#34d399;">' + formatNumber(tot.verifiedClean) + '</div><div class="ct-did-kpi-sub">Checked &amp; Unflagged</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Flagged DIDs</div><div class="ct-did-kpi-val" style="color:#f87171;">' + formatNumber(tot.flagged) + '</div><div class="ct-did-kpi-sub">Negative Rep or Provider Flag</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Uninspected DIDs</div><div class="ct-did-kpi-val" style="color:#fbbf24;">' + formatNumber(tot.uninspected) + '</div><div class="ct-did-kpi-sub">Null Check Timestamp</div></div>' +
+                    '<div class="ct-did-kpi-card"><div class="ct-did-kpi-lbl">Inspection Coverage %</div><div class="ct-did-kpi-val">' + tot.inspectedPct + '%</div><div class="ct-did-kpi-sub">' + formatNumber(tot.inspectedCount) + ' / ' + formatNumber(tot.uniqueDids) + '</div></div>' +
+                    '</div>';
+            } else if (tab === "carrier-risk") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Carrier Reputation &amp; SIP 6xx Early-Warning Matrix</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Carrier / Signal</th><th>DIDs Checked</th><th>DIDs Flagged</th><th>Notes</th></tr></thead><tbody>' +
+                    ['att', 'verizon', 'tmobile'].map(k => '<tr><td>' + k.toUpperCase() + '</td><td>' + formatNumber(rec.providerSummary[k].checked) + '</td><td>' + formatNumber(rec.providerSummary[k].flagged) + '</td><td>' + (rec.providerSummary[k].checked === 0 ? 'Uninspected in CallTools account' : 'Active') + '</td></tr>').join("") +
+                    '</tbody></table></div></div>' +
+                    '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Top SIP 6xx Carrier Rejections (Observational · Min-Sample Flagged)</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>DID</th><th>State</th><th>Dials</th><th>SIP 6xx</th><th>SIP 6xx %</th><th>Human %</th><th>Sample Confidence</th></tr></thead><tbody>' +
+                    rec.sip6xxRanked.slice(0, 40).map(r => '<tr data-did-open-id="' + r.id + '" style="cursor:pointer;"><td>' + escapeHtml(r.phoneNumber) + '</td><td>' + escapeHtml(r.geoState) + '</td><td>' + formatNumber(r.dialsToday) + '</td><td style="color:#f87171;">' + formatNumber(r.sip6xxToday) + '</td><td>' + (r.sip6xxRatePct !== null ? r.sip6xxRatePct + '%' : '—') + '</td><td>' + (r.humanRatePct !== null ? r.humanRatePct + '%' : '—') + '</td><td>' + (r.dialsToday < 10 ? 'LOW SAMPLE (<10)' : 'WATCH (>=10)') + '</td></tr>').join("") +
+                    '</tbody></table></div></div>';
+            } else if (tab === "spam-complaints") {
+                const providers = didLib ? didLib.ExternalReputationRegistry.getProviderStatuses(rec) : [];
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">FTC &amp; App-Level Spam Engines (/api/callerids/stats/)</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Engine</th><th>Checked</th><th>Flagged</th></tr></thead><tbody>' +
+                    [['ftc', 'FTC Complaints'], ['trueSpam', 'TrueSpam'], ['iceHook', 'IceHook'], ['nomorobo', 'Nomorobo'], ['roboKiller', 'RoboKiller'], ['youmail', 'YouMail']].map(([k, lbl]) => '<tr><td>' + lbl + '</td><td>' + formatNumber(rec.providerSummary[k].checked) + '</td><td>' + formatNumber(rec.providerSummary[k].flagged) + '</td></tr>').join("") +
+                    '</tbody></table></div></div>' +
+                    '<div class="ct-did-panel"><h4 class="ct-did-panel-title">External Reputation Provider Integration Readiness</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Provider</th><th>Status</th><th>Requirement / Capability</th></tr></thead><tbody>' +
+                    providers.map(p => '<tr><td><strong>' + escapeHtml(p.name) + '</strong></td><td>' + escapeHtml(p.status) + '</td><td>' + escapeHtml(p.note) + '</td></tr>').join("") +
+                    '</tbody></table></div></div>';
+            } else if (tab === "usage-efficiency") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Dial Distribution &amp; Top Performing DIDs (Minimum Sample >= 20 Dials)</h4>' +
+                    '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px;font-size:11px;">' +
+                    Object.entries(rec.dialBuckets).map(([b, cnt]) => '<span class="ct-did-pill is-uninspected">' + escapeHtml(b) + ' dials: ' + formatNumber(cnt) + ' DIDs</span>').join("") +
+                    '</div><div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>DID</th><th>Dials</th><th>Cap Util %</th><th>Human</th><th>Human %</th><th>Attempts/Human</th><th>Machine %</th><th>SIP 6xx</th></tr></thead><tbody>' +
+                    (rec.topPerformersRanked.length ? rec.topPerformersRanked.slice(0, 30).map(r => '<tr data-did-open-id="' + r.id + '" style="cursor:pointer;"><td>' + escapeHtml(r.phoneNumber) + '</td><td>' + formatNumber(r.dialsToday) + '</td><td>' + (r.capUtilPct !== null ? r.capUtilPct + '%' : '—') + '</td><td>' + formatNumber(r.humanToday) + '</td><td>' + r.humanRatePct + '%</td><td>' + (r.attemptsPerHuman || '—') + '</td><td>' + r.machineRatePct + '%</td><td>' + formatNumber(r.sip6xxToday) + '</td></tr>').join("") : '<tr><td colspan="8" style="color:#94a3b8;">No DIDs reached the >= 20 dial ranking threshold in the current US/Pacific window yet.</td></tr>') +
+                    '</tbody></table></div></div>';
+            } else if (tab === "group-intel") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Group Overlap &amp; Exact Venn Partitions (Sum = ' + formatNumber(rec.groupsSummary.reduce((a, g) => a + g.uniqueCount, 0)) + ' Memberships -> ' + formatNumber(tot.uniqueDids) + ' Unique DIDs)</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Group A</th><th>Group B</th><th>Overlap Count</th><th>Subset Relationship</th></tr></thead><tbody>' +
+                    rec.pairwiseOverlaps.map(o => '<tr><td>' + escapeHtml(o.groupAName) + ' (#' + o.groupA + ')</td><td>' + escapeHtml(o.groupBName) + ' (#' + o.groupB + ')</td><td>' + formatNumber(o.overlapCount) + '</td><td>' + (o.bSubsetOfA ? 'Group B is 100% subset of Group A' : (o.aSubsetOfB ? 'Group A is 100% subset of Group B' : 'Disjoint / Partial')) + '</td></tr>').join("") +
+                    '</tbody></table></div><div style="margin-top:10px;font-size:11px;color:#94a3b8;">Exact Disjoint Partitions: ' + Object.entries(rec.exactPartitions).map(([k, v]) => '[' + escapeHtml(k) + ']: ' + formatNumber(v)).join(" · ") + '</div></div>';
+            } else if (tab === "campaign-attr") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Campaign &rarr; Strategy &rarr; Caller ID Group Attribution</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Strategy</th><th>Type</th><th>Primary Group</th><th>Max Daily Cap</th><th>Failover Strategy</th><th>Bound Campaigns</th></tr></thead><tbody>' +
+                    rec.strategies.map(st => '<tr><td><strong>' + escapeHtml(st.name) + '</strong> (#' + st.id + ')</td><td>' + escapeHtml(st.type) + '</td><td>' + escapeHtml(st.groupName || 'None') + ' (#' + (st.caller_id_group || '—') + ')</td><td>' + (st.max_dials_daily ?? 'No Cap') + '</td><td>' + (st.failover_caller_id_strategy ? '#' + st.failover_caller_id_strategy : 'None') + '</td><td>' + (st.boundCampaigns.map(c => escapeHtml(c.name) + (c.active ? ' [ACTIVE]' : ' [inactive]')).join(', ') || 'Unassigned') + '</td></tr>').join("") +
+                    '</tbody></table></div></div>';
+            } else if (tab === "explorer") {
+                const totalFiltered = filteredRows.length;
+                const totalPages = Math.max(1, Math.ceil(totalFiltered / f.pageSize));
+                const page = Math.min(totalPages, Math.max(1, f.page || 1));
+                const slice = filteredRows.slice((page - 1) * f.pageSize, page * f.pageSize);
+                bodyHtml = '<div class="ct-did-panel"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+                    '<h4 class="ct-did-panel-title" style="margin:0;">Virtualized DID Explorer (' + formatNumber(totalFiltered) + ' matched · Page ' + page + '/' + totalPages + ')</h4>' +
+                    '<div style="display:flex;gap:6px;">' +
+                    (page > 1 ? '<button type="button" class="ct-did-btn" data-did-page="' + (page - 1) + '">&larr; Prev 50</button>' : '') +
+                    (page < totalPages ? '<button type="button" class="ct-did-btn" data-did-page="' + (page + 1) + '">Next 50 &rarr;</button>' : '') +
+                    '</div></div>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr>' +
+                    '<th data-did-sort="phoneNumber" style="cursor:pointer;">Phone Number</th><th>Groups</th><th data-did-sort="geoState" style="cursor:pointer;">State</th><th data-did-sort="daysOld" style="cursor:pointer;">Age(d)</th><th>Reputation</th><th data-did-sort="dialsToday" style="cursor:pointer;">Dials</th><th data-did-sort="humanToday" style="cursor:pointer;">Human</th><th data-did-sort="humanRatePct" style="cursor:pointer;">Human%</th><th data-did-sort="sip6xxToday" style="cursor:pointer;">SIP 6xx</th><th data-did-sort="lifetimeDials" style="cursor:pointer;">Lifetime</th>' +
+                    '</tr></thead><tbody>' +
+                    slice.map(r => '<tr data-did-open-id="' + r.id + '" style="cursor:pointer;"><td><strong>' + escapeHtml(r.phoneNumber) + '</strong></td><td>' + escapeHtml((r.groupNames || []).join(', ')) + '</td><td>' + escapeHtml(r.geoState) + '</td><td>' + (r.daysOld ?? '—') + '</td><td><span class="ct-did-pill ' + (r.reputationStatus === 'FLAGGED' ? 'is-flagged' : (r.reputationStatus === 'VERIFIED_CLEAN' ? 'is-clean' : 'is-uninspected')) + '">' + escapeHtml(r.reputationStatus) + '</span></td><td>' + formatNumber(r.dialsToday) + '</td><td>' + formatNumber(r.humanToday) + '</td><td>' + (r.humanRatePct !== null ? r.humanRatePct + '%' : '—') + '</td><td>' + formatNumber(r.sip6xxToday) + '</td><td>' + formatNumber(r.lifetimeDials) + '</td></tr>').join("") +
+                    '</tbody></table></div></div>';
+            } else if (tab === "historical") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Forward-Only Daily Snapshots (US/Pacific Boundary)</h4>' +
+                    (hist && hist.status === "HISTORICAL_UNAVAILABLE" ? '<div class="ct-did-banner is-info">' + escapeHtml(hist.message) + '</div>' : '') +
+                    (hist && hist.movements && hist.movements.comparable ? '<div class="ct-did-banner is-info">Latest Movement (' + escapeHtml(hist.movements.fromDate) + ' &rarr; ' + escapeHtml(hist.movements.toDate) + '): Dials ' + hist.movements.dialsDelta + ' · SIP 6xx ' + hist.movements.sip6xxDelta + ' · Newly Flagged ' + hist.movements.newlyFlagged + ' · Recovered ' + hist.movements.recovered + '</div>' : '') +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Date (US/Pacific)</th><th>Completeness</th><th>Unique DIDs</th><th>Active DIDs</th><th>Dials</th><th>Human</th><th>SIP 6xx</th><th>Inspected</th><th>Flagged</th><th>Uninspected</th></tr></thead><tbody>' +
+                    ((hist && hist.days && hist.days.length) ? hist.days.map(d => '<tr><td>' + escapeHtml(d.dateKey) + '</td><td>' + escapeHtml(d.completeness) + '</td><td>' + formatNumber(d.uniqueDids) + '</td><td>' + formatNumber(d.activeTodayCount) + '</td><td>' + formatNumber(d.dialsToday) + '</td><td>' + formatNumber(d.humanToday) + '</td><td>' + formatNumber(d.sip6xxToday) + '</td><td>' + formatNumber(d.inspectedCount) + '</td><td>' + formatNumber(d.flaggedCount) + '</td><td>' + formatNumber(d.uninspectedCount) + '</td></tr>').join("") : '<tr><td colspan="10">No snapshots recorded yet.</td></tr>') +
+                    '</tbody></table></div></div>';
+            } else if (tab === "alerts") {
+                const activeAlerts = (intelligenceEngine && intelligenceEngine.incidentRegistry && Array.isArray(intelligenceEngine.incidentRegistry.active))
+                    ? intelligenceEngine.incidentRegistry.active.filter(i => i && String(i.dedupKey || "").startsWith("did_"))
+                    : [];
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">DID Incident Registry Signals</h4>' +
+                    (activeAlerts.length ? activeAlerts.map(a => '<div class="ct-did-banner is-warn"><strong>[' + escapeHtml(a.severity) + '] ' + escapeHtml(a.metric) + ':</strong> ' + escapeHtml(a.message) + '</div>').join("") : '<div class="ct-did-banner is-info">No active DID exceptions.</div>') +
+                    '</div>';
+            } else if (tab === "data-quality") {
+                const pg = rec.pagination || {};
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Pagination, Deduplication &amp; Source Reconciliation Proof</h4>' +
+                    '<div class="ct-did-table-wrap"><table class="ct-did-table"><thead><tr><th>Check</th><th>Observed Value</th><th>Status</th></tr></thead><tbody>' +
+                    '<tr><td>/api/callerids/ Deduplication</td><td>' + formatNumber(pg.callerIdsUnique) + ' unique / ' + formatNumber(pg.callerIdsServerCount) + ' server (' + pg.callerIdsDupStripped + ' dup stripped)</td><td>' + escapeHtml(rec.completeness) + '</td></tr>' +
+                    '<tr><td>/api/callerids/stats/ Unstable Sort Deduplication</td><td>' + formatNumber(pg.statsUnique) + ' unique from ' + formatNumber(pg.statsRawRows) + ' raw (' + pg.statsDupStripped + ' dup stripped)</td><td>VERIFIED</td></tr>' +
+                    '<tr><td>Stats Window Timezone</td><td>' + escapeHtml(rec.statsWindowTz) + ' (' + escapeHtml(rec.pacificDateKey) + ') vs Extension America/New_York</td><td>EXPLICITLY LABELED</td></tr>' +
+                    '<tr><td>Reputation Inspection Coverage</td><td>' + formatNumber(tot.inspectedCount) + ' / ' + formatNumber(tot.uniqueDids) + ' (' + tot.inspectedPct + '%)</td><td>' + (tot.inspectedCount === 0 ? 'UNINSPECTED' : 'ACTIVE') + '</td></tr>' +
+                    '<tr><td>Per-DID Monthly Dollar Cost ($ MRC)</td><td>' + (rec.subscription ? ('Account Subscription $' + formatNumber(rec.subscription.monthlyRecurringCost) + '/mo') : 'Unavailable') + '</td><td>PER-DID UNAVAILABLE</td></tr>' +
+                    '</tbody></table></div></div>';
+            } else if (tab === "reports-exports") {
+                bodyHtml = '<div class="ct-did-panel"><h4 class="ct-did-panel-title">Export Complete Reconciled DID Datasets (RFC-4180 CSV)</h4>' +
+                    '<div style="display:flex;gap:10px;flex-wrap:wrap;">' +
+                        '<button type="button" class="ct-did-btn is-primary" data-did-csv="inventory">Download Full DID Inventory &amp; Stats CSV (' + formatNumber(tot.uniqueDids) + ')</button>' +
+                        '<button type="button" class="ct-did-btn" data-did-csv="groups">Download Group Reconciliation CSV</button>' +
+                        '<button type="button" class="ct-did-btn" data-did-csv="sip6xx">Download SIP 6xx &amp; Carrier Risk CSV</button>' +
+                        '<button type="button" class="ct-did-btn" data-did-csv="historical">Download Daily Historical Trend CSV</button>' +
+                    '</div></div>';
+            }
+        }
+
+        let drawerHtml = "";
+        if (rec && state.didSelectedRecordId) {
+            const item = (rec.rows || []).find(r => r.id === state.didSelectedRecordId);
+            if (item) {
+                drawerHtml = '<div class="ct-did-drawer"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+                    '<strong style="font-size:15px;color:#38bdf8;">' + escapeHtml(item.phoneNumber) + '</strong>' +
+                    '<button type="button" class="ct-did-btn" data-did-drawer-close="1">&times; Close</button></div>' +
+                    '<div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">ID: ' + item.id + ' · ' + escapeHtml(item.name) + ' · State: ' + escapeHtml(item.geoState) + ' · Age: ' + (item.daysOld ?? '—') + 'd</div>' +
+                    '<div style="font-size:11px;line-height:1.7;">' +
+                        '<div>Reputation: <span class="ct-did-pill ' + repBadgeCls + '">' + escapeHtml(item.reputationStatus) + '</span></div>' +
+                        '<div>Groups: ' + escapeHtml((item.groupNames || []).join(', ') || 'None') + '</div>' +
+                        '<div>STI Verified: ' + String(item.stiVerified) + ' · Campaign Enabled: ' + String(item.campaignEnabled) + '</div>' +
+                        '<div>Today Dials: ' + formatNumber(item.dialsToday) + ' (Cap: ' + (item.maxDailyCap ?? '—') + ') · Lifetime: ' + formatNumber(item.lifetimeDials) + '</div>' +
+                        '<div>Human: ' + formatNumber(item.humanToday) + ' (' + (item.humanRatePct !== null ? item.humanRatePct + '%' : '—') + ') · Machine: ' + formatNumber(item.machineToday) + ' · SIP 6xx: ' + formatNumber(item.sip6xxToday) + '</div>' +
+                    '</div>' +
+                    '<div style="margin-top:12px;"><button type="button" class="ct-did-btn is-primary" data-did-fetch-calls="' + escapeHtml(item.phoneNumber) + '">Load Recent Calls for This DID (1 GET)</button></div>' +
+                    (state.didDrawerCallsLoading ? '<div style="margin-top:8px;font-size:11px;color:#38bdf8;">Loading single-DID call log...</div>' : '') +
+                    (state.didDrawerCalls ? '<pre style="margin-top:8px;font-size:10px;background:#0f172a;padding:8px;border-radius:6px;overflow:auto;max-height:240px;">' + escapeHtml(JSON.stringify(state.didDrawerCalls, null, 2)) + '</pre>' : '') +
+                '</div>';
+            }
+        }
+
+        const htmlOut = '<div class="ct-did-topbar"><div><h2 class="ct-did-title">EAST-3 DID INTELLIGENCE &amp; REPUTATION CENTER</h2>' +
+            '<div class="ct-did-sub">Independent Module · Stats Window: ' + escapeHtml(rec ? rec.statsWindowTz + ' (' + rec.pacificDateKey + ')' : '—') + ' · Completeness: ' + escapeHtml(rec ? rec.completeness : 'PENDING') + '</div></div>' +
+            '<div class="ct-did-controls">' +
+                '<span class="ct-did-pill ' + repBadgeCls + '">' + escapeHtml(repSummaryLabel) + '</span>' +
+                '<button type="button" class="ct-did-btn is-primary" data-did-sync="1">' + (state.didCenterLoading ? 'Syncing...' : 'Sync All DIDs') + '</button>' +
+                '<button type="button" class="ct-did-btn" data-did-close="1">&times; Close</button>' +
+            '</div></div>' +
+            '<div class="ct-did-filterbar">' +
+                '<label>Group: <select data-did-filter-group="1"><option value="all">All Groups</option>' + (rec ? rec.groupsSummary.map(g => '<option value="' + g.id + '"' + (String(f.groupId) === String(g.id) ? ' selected' : '') + '>' + escapeHtml(g.name) + ' (' + g.uniqueCount + ')</option>').join("") : '') + '</select></label>' +
+                '<label>Reputation: <select data-did-filter-rep="1"><option value="all">All</option><option value="UNINSPECTED"' + (f.repStatus === 'UNINSPECTED' ? ' selected' : '') + '>UNINSPECTED</option><option value="VERIFIED_CLEAN"' + (f.repStatus === 'VERIFIED_CLEAN' ? ' selected' : '') + '>VERIFIED_CLEAN</option><option value="FLAGGED"' + (f.repStatus === 'FLAGGED' ? ' selected' : '') + '>FLAGGED</option></select></label>' +
+                '<label>Min Dials: <input type="number" min="0" value="' + Number(f.minDials || 0) + '" data-did-filter-min-dials="1" style="width:65px;"/></label>' +
+                '<label>Search DID/Name/State: <input type="text" value="' + escapeHtml(f.search || '') + '" data-did-filter-search="1" placeholder="+1... / NY / 62888"/></label>' +
+            '</div>' +
+            '<div class="ct-did-tabs">' + DID_TABS.map(t => '<button type="button" class="ct-did-tab-btn' + (tab === t.id ? ' is-active' : '') + '" data-did-tab="' + t.id + '">' + escapeHtml(t.label) + '</button>').join("") + '</div>' +
+            '<div class="ct-did-body">' + bodyHtml + '</div>' + drawerHtml;
+
+        setHtmlIfChanged(el, htmlOut);
     }
 
     function escapeHtml(value) {

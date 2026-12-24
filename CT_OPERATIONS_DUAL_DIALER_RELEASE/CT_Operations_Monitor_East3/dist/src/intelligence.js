@@ -7688,7 +7688,9 @@
                     daysCount: Math.max(1, daysCount),
                     dials,
                     connects,
+                    hellos: connects,
                     bridges,
+                    pitches: null,
                     verifiedSales: sales,
                     inboundCalls: inCalls,
                     inboundAnswered: inAns,
@@ -7701,6 +7703,36 @@
 
             const wtd = sumPeriod(weekStartDateKey);
             const mtd = sumPeriod(monthStartDateKey);
+            let mtdPitchesSum = 0;
+            let mtdHasPitches = false;
+            for (const d of Object.keys(ledger.days || {})) {
+                if (d >= monthStartDateKey && d <= dateKey) {
+                    const roll = (d === dateKey && today) ? today : (ledger.days[d]?.latestRollup || ledger.days[d]?.checkpoints?.["18:00"] || null);
+                    if (roll && Number.isFinite(Number(roll.pitches))) {
+                        mtdPitchesSum += Number(roll.pitches);
+                        mtdHasPitches = true;
+                    }
+                }
+            }
+            if (mtdHasPitches) mtd.pitches = mtdPitchesSum;
+
+            // Week-over-Week (WoW): exact 7-day-prior calendar dateKey in ledger (never invented)
+            let wowDateKey = null;
+            try {
+                const baseMs = Date.parse(dateKey + "T12:00:00Z");
+                if (Number.isFinite(baseMs)) wowDateKey = new Date(baseMs - 7 * 86400000).toISOString().slice(0, 10);
+            } catch (_) {}
+            const wowEntry = (wowDateKey && ledger.days[wowDateKey]) ? ledger.days[wowDateKey] : null;
+            const wowData = wowEntry ? (wowEntry.latestRollup || wowEntry.checkpoints?.["18:00"] || null) : null;
+            const wow = {
+                baselineDateKey: wowDateKey,
+                baselineAvailable: Boolean(wowData),
+                dials: calcDodMetric(today.dials, wowData ? wowData.dials : null),
+                connects: calcDodMetric(today.connects, wowData ? wowData.connects : null),
+                bridges: calcDodMetric(today.bridges, wowData ? wowData.bridges : null),
+                verifiedSales: calcDodMetric(today.verifiedSales, wowData ? wowData.verifiedSales : null),
+                connectRate: calcDodMetric(today.connectRate, wowData ? wowData.connectRate : null, true)
+            };
 
             // Conversion Funnel
             const funnel = [
@@ -7743,6 +7775,7 @@
                 generatedAt: ts,
                 today,
                 dod,
+                wow,
                 checkpoints: {
                     "13:30": cp1330,
                     "15:30": cp1530,
@@ -9851,7 +9884,7 @@
                     // Never discard a deterministically matched /api/livephonecalls/ record for an On-Call agent
                     // merely because CallTools /api/agentstatuses/ lags live_calls_count=0.
                     const lpcSyncedAt = (liveCallsPayload && !Array.isArray(liveCallsPayload) && liveCallsPayload.syncedAt) ? Number(liveCallsPayload.syncedAt) : normNow;
-                    const larDelayedBehindCalls = Boolean(r.observedAt && lpcSyncedAt && (Number(r.observedAt) + 1000 < lpcSyncedAt));
+                    const lpcOlderThanLar = Boolean(r.observedAt && lpcSyncedAt && Number(r.observedAt) > (lpcSyncedAt + 1000));
                     const rWebPhone = String(r.webPhoneStatus || "").trim();
                     const rStLow = String(r.agentStatus || r.agent_status_name || "").trim().toLowerCase();
                     const rRepLow = String(r.statusReportingFlag || r.reporting_flag || "").trim().toLowerCase();
@@ -9859,9 +9892,15 @@
                     const isFreshLagOnCall = (rStLow === "on a call" || rStLow === "on call" || rRepLow === "on call" || String(r.agentStatusId || "") === "2422")
                         && sortedPrimaryDur !== null && sortedPrimaryDur < 120;
                     const isExplicitOnCallRow = rWebPhone === "On Call" || isFreshLagOnCall;
-                    if (!isExplicitOnCallRow && r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0 && !larDelayedBehindCalls) {
+                    const lpcIsStaleZombie = lpcOlderThanLar || (sortedPrimaryDur !== null && sortedPrimaryDur >= 3600);
+                    // Never reject valid fresh live-call evidence merely because /api/agentstatuses/ reports live_calls_count=0,
+                    // unless /api/livephonecalls/ is older than LAR or is a >60m lingering zombie with live_calls_count=0.
+                    if (!isExplicitOnCallRow && r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0 && lpcIsStaleZombie) {
                         r.isStaleCallVsLar = true;
                         return;
+                    }
+                    if (r.liveCallsCount !== null && r.liveCallsCount !== undefined && Number(r.liveCallsCount) === 0) {
+                        r.sourceDisagreement = true;
                     }
                     mappedCallsCount += calls.length;
                     const primaryCall = calls.slice().sort((a, b) => (b.durationSec ?? -1) - (a.durationSec ?? -1))[0];
@@ -14691,11 +14730,732 @@
                 }
             };
 
+            // =========================================================================
+            // DID INTELLIGENCE & REPUTATION ENGINE (INDEPENDENT MODULE — EAST-3)
+            // Pure calculations, strict 3-way reputation classification, Venn group
+            // reconciliation, US/Pacific daily forward history, and CSV exports.
+            // =========================================================================
+            const DID_HISTORY_STORAGE_KEY = "ct_east3_did_history_v1";
+            const DID_MIN_RANK_SAMPLE = 20;
+            const DID_SIP_WATCH_MIN_DIALS = 10;
+
+            function getPacificDateKey(ts = Date.now()) {
+                try {
+                    return new Intl.DateTimeFormat("en-CA", {
+                        timeZone: "America/Los_Angeles",
+                        year: "numeric",
+                        month: "2-digit",
+                        day: "2-digit"
+                    }).format(new Date(Number(ts) || Date.now()));
+                } catch (_) {
+                    return new Date(Number(ts) || Date.now()).toISOString().slice(0, 10);
+                }
+            }
+
+            function classifyDidReputation(row) {
+                const r = row && typeof row === "object" ? row : {};
+                const flagFields = [
+                    ["negativeDetected", r.negative_reputation_detected_on ?? r["Negative Reputation Detected On"]],
+                    ["att", r.att_flagged_on ?? r["Att Flagged On"]],
+                    ["verizon", r.verizon_flagged_on ?? r["Verizon Flagged On"]],
+                    ["tmobile", r.tmobile_flagged_on ?? r["Tmobile Flagged On"]],
+                    ["ftc", r.ftc_complaints_on ?? r["Ftc Complaints On"]],
+                    ["trueSpam", r.true_spam_flagged_on ?? r["True Spam Flagged On"]],
+                    ["iceHook", r.ice_hook_flagged_on ?? r["Ice Hook Flagged On"]],
+                    ["nomorobo", r.nomorobo_flagged_on ?? r["Nomorobo Flagged On"]],
+                    ["roboKiller", r.robo_killer_flagged_on ?? r["Robo Killer Flagged On"]],
+                    ["youmail", r.youmail_flagged_on ?? r["Youmail Flagged On"]]
+                ];
+                const activeFlags = flagFields.filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== "").map(([k]) => k);
+                const negBool = r.negative_reputation === true;
+
+                const checkFields = [
+                    r["Last Reputation Check On"] ?? r.last_reputation_check_on,
+                    r["Att Checked On"] ?? r.att_checked_on,
+                    r["Verizon Checked On"] ?? r.verizon_checked_on,
+                    r["Tmobile Checked On"] ?? r.tmobile_checked_on,
+                    r["Ftc Complaints Checked On"] ?? r.ftc_complaints_checked_on,
+                    r["True Spam Checked On"] ?? r.true_spam_checked_on,
+                    r["Ice Hook Checked On"] ?? r.ice_hook_checked_on,
+                    r["Nomorobo Checked On"] ?? r.nomorobo_checked_on,
+                    r["Robo Killer Checked On"] ?? r.robo_killer_checked_on,
+                    r["Youmail Checked On"] ?? r.youmail_checked_on
+                ];
+                const hasCompletedCheck = checkFields.some(v => v !== null && v !== undefined && String(v).trim() !== "") || r.negative_reputation === false;
+
+                if (negBool || activeFlags.length > 0) {
+                    return { status: "FLAGGED", activeFlags, hasCompletedCheck: true };
+                }
+                if (hasCompletedCheck) {
+                    return { status: "VERIFIED_CLEAN", activeFlags: [], hasCompletedCheck: true };
+                }
+                return { status: "UNINSPECTED", activeFlags: [], hasCompletedCheck: false };
+            }
+
+            function reconcileDidDataset(raw = {}, now = Date.now()) {
+                const payload = raw && typeof raw === "object" ? raw : {};
+                const cidRows = Array.isArray(payload.callerIds) ? payload.callerIds : [];
+                const statRows = Array.isArray(payload.callerIdStats) ? payload.callerIdStats : [];
+                const groupsList = Array.isArray(payload.groups) ? payload.groups : [];
+                const groupMemberIds = payload.groupMemberIds && typeof payload.groupMemberIds === "object" ? payload.groupMemberIds : {};
+                const strategiesList = Array.isArray(payload.strategies) ? payload.strategies : [];
+                const campaignsList = Array.isArray(payload.campaigns) ? payload.campaigns : [];
+                const inboundRoutesList = Array.isArray(payload.inboundRoutes) ? payload.inboundRoutes : [];
+                const subscriptionsList = Array.isArray(payload.subscriptions) ? payload.subscriptions : [];
+                const recentlyDeletedCount = Number.isFinite(Number(payload.recentlyDeletedCount)) ? Number(payload.recentlyDeletedCount) : null;
+
+                // Deduplicate /api/callerids/ by id
+                const byId = new Map();
+                let callerIdsDupStripped = 0;
+                for (const row of cidRows) {
+                    if (!row || row.id == null) continue;
+                    const key = Number(row.id);
+                    if (byId.has(key)) { callerIdsDupStripped++; continue; }
+                    byId.set(key, Object.assign({}, row));
+                }
+
+                // Deduplicate /api/callerids/stats/ by "Callerid Id" (handles unstable live sort duplicates)
+                const statsById = new Map();
+                let statsDupStripped = 0;
+                for (const s of statRows) {
+                    if (!s || s["Callerid Id"] == null) continue;
+                    const key = Number(s["Callerid Id"]);
+                    if (statsById.has(key)) { statsDupStripped++; continue; }
+                    statsById.set(key, s);
+                    if (!byId.has(key)) {
+                        byId.set(key, {
+                            id: key,
+                            name: s["Name"] || "",
+                            phone_number: s["Phone Number"] || "",
+                            state: s["State"] || "",
+                            area_code: s["Area Code"] || null,
+                            cnam: s["Cnam"] || "",
+                            sms_enabled: Boolean(s["Sms Enabled"]),
+                            campaign_enabled: s["Campaign Enabled"] !== undefined ? Boolean(s["Campaign Enabled"]) : null,
+                            sti_verified: s["Sti Verified"] !== undefined ? Boolean(s["Sti Verified"]) : null,
+                            days_old: s["Days Since Created"] ?? null,
+                            calls: Number(s["Lifetime Dials"] || 0),
+                            calls_today: Number(s["Calls Outbound"] || 0),
+                            last_call_outbound: s["Last Call Outbound"] || null
+                        });
+                    }
+                }
+
+                // Inbound routes map
+                const inboundByCallerId = new Map();
+                for (const ir of inboundRoutesList) {
+                    if (ir && ir.caller_id_id != null && !inboundByCallerId.has(Number(ir.caller_id_id))) {
+                        inboundByCallerId.set(Number(ir.caller_id_id), ir);
+                    }
+                }
+
+                // Group membership index per DID
+                const groupSets = new Map();
+                const groupById = new Map();
+                for (const g of groupsList) {
+                    if (!g || g.id == null) continue;
+                    const gid = Number(g.id);
+                    groupById.set(gid, g);
+                    const rawIds = Array.isArray(groupMemberIds[gid]) ? groupMemberIds[gid] : (Array.isArray(groupMemberIds[String(gid)]) ? groupMemberIds[String(gid)] : []);
+                    groupSets.set(gid, new Set(rawIds.map(Number)));
+                }
+
+                // Strategy & Campaign maps
+                const stratById = new Map();
+                for (const st of strategiesList) {
+                    if (st && st.id != null) stratById.set(Number(st.id), st);
+                }
+                const campaignsByStrat = new Map();
+                for (const c of campaignsList) {
+                    if (!c) continue;
+                    const sid = c.caller_id_strategy != null ? Number(c.caller_id_strategy) : null;
+                    if (sid !== null) {
+                        if (!campaignsByStrat.has(sid)) campaignsByStrat.set(sid, []);
+                        campaignsByStrat.get(sid).push(c);
+                    }
+                }
+                const activeGroupCaps = new Map();
+                for (const c of campaignsList) {
+                    if (!c || !c.active || c.caller_id_strategy == null) continue;
+                    const st = stratById.get(Number(c.caller_id_strategy));
+                    if (st && st.caller_id_group != null && st.max_dials_daily != null) {
+                        const gid = Number(st.caller_id_group);
+                        const prev = activeGroupCaps.get(gid);
+                        activeGroupCaps.set(gid, prev !== undefined ? Math.min(prev, Number(st.max_dials_daily)) : Number(st.max_dials_daily));
+                    }
+                }
+
+                const mergedRows = [];
+                const totals = {
+                    uniqueDids: 0,
+                    campaignEnabledTrue: 0,
+                    campaignEnabledFalse: 0,
+                    stiVerifiedTrue: 0,
+                    stiVerifiedFalse: 0,
+                    inboundRouteLinked: 0,
+                    smsEnabled: 0,
+                    tendlcLinked: 0,
+                    cnamPopulated: 0,
+                    verifiedClean: 0,
+                    flagged: 0,
+                    uninspected: 0,
+                    inspectedCount: 0,
+                    activeTodayCount: 0,
+                    idleTodayCount: 0,
+                    burnoutWatchCount: 0,
+                    dialsToday: 0,
+                    humanToday: 0,
+                    machineToday: 0,
+                    agentConnectAttemptToday: 0,
+                    agentConnectToday: 0,
+                    abandonedToday: 0,
+                    busyToday: 0,
+                    failedToday: 0,
+                    noanswerToday: 0,
+                    sip6xxToday: 0,
+                    didsWithSip6xx: 0,
+                    callDurationSecToday: 0,
+                    lifetimeDials: 0
+                };
+
+                const providerSummary = {
+                    att: { checked: 0, flagged: 0 },
+                    verizon: { checked: 0, flagged: 0 },
+                    tmobile: { checked: 0, flagged: 0 },
+                    ftc: { checked: 0, flagged: 0 },
+                    trueSpam: { checked: 0, flagged: 0 },
+                    iceHook: { checked: 0, flagged: 0 },
+                    nomorobo: { checked: 0, flagged: 0 },
+                    roboKiller: { checked: 0, flagged: 0 },
+                    youmail: { checked: 0, flagged: 0 }
+                };
+                const geoStates = {};
+                const ageCohorts = {
+                    "0-14d": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 },
+                    "15-30d": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 },
+                    "31-60d": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 },
+                    "61-90d": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 },
+                    "90+d": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 },
+                    "Unknown": { count: 0, active: 0, dials: 0, human: 0, machine: 0, sip6xx: 0 }
+                };
+                const dialBuckets = { "0": 0, "1-10": 0, "11-25": 0, "26-50": 0, "51-75": 0, "76+": 0 };
+                const exactPartitions = {};
+                const groupAccum = new Map();
+                for (const g of groupsList) {
+                    if (g && g.id != null) {
+                        groupAccum.set(Number(g.id), {
+                            id: Number(g.id),
+                            name: g.name || ("Group #" + g.id),
+                            reportedSize: Number(g.group_size || 0),
+                            uniqueCount: 0,
+                            activeTodayCount: 0,
+                            dialsToday: 0,
+                            humanToday: 0,
+                            machineToday: 0,
+                            sip6xxToday: 0,
+                            failedToday: 0,
+                            lifetimeDials: 0,
+                            flaggedCount: 0,
+                            verifiedCleanCount: 0,
+                            uninspectedCount: 0
+                        });
+                    }
+                }
+
+                for (const [id, c] of byId.entries()) {
+                    const s = statsById.get(id) || {};
+                    const combined = Object.assign({}, c, s);
+                    const rep = classifyDidReputation(combined);
+
+                    const dials = Number(s["Calls Outbound"] !== undefined ? s["Calls Outbound"] : (c.calls_today || 0));
+                    const human = Number(s["Calls Outbound Human"] || 0);
+                    const machine = Number(s["Calls Outbound Machine"] || 0);
+                    const aca = Number(s["Calls Outbound Agent Connect Attempt"] || 0);
+                    const ac = Number(s["Calls Outbound Agent Connect"] || 0);
+                    const aban = Number(s["Calls Outbound Abandoned"] || 0);
+                    const busy = Number(s["Calls Outbound Busy"] || 0);
+                    const failed = Number(s["Calls Outbound Failed"] || 0);
+                    const noans = Number(s["Calls Outbound Noanswer"] || 0);
+                    const sip6xx = Number(s["SIP 6xx Responses"] || 0);
+                    const durSec = Number(s["Call Duration"] || 0);
+                    const lifeDials = Number(s["Lifetime Dials"] !== undefined ? s["Lifetime Dials"] : (c.calls || 0));
+
+                    const memberGroups = [];
+                    for (const [gid, gset] of groupSets.entries()) {
+                        if (gset.has(id)) memberGroups.push(gid);
+                    }
+                    const partKey = memberGroups.slice().sort((a, b) => a - b).join("+") || "UNGROUPED";
+                    exactPartitions[partKey] = (exactPartitions[partKey] || 0) + 1;
+
+                    let maxDailyCap = null;
+                    for (const gid of memberGroups) {
+                        if (activeGroupCaps.has(gid)) {
+                            const cap = activeGroupCaps.get(gid);
+                            maxDailyCap = maxDailyCap === null ? cap : Math.min(maxDailyCap, cap);
+                        }
+                    }
+                    const capUtilPct = (maxDailyCap && maxDailyCap > 0) ? Number(((dials / maxDailyCap) * 100).toFixed(1)) : null;
+
+                    totals.uniqueDids++;
+                    if (c.campaign_enabled === true) totals.campaignEnabledTrue++;
+                    else if (c.campaign_enabled === false) totals.campaignEnabledFalse++;
+                    if (c.sti_verified === true) totals.stiVerifiedTrue++;
+                    else if (c.sti_verified === false) totals.stiVerifiedFalse++;
+                    if (c.inbound_route_id != null) totals.inboundRouteLinked++;
+                    if (c.sms_enabled) totals.smsEnabled++;
+                    if (c.tendlc_campaign != null) totals.tendlcLinked++;
+                    if (c.cnam && String(c.cnam).trim()) totals.cnamPopulated++;
+
+                    if (rep.status === "FLAGGED") totals.flagged++;
+                    else if (rep.status === "VERIFIED_CLEAN") totals.verifiedClean++;
+                    else totals.uninspected++;
+                    if (rep.hasCompletedCheck) totals.inspectedCount++;
+
+                    if (dials > 0) totals.activeTodayCount++; else totals.idleTodayCount++;
+                    if (capUtilPct !== null && capUtilPct >= 80) totals.burnoutWatchCount++;
+                    totals.dialsToday += dials;
+                    totals.humanToday += human;
+                    totals.machineToday += machine;
+                    totals.agentConnectAttemptToday += aca;
+                    totals.agentConnectToday += ac;
+                    totals.abandonedToday += aban;
+                    totals.busyToday += busy;
+                    totals.failedToday += failed;
+                    totals.noanswerToday += noans;
+                    totals.sip6xxToday += sip6xx;
+                    if (sip6xx > 0) totals.didsWithSip6xx++;
+                    totals.callDurationSecToday += durSec;
+                    totals.lifetimeDials += lifeDials;
+
+                    // Provider checks & flags
+                    if (s["Att Checked On"]) providerSummary.att.checked++;
+                    if (c.att_flagged_on || s["Att Flagged On"]) providerSummary.att.flagged++;
+                    if (s["Verizon Checked On"]) providerSummary.verizon.checked++;
+                    if (c.verizon_flagged_on || s["Verizon Flagged On"]) providerSummary.verizon.flagged++;
+                    if (s["Tmobile Checked On"]) providerSummary.tmobile.checked++;
+                    if (c.tmobile_flagged_on || s["Tmobile Flagged On"]) providerSummary.tmobile.flagged++;
+                    if (s["Ftc Complaints Checked On"]) providerSummary.ftc.checked++;
+                    if (c.ftc_complaints_on || s["Ftc Complaints On"]) providerSummary.ftc.flagged++;
+                    if (s["True Spam Checked On"]) providerSummary.trueSpam.checked++;
+                    if (c.true_spam_flagged_on || s["True Spam Flagged On"]) providerSummary.trueSpam.flagged++;
+                    if (s["Ice Hook Checked On"]) providerSummary.iceHook.checked++;
+                    if (c.ice_hook_flagged_on || s["Ice Hook Flagged On"]) providerSummary.iceHook.flagged++;
+                    if (s["Nomorobo Checked On"]) providerSummary.nomorobo.checked++;
+                    if (c.nomorobo_flagged_on || s["Nomorobo Flagged On"]) providerSummary.nomorobo.flagged++;
+                    if (s["Robo Killer Checked On"]) providerSummary.roboKiller.checked++;
+                    if (c.robo_killer_flagged_on || s["Robo Killer Flagged On"]) providerSummary.roboKiller.flagged++;
+                    if (s["Youmail Checked On"]) providerSummary.youmail.checked++;
+                    if (c.youmail_flagged_on || s["Youmail Flagged On"]) providerSummary.youmail.flagged++;
+
+                    const geo = String(c.state || s["State"] || "UNKNOWN").trim() || "UNKNOWN";
+                    geoStates[geo] = (geoStates[geo] || 0) + 1;
+
+                    const dOld = c.days_old !== undefined && c.days_old !== null ? Number(c.days_old) : null;
+                    const coKey = dOld === null ? "Unknown" : (dOld <= 14 ? "0-14d" : dOld <= 30 ? "15-30d" : dOld <= 60 ? "31-60d" : dOld <= 90 ? "61-90d" : "90+d");
+                    ageCohorts[coKey].count++;
+                    if (dials > 0) ageCohorts[coKey].active++;
+                    ageCohorts[coKey].dials += dials;
+                    ageCohorts[coKey].human += human;
+                    ageCohorts[coKey].machine += machine;
+                    ageCohorts[coKey].sip6xx += sip6xx;
+
+                    if (dials === 0) dialBuckets["0"]++;
+                    else if (dials <= 10) dialBuckets["1-10"]++;
+                    else if (dials <= 25) dialBuckets["11-25"]++;
+                    else if (dials <= 50) dialBuckets["26-50"]++;
+                    else if (dials <= 75) dialBuckets["51-75"]++;
+                    else dialBuckets["76+"]++;
+
+                    for (const gid of memberGroups) {
+                        const ga = groupAccum.get(gid);
+                        if (ga) {
+                            ga.uniqueCount++;
+                            if (dials > 0) ga.activeTodayCount++;
+                            ga.dialsToday += dials;
+                            ga.humanToday += human;
+                            ga.machineToday += machine;
+                            ga.sip6xxToday += sip6xx;
+                            ga.failedToday += failed;
+                            ga.lifetimeDials += lifeDials;
+                            if (rep.status === "FLAGGED") ga.flaggedCount++;
+                            else if (rep.status === "VERIFIED_CLEAN") ga.verifiedCleanCount++;
+                            else ga.uninspectedCount++;
+                        }
+                    }
+
+                    mergedRows.push({
+                        id,
+                        phoneNumber: c.phone_number || s["Phone Number"] || "",
+                        name: c.name || s["Name"] || "",
+                        geoState: geo,
+                        areaCode: c.area_code || s["Area Code"] || null,
+                        daysOld: dOld,
+                        campaignEnabled: c.campaign_enabled !== undefined ? Boolean(c.campaign_enabled) : null,
+                        stiVerified: c.sti_verified !== undefined ? Boolean(c.sti_verified) : null,
+                        inboundRouteId: c.inbound_route_id ?? null,
+                        inboundRoute: inboundByCallerId.get(id) || null,
+                        groupIds: memberGroups,
+                        groupNames: memberGroups.map(gid => (groupById.get(gid)?.name || ("#" + gid))),
+                        reputationStatus: rep.status,
+                        activeFlags: rep.activeFlags,
+                        hasCompletedCheck: rep.hasCompletedCheck,
+                        lastRepCheckOn: s["Last Reputation Check On"] || null,
+                        negRepDetectedOn: c.negative_reputation_detected_on || s["Negative Reputation Detected On"] || null,
+                        dialsToday: dials,
+                        humanToday: human,
+                        machineToday: machine,
+                        agentConnectToday: ac,
+                        abandonedToday: aban,
+                        busyToday: busy,
+                        failedToday: failed,
+                        noanswerToday: noans,
+                        sip6xxToday: sip6xx,
+                        callDurationSecToday: durSec,
+                        humanRatePct: dials > 0 ? Number(((human / dials) * 100).toFixed(2)) : null,
+                        machineRatePct: dials > 0 ? Number(((machine / dials) * 100).toFixed(2)) : null,
+                        sip6xxRatePct: dials > 0 ? Number(((sip6xx / dials) * 100).toFixed(2)) : null,
+                        attemptsPerHuman: human > 0 ? Number((dials / human).toFixed(2)) : null,
+                        lifetimeDials: lifeDials,
+                        lastCallOutbound: c.last_call_outbound || s["Last Call Outbound"] || null,
+                        maxDailyCap,
+                        capUtilPct,
+                        lowSample: dials > 0 && dials < DID_MIN_RANK_SAMPLE,
+                        rawCid: c,
+                        rawStats: s
+                    });
+                }
+
+                // Pairwise group overlaps
+                const gIdsSorted = Array.from(groupSets.keys()).sort((a, b) => a - b);
+                const pairwiseOverlaps = [];
+                for (let i = 0; i < gIdsSorted.length; i++) {
+                    for (let j = i + 1; j < gIdsSorted.length; j++) {
+                        const a = gIdsSorted[i], b = gIdsSorted[j];
+                        let inter = 0;
+                        const sa = groupSets.get(a), sb = groupSets.get(b);
+                        for (const x of sa) if (sb.has(x)) inter++;
+                        pairwiseOverlaps.push({
+                            groupA: a,
+                            groupAName: groupById.get(a)?.name || ("#" + a),
+                            groupB: b,
+                            groupBName: groupById.get(b)?.name || ("#" + b),
+                            overlapCount: inter,
+                            aSubsetOfB: inter === sa.size && sa.size > 0,
+                            bSubsetOfA: inter === sb.size && sb.size > 0
+                        });
+                    }
+                }
+
+                const groupsSummary = Array.from(groupAccum.values()).map(g => Object.assign({}, g, {
+                    utilizationPct: g.uniqueCount > 0 ? Number(((g.activeTodayCount / g.uniqueCount) * 100).toFixed(1)) : 0,
+                    humanRatePct: g.dialsToday > 0 ? Number(((g.humanToday / g.dialsToday) * 100).toFixed(2)) : null,
+                    sip6xxRatePct: g.dialsToday > 0 ? Number(((g.sip6xxToday / g.dialsToday) * 100).toFixed(2)) : null
+                }));
+
+                const serverExpected = Number(payload.callerIdsServerCount || byId.size);
+                const statsServerExpected = Number(payload.statsServerCount || statsById.size);
+                const completeness = (!payload.truncated && byId.size >= serverExpected && (statRows.length === 0 || statsById.size >= statsServerExpected))
+                    ? "COMPLETE"
+                    : "PARTIAL";
+
+                const sip6xxRanked = mergedRows
+                    .filter(r => r.sip6xxToday > 0)
+                    .sort((a, b) => {
+                        const aSig = a.dialsToday >= DID_SIP_WATCH_MIN_DIALS ? 1 : 0;
+                        const bSig = b.dialsToday >= DID_SIP_WATCH_MIN_DIALS ? 1 : 0;
+                        if (bSig !== aSig) return bSig - aSig;
+                        if (b.sip6xxToday !== a.sip6xxToday) return b.sip6xxToday - a.sip6xxToday;
+                        return (b.sip6xxRatePct || 0) - (a.sip6xxRatePct || 0);
+                    });
+
+                const topPerformersRanked = mergedRows
+                    .filter(r => r.dialsToday >= DID_MIN_RANK_SAMPLE)
+                    .sort((a, b) => (b.humanRatePct || 0) - (a.humanRatePct || 0) || (b.dialsToday - a.dialsToday));
+
+                const subscription = subscriptionsList[0] || null;
+                const activeCampaignPoolIds = new Set();
+                for (const c of campaignsList) {
+                    if (!c || !c.active || c.caller_id_strategy == null) continue;
+                    const st = stratById.get(Number(c.caller_id_strategy));
+                    if (st && st.caller_id_group != null && groupSets.has(Number(st.caller_id_group))) {
+                        for (const id of groupSets.get(Number(st.caller_id_group))) activeCampaignPoolIds.add(id);
+                    }
+                }
+
+                return {
+                    observedAt: now,
+                    observedAtIso: new Date(now).toISOString(),
+                    statsWindowTz: payload.statsTimeZone || "US/Pacific",
+                    pacificDateKey: getPacificDateKey(now),
+                    completeness,
+                    pagination: {
+                        callerIdsServerCount: serverExpected,
+                        callerIdsUnique: byId.size,
+                        callerIdsDupStripped,
+                        statsServerCount: statsServerExpected,
+                        statsRawRows: statRows.length,
+                        statsUnique: statsById.size,
+                        statsDupStripped,
+                        truncated: Boolean(payload.truncated)
+                    },
+                    totals: Object.assign({}, totals, {
+                        activeCampaignPoolCount: activeCampaignPoolIds.size,
+                        inspectedPct: totals.uniqueDids > 0 ? Number(((totals.inspectedCount / totals.uniqueDids) * 100).toFixed(2)) : 0,
+                        utilizationPct: totals.uniqueDids > 0 ? Number(((totals.activeTodayCount / totals.uniqueDids) * 100).toFixed(2)) : 0,
+                        activePoolUtilizationPct: activeCampaignPoolIds.size > 0 ? Number(((mergedRows.filter(r => activeCampaignPoolIds.has(r.id) && r.dialsToday > 0).length / activeCampaignPoolIds.size) * 100).toFixed(2)) : null,
+                        humanRatePct: totals.dialsToday > 0 ? Number(((totals.humanToday / totals.dialsToday) * 100).toFixed(2)) : null,
+                        machineRatePct: totals.dialsToday > 0 ? Number(((totals.machineToday / totals.dialsToday) * 100).toFixed(2)) : null,
+                        agentConnectRatePct: totals.dialsToday > 0 ? Number(((totals.agentConnectToday / totals.dialsToday) * 100).toFixed(2)) : null,
+                        sip6xxRatePct: totals.dialsToday > 0 ? Number(((totals.sip6xxToday / totals.dialsToday) * 100).toFixed(2)) : null,
+                        failedRatePct: totals.dialsToday > 0 ? Number(((totals.failedToday / totals.dialsToday) * 100).toFixed(2)) : null,
+                        attemptsPerHuman: totals.humanToday > 0 ? Number((totals.dialsToday / totals.humanToday).toFixed(2)) : null,
+                        avgLifetimeDialsPerDid: totals.uniqueDids > 0 ? Number((totals.lifetimeDials / totals.uniqueDids).toFixed(1)) : null,
+                        recentlyDeletedCount
+                    }),
+                    providerSummary,
+                    geoStates,
+                    ageCohorts,
+                    dialBuckets,
+                    groupsSummary,
+                    pairwiseOverlaps,
+                    exactPartitions,
+                    strategies: strategiesList.map(st => Object.assign({}, st, {
+                        groupName: st.caller_id_group != null ? (groupById.get(Number(st.caller_id_group))?.name || ("#" + st.caller_id_group)) : null,
+                        boundCampaigns: (campaignsByStrat.get(Number(st.id)) || []).map(c => ({ id: c.id, name: c.name, active: Boolean(c.active) }))
+                    })),
+                    campaigns: campaignsList,
+                    subscription: subscription ? {
+                        id: subscription.id,
+                        plan: subscription.plan,
+                        status: subscription.status,
+                        monthlyRecurringCost: subscription.monthly_recurring_cost,
+                        perDidCostStatus: "UNAVAILABLE_IN_CALLTOOLS_API"
+                    } : null,
+                    sip6xxRanked,
+                    topPerformersRanked,
+                    rows: mergedRows
+                };
+            }
+
+            function loadDidHistoryLedger(storage) {
+                const empty = { version: 1, timezone: "America/Los_Angeles", days: {} };
+                if (!storage) return empty;
+                try {
+                    const raw = storage.getItem(DID_HISTORY_STORAGE_KEY);
+                    if (!raw) return empty;
+                    const p = JSON.parse(raw);
+                    return (p && typeof p === "object" && p.days) ? p : empty;
+                } catch (_) {
+                    return empty;
+                }
+            }
+
+            function recordDidDailySnapshot(reconciled, storage, now = Date.now()) {
+                if (!reconciled || !reconciled.totals) return null;
+                const ledger = loadDidHistoryLedger(storage);
+                const dk = reconciled.pacificDateKey || getPacificDateKey(now);
+                const flaggedIds = (reconciled.rows || []).filter(r => r.reputationStatus === "FLAGGED").map(r => r.id);
+                const cleanIdsCount = reconciled.totals.verifiedClean;
+                ledger.days[dk] = {
+                    dateKey: dk,
+                    timezone: "America/Los_Angeles",
+                    recordedAt: now,
+                    completeness: reconciled.completeness,
+                    uniqueDids: reconciled.totals.uniqueDids,
+                    activeTodayCount: reconciled.totals.activeTodayCount,
+                    dialsToday: reconciled.totals.dialsToday,
+                    humanToday: reconciled.totals.humanToday,
+                    machineToday: reconciled.totals.machineToday,
+                    sip6xxToday: reconciled.totals.sip6xxToday,
+                    didsWithSip6xx: reconciled.totals.didsWithSip6xx,
+                    inspectedCount: reconciled.totals.inspectedCount,
+                    verifiedClean: cleanIdsCount,
+                    flaggedCount: reconciled.totals.flagged,
+                    uninspectedCount: reconciled.totals.uninspected,
+                    humanRatePct: reconciled.totals.humanRatePct,
+                    sip6xxRatePct: reconciled.totals.sip6xxRatePct,
+                    flaggedIds: flaggedIds.slice(0, 500)
+                };
+                const keys = Object.keys(ledger.days).sort();
+                if (keys.length > 90) {
+                    for (const oldKey of keys.slice(0, keys.length - 90)) delete ledger.days[oldKey];
+                }
+                if (storage) {
+                    try {
+                        storage.setItem(DID_HISTORY_STORAGE_KEY, JSON.stringify(ledger));
+                    } catch (_) {
+                        // Graceful quota shrink: keep last 30 days on QuotaExceededError
+                        const k2 = Object.keys(ledger.days).sort();
+                        if (k2.length > 30) {
+                            for (const ok of k2.slice(0, k2.length - 30)) delete ledger.days[ok];
+                            try { storage.setItem(DID_HISTORY_STORAGE_KEY, JSON.stringify(ledger)); } catch (_2) {}
+                        }
+                    }
+                }
+                return ledger;
+            }
+
+            function getDidHistoricalSummary(storage, currentDateKey = null) {
+                const ledger = loadDidHistoryLedger(storage);
+                const keys = Object.keys(ledger.days || {}).sort();
+                if (keys.length < 2) {
+                    return {
+                        status: "HISTORICAL_UNAVAILABLE",
+                        daysCount: keys.length,
+                        days: keys.map(k => ledger.days[k]),
+                        movements: null,
+                        message: keys.length === 0
+                            ? "No daily DID snapshots recorded yet. Forward-only US/Pacific daily checkpoints begin from today."
+                            : "Only 1 daily DID snapshot recorded (" + keys[0] + "). Multi-day comparison begins after Day 2."
+                    };
+                }
+                const latestKey = currentDateKey && ledger.days[currentDateKey] ? currentDateKey : keys[keys.length - 1];
+                const latestIdx = keys.indexOf(latestKey);
+                const prevKey = latestIdx > 0 ? keys[latestIdx - 1] : null;
+                const latest = ledger.days[latestKey];
+                const prev = prevKey ? ledger.days[prevKey] : null;
+                let movements = null;
+                if (latest && prev && latest.completeness === "COMPLETE" && prev.completeness === "COMPLETE") {
+                    const prevSet = new Set(prev.flaggedIds || []);
+                    const curSet = new Set(latest.flaggedIds || []);
+                    let newlyFlagged = 0, recovered = 0, persistent = 0;
+                    for (const id of curSet) { if (prevSet.has(id)) persistent++; else newlyFlagged++; }
+                    for (const id of prevSet) { if (!curSet.has(id)) recovered++; }
+                    movements = {
+                        fromDate: prevKey,
+                        toDate: latestKey,
+                        comparable: true,
+                        dialsDelta: Number(latest.dialsToday || 0) - Number(prev.dialsToday || 0),
+                        activeDidsDelta: Number(latest.activeTodayCount || 0) - Number(prev.activeTodayCount || 0),
+                        sip6xxDelta: Number(latest.sip6xxToday || 0) - Number(prev.sip6xxToday || 0),
+                        newlyFlagged,
+                        recovered,
+                        persistent
+                    };
+                } else if (latest && prev) {
+                    movements = {
+                        fromDate: prevKey,
+                        toDate: latestKey,
+                        comparable: false,
+                        reason: "One or both snapshots are PARTIAL; delta suppressed."
+                    };
+                }
+                return {
+                    status: "AVAILABLE",
+                    daysCount: keys.length,
+                    days: keys.slice().reverse().map(k => ledger.days[k]),
+                    movements
+                };
+            }
+
+            function exportDidReportToCsvText(reconciled, mode = "inventory", historySummary = null) {
+                const esc = (v) => {
+                    if (v === null || v === undefined) return "";
+                    const s = String(v);
+                    return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+                };
+                const rowLine = (arr) => arr.map(esc).join(",");
+                if (mode === "groups") {
+                    const header = ["Group ID", "Group Name", "Reported Size", "Unique DIDs", "Active Today", "Utilization %", "Dials Today", "Human Connects", "Human %", "SIP 6xx", "SIP 6xx %", "Lifetime Dials"];
+                    const lines = [rowLine(header)];
+                    for (const g of (reconciled?.groupsSummary || [])) {
+                        lines.push(rowLine([g.id, g.name, g.reportedSize, g.uniqueCount, g.activeTodayCount, g.utilizationPct, g.dialsToday, g.humanToday, g.humanRatePct, g.sip6xxToday, g.sip6xxRatePct, g.lifetimeDials]));
+                    }
+                    return lines.join("\r\n");
+                }
+                if (mode === "sip6xx") {
+                    const header = ["Callerid ID", "Phone Number", "Name", "State", "Groups", "Dials Today", "Human", "Machine", "Failed", "SIP 6xx", "SIP 6xx Rate %", "Sample Status", "Reputation Status"];
+                    const lines = [rowLine(header)];
+                    for (const r of (reconciled?.sip6xxRanked || [])) {
+                        lines.push(rowLine([r.id, r.phoneNumber, r.name, r.geoState, (r.groupNames || []).join(" | "), r.dialsToday, r.humanToday, r.machineToday, r.failedToday, r.sip6xxToday, r.sip6xxRatePct, r.lowSample ? "LOW_SAMPLE" : "CONFIDENT", r.reputationStatus]));
+                    }
+                    return lines.join("\r\n");
+                }
+                if (mode === "historical") {
+                    const header = ["Date (US/Pacific)", "Completeness", "Unique DIDs", "Active DIDs", "Dials", "Human", "Human %", "SIP 6xx", "SIP 6xx %", "Inspected", "Verified Clean", "Flagged", "Uninspected"];
+                    const lines = [rowLine(header)];
+                    for (const d of ((historySummary && historySummary.days) || [])) {
+                        lines.push(rowLine([d.dateKey, d.completeness, d.uniqueDids, d.activeTodayCount, d.dialsToday, d.humanToday, d.humanRatePct, d.sip6xxToday, d.sip6xxRatePct, d.inspectedCount, d.verifiedClean, d.flaggedCount, d.uninspectedCount]));
+                    }
+                    return lines.join("\r\n");
+                }
+                // Default full inventory + stats CSV
+                const header = ["Callerid ID", "Phone Number", "Name", "Geo State", "Area Code", "Days Old", "Campaign Enabled", "STI Verified", "Groups", "Reputation Status", "Last Check On", "Dials Today", "Daily Cap", "Cap Util %", "Human", "Human %", "Machine", "Agent Connect", "Abandoned", "Busy", "Failed", "Noanswer", "SIP 6xx", "SIP 6xx %", "Lifetime Dials", "Last Call Outbound"];
+                const lines = [rowLine(header)];
+                for (const r of (reconciled?.rows || [])) {
+                    lines.push(rowLine([r.id, r.phoneNumber, r.name, r.geoState, r.areaCode, r.daysOld, r.campaignEnabled, r.stiVerified, (r.groupNames || []).join(" | "), r.reputationStatus, r.lastRepCheckOn, r.dialsToday, r.maxDailyCap, r.capUtilPct, r.humanToday, r.humanRatePct, r.machineToday, r.agentConnectToday, r.abandonedToday, r.busyToday, r.failedToday, r.noanswerToday, r.sip6xxToday, r.sip6xxRatePct, r.lifetimeDials, r.lastCallOutbound]));
+                }
+                return lines.join("\r\n");
+            }
+
+            const ExternalReputationRegistry = {
+                PROVIDERS: Object.freeze({
+                    calltools_native: { name: "CallTools Native Reputation", status: "BUILT_IN_SCHEMA", note: "Populates /api/callerids/stats/ when enabled on CallTools account." },
+                    hiya: { name: "Hiya Protect / Connect", status: "UNCONFIGURED", note: "Requires paid Hiya API credentials (never embedded client-side)." },
+                    first_orion: { name: "First Orion AFFIRM / INFORM", status: "UNCONFIGURED", note: "Requires enterprise First Orion contract & proxy credentials." },
+                    tns: { name: "TNS Call Guardian", status: "UNCONFIGURED", note: "Requires enterprise TNS contract." },
+                    transunion_neustar: { name: "TransUnion TruContact / Neustar", status: "UNCONFIGURED", note: "Requires enterprise TransUnion contract." },
+                    free_caller_registry: { name: "Free Caller Registry", status: "MANUAL_PORTAL_ONLY", note: "Free web registration portal (no REST API)." }
+                }),
+                getProviderStatuses(reconciled) {
+                    const inspected = reconciled?.totals?.inspectedCount || 0;
+                    return Object.entries(this.PROVIDERS).map(([id, meta]) => ({
+                        id,
+                        name: meta.name,
+                        status: id === "calltools_native" ? (inspected > 0 ? "ACTIVE" : "UNINSPECTED_IN_ACCOUNT") : meta.status,
+                        note: meta.note
+                    }));
+                }
+            };
+
+            /**
+             * Evaluate Low Lead Runway policy:
+             * - Verified 0 or < 2,000: ALERT (critical for 0 or < 500, warning for 500..1999)
+             * - >= 2,000 (including 2,000 and 2,001): NO_ALERT
+             * - Missing, null, stale, unavailable, or unverified: UNKNOWN; NO_ALERT (never substitutes 0)
+             */
+            function evaluateLowLeadRunwayPolicy({ callableLeads = null, verified = true, isStale = false, unavailable = false, threshold = 2000 } = {}) {
+                const limit = Math.max(0, Number.isFinite(Number(threshold)) ? Number(threshold) : 2000);
+                if (unavailable === true || verified === false || isStale === true || callableLeads === null || callableLeads === undefined || String(callableLeads).trim() === "") {
+                    return { status: "UNKNOWN", alert: false, severity: null, verifiedLeads: null, threshold: limit };
+                }
+                const num = Number(callableLeads);
+                if (!Number.isFinite(num) || num < 0) {
+                    return { status: "UNKNOWN", alert: false, severity: null, verifiedLeads: null, threshold: limit };
+                }
+                if (num >= limit) {
+                    return { status: "OK", alert: false, severity: null, verifiedLeads: num, threshold: limit };
+                }
+                return {
+                    status: "ALERT",
+                    alert: true,
+                    severity: num < 500 ? "critical" : "warning",
+                    verifiedLeads: num,
+                    threshold: limit
+                };
+            }
+
+            const DIDIntelligence = {
+                HISTORY_STORAGE_KEY: DID_HISTORY_STORAGE_KEY,
+                MIN_RANK_SAMPLE: DID_MIN_RANK_SAMPLE,
+                SIP_WATCH_MIN_DIALS: DID_SIP_WATCH_MIN_DIALS,
+                getPacificDateKey,
+                classifyDidReputation,
+                reconcileDidDataset,
+                loadDidHistoryLedger,
+                recordDidDailySnapshot,
+                getDidHistoricalSummary,
+                exportDidReportToCsvText,
+                ExternalReputationRegistry
+            };
+
             return {
                 BUILD_ID: CT_EAST3_BUILD_ID,
                 CT_EAST3_BUILD_ID,
                 CTDataIntelligenceEngine,
                 CTGuardian,
+                DIDIntelligence,
+                evaluateLowLeadRunwayPolicy,
                 METRIC_THRESHOLDS,
                 METRIC_DEFINITIONS,
                 RoomIntelligence,

@@ -10630,7 +10630,7 @@ test("EAST-3 ACTIVE CALLS DURATION BUCKETS & LOW LEAD RUNWAY < 2000: 10m/30m/60m
     assert.strictEqual(intel.activeCallDurations.over60m.length, 1, "Only Agent u-1 (65m) must be in 60+ min");
 
     const dashSrc = fs.readFileSync(path.resolve(__dirname, "../src/dashboard.js"), "utf8");
-    assert.ok(dashSrc.includes("if (verifiedLeads >= threshold || verifiedLeads === 0)"), "Low Lead Runway must trigger strictly below threshold (2,000) verified leads");
+    assert.ok(dashSrc.includes("if (verifiedLeads >= threshold)"), "Low Lead Runway must trigger strictly below threshold (2,000) verified leads including verified 0");
     assert.ok(dashSrc.includes("clearRunwayForScope"), "Recovered or >=2000 Low Lead Runway alerts must be cleared across both recentAlerts and intelligenceEngine.activeAlerts");
 });
 test("EAST-3 P0 SNAPSHOT RECONCILIATION: zero-live-call stale On-Call rows (02:29:33, 01:01:13) never enter 60+ even with stale livephonecalls", () => {

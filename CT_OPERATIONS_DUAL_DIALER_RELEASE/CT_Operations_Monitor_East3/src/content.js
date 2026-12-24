@@ -1818,11 +1818,190 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     }
 
     const DID_REPUTATION_CACHE_TTL_MS = 120000;
+    const DID_IDB_NAME = "ct_east3_did_intel_db_v1";
+    const DID_IDB_STORE = "snapshots";
     let didReputationCache = { fetchedAt: 0, promise: null, data: null };
+    let didFullSyncCache = { fetchedAt: 0, promise: null, data: null };
+
+    function openDidIdb() {
+        return new Promise((resolve) => {
+            if (typeof indexedDB === "undefined") { resolve(null); return; }
+            try {
+                const req = indexedDB.open(DID_IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    try {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains(DID_IDB_STORE)) db.createObjectStore(DID_IDB_STORE);
+                    } catch (_) {}
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch (_) {
+                resolve(null);
+            }
+        });
+    }
+
+    async function saveDidSnapshotToIdb(payload) {
+        const db = await openDidIdb();
+        if (!db || !payload) return false;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(DID_IDB_STORE, "readwrite");
+                tx.objectStore(DID_IDB_STORE).put(payload, "latest");
+                tx.oncomplete = () => { try { db.close(); } catch (_) {} resolve(true); };
+                tx.onerror = () => { try { db.close(); } catch (_) {} resolve(false); };
+            } catch (_) {
+                try { db.close(); } catch (_2) {}
+                resolve(false);
+            }
+        });
+    }
+
+    async function loadDidSnapshotFromIdb() {
+        const db = await openDidIdb();
+        if (!db) return null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(DID_IDB_STORE, "readonly");
+                const req = tx.objectStore(DID_IDB_STORE).get("latest");
+                req.onsuccess = () => { try { db.close(); } catch (_) {} resolve(req.result || null); };
+                req.onerror = () => { try { db.close(); } catch (_) {} resolve(null); };
+            } catch (_) {
+                try { db.close(); } catch (_2) {}
+                resolve(null);
+            }
+        });
+    }
 
     /**
-     * Read-only CallTools DID / CallerID Reputation reader using GET /api/callerids/.
-     * Reports current snapshot reputation booleans and carrier *_flagged_on timestamps without inventing multi-day trends.
+     * Full read-only CallTools DID Intelligence sync across /api/callerids/, /api/callerids/stats/,
+     * /api/calleridgroups/ (?group=<id>), /api/calleridstrategies/, /api/campaigns/, /api/subscriptions/,
+     * and /api/callerids/recentlydeleted/. Zero /api/calls/ bulk scanning.
+     */
+    async function syncDidIntelligenceReadOnly(options = {}) {
+        const now = Date.now();
+        const forceRefresh = !!(options && options.forceRefresh);
+        if (!forceRefresh && didFullSyncCache.data && (now - didFullSyncCache.fetchedAt) < DID_REPUTATION_CACHE_TTL_MS) {
+            return Object.assign({}, didFullSyncCache.data, { cacheHit: true });
+        }
+        if (!forceRefresh && didFullSyncCache.promise) {
+            return didFullSyncCache.promise;
+        }
+        const runPromise = (async function () {
+            const base = "https://east-3.calltools.io";
+            const maxPages = Math.max(1, Math.min(80, Number((options && options.maxPages) || 40)));
+            const fetchPaged = async (pathUrl, listKey, pageSize) => {
+                const sep = pathUrl.includes("?") ? "&" : "?";
+                const p1 = await readOnlyJsonGet(base + pathUrl + sep + "page_size=" + pageSize + "&page=1", 15000);
+                if (!p1 || typeof p1 !== "object") throw new Error("Endpoint unavailable: " + pathUrl);
+                const serverCount = typeof p1.count === "number" ? p1.count : (Array.isArray(p1[listKey]) ? p1[listKey].length : 0);
+                const firstRows = Array.isArray(p1[listKey]) ? p1[listKey] : [];
+                const actualPageSize = firstRows.length > 0 ? firstRows.length : pageSize;
+                const totalPages = Math.ceil(serverCount / actualPageSize);
+                const pagesToFetch = Math.min(maxPages, Math.max(1, totalPages));
+                const allRows = firstRows.slice();
+                let truncated = totalPages > maxPages;
+                for (let startP = 2; startP <= pagesToFetch; startP += 4) {
+                    const batch = [];
+                    for (let p = startP; p < startP + 4 && p <= pagesToFetch; p++) {
+                        batch.push(readOnlyJsonGet(base + pathUrl + sep + "page_size=" + actualPageSize + "&page=" + p, 15000));
+                    }
+                    const resBatch = await Promise.all(batch);
+                    for (const res of resBatch) {
+                        if (res && Array.isArray(res[listKey])) {
+                            allRows.push(...res[listKey]);
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                }
+                return { serverCount, rows: allRows, truncated, meta: p1["report meta data"] || null };
+            };
+
+            const [cidsRes, statsRes, groupsRes, stratsRes, campsRes, delRes, subsRes] = await Promise.all([
+                fetchPaged("/api/callerids/", "results", 500),
+                fetchPaged("/api/callerids/stats/", "records", 500),
+                readOnlyJsonGet(base + "/api/calleridgroups/?page_size=100", 12000),
+                readOnlyJsonGet(base + "/api/calleridstrategies/?page_size=100", 12000),
+                readOnlyJsonGet(base + "/api/campaigns/?page_size=100", 12000),
+                readOnlyJsonGet(base + "/api/callerids/recentlydeleted/?page_size=10", 10000).catch(() => null),
+                readOnlyJsonGet(base + "/api/subscriptions/?page_size=10", 10000).catch(() => null)
+            ]);
+
+            const groups = Array.isArray(groupsRes && groupsRes.results) ? groupsRes.results : [];
+            const groupMemberIds = {};
+            for (const g of groups) {
+                if (!g || g.id == null) continue;
+                try {
+                    const gPaged = await fetchPaged("/api/callerids/?group=" + encodeURIComponent(g.id), "results", 500);
+                    groupMemberIds[g.id] = gPaged.rows.map(r => r && r.id).filter(v => v != null);
+                    if (gPaged.truncated) cidsRes.truncated = true;
+                } catch (_) {
+                    groupMemberIds[g.id] = [];
+                }
+            }
+
+            let inboundRoutes = [];
+            if (options && options.includeInboundRoutes) {
+                try {
+                    const inbRes = await fetchPaged("/api/inboundroutes/", "results", 250);
+                    inboundRoutes = inbRes.rows;
+                } catch (_) {}
+            }
+
+            const rawPayload = {
+                fetchedAt: Date.now(),
+                callerIdsServerCount: cidsRes.serverCount,
+                statsServerCount: statsRes.serverCount,
+                statsTimeZone: (statsRes.meta && statsRes.meta.time_zone) ? statsRes.meta.time_zone : "US/Pacific",
+                truncated: Boolean(cidsRes.truncated || statsRes.truncated),
+                callerIds: cidsRes.rows,
+                callerIdStats: statsRes.rows,
+                groups,
+                groupMemberIds,
+                strategies: Array.isArray(stratsRes && stratsRes.results) ? stratsRes.results : [],
+                campaigns: Array.isArray(campsRes && campsRes.results) ? campsRes.results : [],
+                inboundRoutes,
+                subscriptions: Array.isArray(subsRes && subsRes.results) ? subsRes.results : [],
+                recentlyDeletedCount: (delRes && typeof delRes.count === "number") ? delRes.count : null,
+                cacheHit: false
+            };
+
+            saveDidSnapshotToIdb(rawPayload).catch(() => false);
+            didFullSyncCache = { fetchedAt: Date.now(), promise: null, data: rawPayload };
+            return rawPayload;
+        })();
+        didFullSyncCache.promise = runPromise;
+        try {
+            return await runPromise;
+        } catch (err) {
+            if (didFullSyncCache.promise === runPromise) didFullSyncCache.promise = null;
+            throw err;
+        }
+    }
+
+    /**
+     * Single-DID recent calls drill-down (1 serialized GET /api/calls/?source=<phone>&page_size=25).
+     * Never used for bulk DID statistics; strictly honors CALLS_MIN_GAP_MS = 4500ms.
+     */
+    async function queryDidRecentCallsReadOnly(phoneNumber) {
+        const clean = String(phoneNumber || "").trim();
+        if (!clean) throw new Error("Phone number required");
+        const url = "https://east-3.calltools.io/api/calls/?source=" + encodeURIComponent(clean) + "&page_size=25";
+        const data = await readOnlyJsonGet(url, 15000);
+        return {
+            ok: true,
+            phoneNumber: clean,
+            count: typeof data?.count === "number" ? data.count : 0,
+            results: Array.isArray(data?.results) ? data.results.slice(0, 25) : []
+        };
+    }
+
+    /**
+     * Read-only CallTools DID / CallerID Reputation reader using GET /api/callerids/ (+ stats).
+     * Fixed vacuous-truth bug: empty ?negative_reputation=true probe NEVER suppresses full inspection
+     * or claims 0% negative when DIDs are uninspected (null).
      */
     async function queryDidReputationReadOnly(options = {}) {
         const now = Date.now();
@@ -1845,12 +2024,16 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             let serverNegativeFilterVerified = false;
             try {
                 negativeFilterProbe = await readOnlyJsonGet(baseUrl + "?negative_reputation=true&page_size=5", 10000);
+                // Only trust server-side negative filter when it proves non-empty verified matches;
+                // an empty (count===0) probe must NEVER skip inspecting all DIDs (null !== clean).
                 if (
                     negativeFilterProbe &&
                     typeof negativeFilterProbe.count === "number" &&
+                    negativeFilterProbe.count > 0 &&
                     Array.isArray(negativeFilterProbe.results) &&
+                    negativeFilterProbe.results.length > 0 &&
                     negativeFilterProbe.count < totalDids &&
-                    (negativeFilterProbe.count === 0 || negativeFilterProbe.results.every(r => r && r.negative_reputation === true))
+                    negativeFilterProbe.results.every(r => r && r.negative_reputation === true)
                 ) {
                     serverNegativeFilterVerified = true;
                 }
@@ -1861,6 +2044,8 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             const seenIds = new Set();
             const flaggedSamples = [];
             let inspectedCount = 0;
+            let verifiedCleanCount = 0;
+            let uninspectedCount = 0;
             let negativeReputationCount = 0;
             let attFlaggedCount = 0;
             let verizonFlaggedCount = 0;
@@ -1877,16 +2062,27 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             let truncated = false;
             let nextUrl = serverNegativeFilterVerified
                 ? (baseUrl + "?negative_reputation=true&page_size=200")
-                : (baseUrl + "?page_size=200");
+                : (baseUrl + "?page_size=500");
 
             const processRow = function (row) {
                 if (!row || typeof row !== "object") return;
-                const rowKey = row.id != null ? String(row.id) : String(row.phone_number || inspectedCount);
+                const rowKey = row.id != null ? String(row.id) : String(row.phone_number || seenIds.size);
                 if (seenIds.has(rowKey)) return;
                 seenIds.add(rowKey);
-                inspectedCount += 1;
                 const isNeg = row.negative_reputation === true;
-                if (isNeg) negativeReputationCount += 1;
+                const hasAnyFlag = Boolean(
+                    isNeg || row.negative_reputation_detected_on || row.att_flagged_on || row.verizon_flagged_on ||
+                    row.tmobile_flagged_on || row.ftc_complaints_on || row.true_spam_flagged_on ||
+                    row.ice_hook_flagged_on || row.nomorobo_flagged_on || row.robo_killer_flagged_on || row.youmail_flagged_on
+                );
+                const hasCompletedCheck = Boolean(row.negative_reputation === false || hasAnyFlag);
+                if (hasCompletedCheck) {
+                    inspectedCount += 1;
+                    if (!hasAnyFlag) verifiedCleanCount += 1;
+                } else {
+                    uninspectedCount += 1;
+                }
+                if (isNeg || hasAnyFlag) negativeReputationCount += 1;
                 if (row.att_flagged_on) attFlaggedCount += 1;
                 if (row.verizon_flagged_on) verizonFlaggedCount += 1;
                 if (row.tmobile_flagged_on) tmobileFlaggedCount += 1;
@@ -1898,7 +2094,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 if (row.youmail_flagged_on) youmailFlaggedCount += 1;
                 if (row.sti_verified === true) stiVerifiedCount += 1;
                 else if (row.sti_verified === false) stiUnverifiedCount += 1;
-                if ((isNeg || row.att_flagged_on || row.verizon_flagged_on || row.tmobile_flagged_on || row.ftc_complaints_on) && flaggedSamples.length < 25) {
+                if (hasAnyFlag && flaggedSamples.length < 25) {
                     flaggedSamples.push({
                         id: row.id != null ? row.id : null,
                         phoneNumber: row.phone_number || row.caller_id || null,
@@ -1915,7 +2111,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 }
             };
 
-            if (totalDids > 0 && (!serverNegativeFilterVerified || Number(negativeFilterProbe.count || 0) > 0)) {
+            if (totalDids > 0) {
                 while (nextUrl && pagesFetched < maxPages) {
                     const pageData = await readOnlyJsonGet(nextUrl, 12000);
                     pagesFetched += 1;
@@ -1939,10 +2135,11 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             const effectiveNegCount = serverNegativeFilterVerified
                 ? Number(negativeFilterProbe.count || negativeReputationCount)
                 : negativeReputationCount;
-            const coverageStatus = (expectedScopeCount === 0 || (!truncated && seenIds.size >= expectedScopeCount))
+            const coverageStatus = (totalDids === 0 || (!truncated && seenIds.size >= expectedScopeCount))
                 ? "COMPLETE"
                 : "PARTIAL";
 
+            const effectiveInspectedCount = serverNegativeFilterVerified ? seenIds.size : inspectedCount;
             const payload = {
                 ok: true,
                 endpoint: "/api/callerids/",
@@ -1950,16 +2147,19 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 cacheTtlMs: DID_REPUTATION_CACHE_TTL_MS,
                 cacheHit: false,
                 totalDids,
-                inspectedCount,
+                recordsScanned: seenIds.size,
+                inspectedCount: effectiveInspectedCount,
+                verifiedCleanCount,
+                uninspectedCount,
                 expectedScopeCount,
                 serverNegativeFilterVerified,
                 coverageStatus,
                 truncated,
                 pagesFetched,
                 negativeReputationCount: effectiveNegCount,
-                negativeReputationPct: (totalDids > 0 && coverageStatus === "COMPLETE")
+                negativeReputationPct: (serverNegativeFilterVerified && totalDids > 0 && coverageStatus === "COMPLETE")
                     ? Number(((effectiveNegCount / totalDids) * 100).toFixed(2))
-                    : (inspectedCount > 0 ? Number(((negativeReputationCount / inspectedCount) * 100).toFixed(2)) : null),
+                    : (inspectedCount > 0 ? Number(((effectiveNegCount / inspectedCount) * 100).toFixed(2)) : null),
                 carrierFlags: {
                     att: attFlaggedCount,
                     verizon: verizonFlaggedCount,
@@ -1974,9 +2174,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 stiVerifiedCount,
                 stiUnverifiedCount,
                 flaggedSamples,
-                sourceLimitation: serverNegativeFilterVerified
-                    ? "Carrier flag counts reflect DIDs matching negative_reputation=true; CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends."
-                    : "CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) and current negative_reputation boolean only; multi-day historical reputation score trend API is unavailable."
+                sourceLimitation: inspectedCount === 0
+                    ? "0 / " + seenIds.size + " DIDs have completed CallTools reputation checks (negative_reputation is null across scanned inventory; uninspected != clean; not multi-day historical reputation score trends)."
+                    : "CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends."
             };
             didReputationCache = { fetchedAt: Date.now(), promise: null, data: payload };
             return payload;
@@ -1998,6 +2198,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         window.CT.suggestListsReadOnly = suggestListsReadOnly;
         window.CT.buildListPeriodWindow = buildListPeriodWindow;
         window.CT.queryDidReputationReadOnly = queryDidReputationReadOnly;
+        window.CT.syncDidIntelligenceReadOnly = syncDidIntelligenceReadOnly;
+        window.CT.loadDidSnapshotFromIdb = loadDidSnapshotFromIdb;
+        window.CT.queryDidRecentCallsReadOnly = queryDidRecentCallsReadOnly;
     }
 
     async function ensureTagsCatalogLoaded(forceRefresh) {
