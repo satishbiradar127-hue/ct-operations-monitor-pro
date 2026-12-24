@@ -252,4 +252,6 @@ test("FINAL CLOSURE 429 & PAGINATION: fast 2-success cooldown recovery, Page-1 c
     const dashSrc = fs.readFileSync(path.join(ROOT, "src", "dashboard.js"), "utf8");
     assert.ok(dashSrc.includes('isCooldownErr ? "RATE-LIMIT COOLDOWN"'), "Must distinguish RATE-LIMIT COOLDOWN from DATA REQUEST FAILED");
     assert.ok(dashSrc.includes('category: "DATA_COVERAGE"') && dashSrc.includes('severity: "info"'), "Uninspected 0/N DID reputation coverage must be info DATA_COVERAGE, not warning SLA");
+    assert.ok(dashSrc.includes('badgeText = "PARTIAL · CORE LIVE";'), "LFT-only cooldown must show PARTIAL · CORE LIVE rather than marking core feeds DEGRADED");
+    assert.ok(contentSrc.includes('const CALLS_RL_STORAGE_KEY = "ct_east3_calls_rl_v1";'), "Cross-context shared /api/calls/ rate-limit state must persist in chrome.storage.local");
 });

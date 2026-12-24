@@ -2684,6 +2684,46 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
     let callsSuccessStreak = 0;
     let callsThrottleChain = Promise.resolve();
     let lastCallsDispatchAt = 0;
+    const CALLS_RL_STORAGE_KEY = "ct_east3_calls_rl_v1";
+    function persistCallsRateLimitState() {
+        try {
+            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local && isExtCtxValid()) {
+                chrome.storage.local.set({
+                    [CALLS_RL_STORAGE_KEY]: {
+                        globalCallsRateLimitUntil,
+                        lastCalls429At,
+                        calls429Consecutive,
+                        lastCallsDispatchAt,
+                        updatedAt: Date.now()
+                    }
+                });
+            }
+        } catch (_) {}
+    }
+    try {
+        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local && isExtCtxValid()) {
+            chrome.storage.local.get([CALLS_RL_STORAGE_KEY], function (res) {
+                const st = res && res[CALLS_RL_STORAGE_KEY];
+                if (!st || typeof st !== "object") return;
+                if (Number(st.globalCallsRateLimitUntil || 0) > globalCallsRateLimitUntil) globalCallsRateLimitUntil = Number(st.globalCallsRateLimitUntil);
+                if (Number(st.lastCalls429At || 0) > lastCalls429At) lastCalls429At = Number(st.lastCalls429At);
+                if (Number(st.lastCallsDispatchAt || 0) > lastCallsDispatchAt) lastCallsDispatchAt = Number(st.lastCallsDispatchAt);
+                if (Number(st.globalCallsRateLimitUntil || 0) > Date.now() && Number(st.calls429Consecutive || 0) > calls429Consecutive) {
+                    calls429Consecutive = Number(st.calls429Consecutive);
+                }
+            });
+            if (chrome.storage.onChanged && typeof chrome.storage.onChanged.addListener === "function") {
+                chrome.storage.onChanged.addListener(function (changes, area) {
+                    if (area !== "local" || !changes || !changes[CALLS_RL_STORAGE_KEY]) return;
+                    const st = changes[CALLS_RL_STORAGE_KEY].newValue;
+                    if (!st || typeof st !== "object") return;
+                    if (Number(st.globalCallsRateLimitUntil || 0) > globalCallsRateLimitUntil) globalCallsRateLimitUntil = Number(st.globalCallsRateLimitUntil);
+                    if (Number(st.lastCalls429At || 0) > lastCalls429At) lastCalls429At = Number(st.lastCalls429At);
+                    if (Number(st.lastCallsDispatchAt || 0) > lastCallsDispatchAt) lastCallsDispatchAt = Number(st.lastCallsDispatchAt);
+                });
+            }
+        }
+    } catch (_) {}
     let tokenRefreshWaitPromise = null;
     const CALLS_MIN_GAP_MS = 4500;
     let callsAdaptiveGapMs = CALLS_MIN_GAP_MS;
@@ -2924,6 +2964,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                 const jitterMs = 500 + Math.floor(Math.random() * 2000);
                 retryAfterMs = Math.min(180000, retryAfterMs + jitterMs);
                 globalCallsRateLimitUntil = Math.max(globalCallsRateLimitUntil, Date.now() + retryAfterMs);
+                persistCallsRateLimitState();
                 const err429 = new Error("HTTP 429 for " + shortPath + " (cooldown " + Math.round(retryAfterMs / 1000) + "s)");
                 err429.httpStatus = 429;
                 err429.errorCategory = "RATE_LIMIT";
@@ -2981,6 +3022,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
             callsSuccessStreak += 1;
             if (calls429Consecutive > 0 && globalCallsRateLimitUntil <= Date.now() && callsSuccessStreak >= 2) {
                 calls429Consecutive = 0;
+                persistCallsRateLimitState();
             }
             if (callsSuccessStreak >= 5) {
                 callsSuccessStreak = 0;

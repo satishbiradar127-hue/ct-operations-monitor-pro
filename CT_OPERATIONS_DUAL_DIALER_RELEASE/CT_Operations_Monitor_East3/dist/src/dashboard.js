@@ -18883,6 +18883,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                     badgeText = "DEGRADED · ENGINE OFFLINE";
                     badgeTone = "is-critical";
                     subtitleText = "DEGRADED · Intelligence Engine uninitialized — subsystems unavailable";
+                } else if (degradedFeeds.every(function (f) { return /Live Filter Targeting/i.test(String(f || "")); })) {
+                    badgeText = "PARTIAL · CORE LIVE";
+                    badgeTone = "is-warning";
+                    subtitleText = "PARTIAL · Core feeds LIVE · " + degradedFeeds.join(" · ");
                 } else {
                     badgeText = "DEGRADED · " + degradedFeeds.length + " FEED" + (degradedFeeds.length > 1 ? "S" : "");
                     badgeTone = "is-warning";
