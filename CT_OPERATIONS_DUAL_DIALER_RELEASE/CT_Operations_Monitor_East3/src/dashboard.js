@@ -17028,9 +17028,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             '</div>';
                         const isPaginatingCalls = Boolean(lftApi && lftApi.dials > 0 && !lftApi.isComplete);
                         const hasCallsErr = Boolean(lftApiErr && lftApiErr.message);
-                        const filterPitchFallback = hasCallsErr
-                            ? ("DATA REQUEST FAILED")
-                            : (isPaginatingCalls ? ("PARTIAL RESULTS (" + formatNumber((lftApi.reconciliation && lftApi.reconciliation.paginatedTotal) || 0) + "/" + formatNumber(lftApi.dials) + ")") : "ATTRIBUTION NOT VERIFIED");
+                        const isCooldownErr = Boolean(hasCallsErr && /429|rate-?limit|cooldown/i.test(lftApiErr.message));
+                        const filterPitchFallback = isPaginatingCalls
+                            ? ("PARTIAL RESULTS (" + formatNumber((lftApi.reconciliation && lftApi.reconciliation.paginatedTotal) || 0) + "/" + formatNumber(lftApi.dials) + ")")
+                            : (isCooldownErr ? "RATE-LIMIT COOLDOWN" : (hasCallsErr ? "DATA REQUEST FAILED" : "ATTRIBUTION NOT VERIFIED"));
                         const filterPitchSub = pitchesVerified !== null
                             ? ("Pitch%: " + (pitchesRateStr || "—") + " · Talk >300s")
                             : pitchesSub;
@@ -25840,11 +25841,12 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
                             intelligenceEngine.upsertIncident({
                                 dedupKey: "did_reputation_uninspected",
                                 metric: "DID_REPUTATION_COVERAGE",
+                                category: "DATA_COVERAGE",
                                 status: "UNVERIFIED",
-                                severity: "warning",
+                                severity: "info",
                                 targetId: "EAST-3_DID_POOL",
                                 targetName: "Account DID Pool (" + rec.totals.uniqueDids + " DIDs)",
-                                message: "0 / " + rec.totals.uniqueDids + " DIDs have completed CallTools reputation checks (uninspected != clean)."
+                                message: "Coverage gap: 0 / " + rec.totals.uniqueDids + " DIDs inspected by CallTools (confirmed negative = 0, confirmed clean = 0, uninspected = " + rec.totals.uninspected + "; uninspected is not classified as at-risk or clean)."
                             });
                         }
                     }

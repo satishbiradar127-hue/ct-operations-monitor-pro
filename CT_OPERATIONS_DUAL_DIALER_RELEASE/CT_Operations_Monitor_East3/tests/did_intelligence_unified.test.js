@@ -241,3 +241,15 @@ test("FINAL CLOSURE: pollReadOnlySalesAndTagsApi honors 90s post-429 cooldown an
     assert.ok(block.includes("(now - lastCalls429At) < 90000"), "Must honor 90s post-429 cooldown");
     assert.ok(block.includes("anyPartial = true;"), "Must mark partial and break pagination if rate-limited mid-loop");
 });
+
+test("FINAL CLOSURE 429 & PAGINATION: fast 2-success cooldown recovery, Page-1 checkpoint skip on resume, and DID coverage severity", () => {
+    const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
+    assert.ok(contentSrc.includes("calls429Consecutive > 0 && globalCallsRateLimitUntil <= Date.now() && callsSuccessStreak >= 2"), "Must recover calls429Consecutive after 2 post-cooldown 200s");
+    assert.ok(contentSrc.includes("const CALLS_MIN_GAP_MS = 4500;"), "Must preserve CALLS_MIN_GAP_MS = 4500");
+    assert.ok(contentSrc.includes("Number(fCache.lastSuccessfulPage || 0) >= 1"), "Must skip re-fetching Page 1 when Page 1 checkpoint already succeeded");
+    assert.ok(contentSrc.includes("if (pagesFetchedThisCycle > 0 || fCache.callsById.size > 0)"), "Must flush PARTIAL/PAUSED_RATE_LIMIT checkpoint even if page 2 fails immediately");
+
+    const dashSrc = fs.readFileSync(path.join(ROOT, "src", "dashboard.js"), "utf8");
+    assert.ok(dashSrc.includes('isCooldownErr ? "RATE-LIMIT COOLDOWN"'), "Must distinguish RATE-LIMIT COOLDOWN from DATA REQUEST FAILED");
+    assert.ok(dashSrc.includes('category: "DATA_COVERAGE"') && dashSrc.includes('severity: "info"'), "Uninspected 0/N DID reputation coverage must be info DATA_COVERAGE, not warning SLA");
+});

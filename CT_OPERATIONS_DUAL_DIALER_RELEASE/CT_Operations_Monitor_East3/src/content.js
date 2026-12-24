@@ -2979,9 +2979,11 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
         }
         if (isCallsEndpoint) {
             callsSuccessStreak += 1;
-            if (callsSuccessStreak >= 10) {
+            if (calls429Consecutive > 0 && globalCallsRateLimitUntil <= Date.now() && callsSuccessStreak >= 2) {
+                calls429Consecutive = 0;
+            }
+            if (callsSuccessStreak >= 5) {
                 callsSuccessStreak = 0;
-                if (calls429Consecutive > 0) calls429Consecutive = Math.max(0, calls429Consecutive - 1);
                 if (callsAdaptiveGapMs > CALLS_MIN_GAP_MS) callsAdaptiveGapMs = Math.max(CALLS_MIN_GAP_MS, Math.round(callsAdaptiveGapMs * 0.9));
             }
         }
@@ -6458,7 +6460,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                 fCache.pagesFetched = Math.max(Number(fCache.pagesFetched || 0), cachedFloorPages);
                             }
                             const resumeStart = Math.max(2, Number(fCache.nextResumePage || 2));
-                            const skipPage1 = Boolean(fCache.callsById.size > 0 && resumeStart > 2);
+                            const skipPage1 = Boolean(fCache.callsById.size > 0 && (resumeStart > 2 || Number(fCache.lastSuccessfulPage || 0) >= 1));
                             let firstPage = null;
                             let p1Rows = [];
                             let totalCount = dials;
@@ -6479,7 +6481,9 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                             if (p1Rows.length > 0) fCache.lastPageSize = p1Rows.length;
                             if (!skipPage1 && p1Rows.length > 0) {
                                 fCache.pagesFetched = pagesDone;
-                                fCache.nextResumePage = 2;
+                                fCache.lastSuccessfulPage = Math.max(1, Number(fCache.lastSuccessfulPage || 0));
+                                fCache.nextResumePage = Math.max(2, Number(fCache.nextResumePage || 2));
+                                saveLftCallsToIdb(cacheScopeKey, fCache);
                                 const p1Sum = summarizeCompactCallCache(fCache, totalCount || dials, humanConnects, machineConnects, abandoned);
                                 const p1Latest = lftCountsByFilter[fid] || fastObj;
                                 lftCountsByFilter[fid] = Object.assign({}, p1Latest, {
@@ -6624,7 +6628,7 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
                                         }
                                     }
                                     if (phase2Aborted || loopDetected) {
-                                        if (pagesFetchedThisCycle > 0) {
+                                        if (pagesFetchedThisCycle > 0 || fCache.callsById.size > 0) {
                                             const abortTs = Date.now();
                                             fCache.pagesFetched = pagesDone;
                                             const abortSum = summarizeCompactCallCache(fCache, totalCount || dials, humanConnects, machineConnects, abandoned);
