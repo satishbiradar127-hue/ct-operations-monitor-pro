@@ -1,0 +1,9 @@
+# CT Operations Monitor Pro — EAST-3 Feature Inventory
+
+- **6 Primary Command Center Cards:** Agent Workforce Intelligence, Outbound Performance, Inbound Performance, Agent Availability, Queue & Wait, Sales Summary.
+- **Alert Center & IncidentRegistry (v2):** Deduplicated operational alerting, acknowledgment (`Noted`), archive spillover, and Toast notifications (timezone-aligned ET).
+- **Live Filter Targeting & List Intelligence:** 6-slot & 10-slot executive strip, monotonic bounded `/api/calls/` pagination, native `/api/tagperformance/` integration, autocompleted List Search, and strict `billsec > 300` pitch rule.
+- **Room Intelligence Platform:** Leaderboard, Workforce & Login, Call Performance, Sales Intelligence, Forecasting, Recommendations, Data Quality & 6 CSV exports.
+- **15+ Reports Center Tabs:** Overview, Filter Reports, Campaign Performance, Sales Review (`Not Eligible / LAR Slots` terminology), Inbound & Outbound, Data Quality & Feed Health (**+ CT Guardian panel**), Executive MIS (**+ Read-Only DID Reputation card**), and Enterprise LFT tabs.
+- **Read-Only DID / CallerID Reputation (`Stage B DEF-06`):** Queries `GET /api/callerids/` via `window.CT.queryDidReputationReadOnly` with 120s cache, carrier flag counts (`att`, `verizon`, `tmobile`, `ftc`, `trueSpam`, `iceHook`, `nomorobo`, `roboKiller`, `youmail`), coverage status, and honest snapshot limitation disclosure.
+- **Unified CT Guardian (`Stage B DEF-07`):** Supervises environment identity lock, feed/registry health, cache TTL freshness, derived rollup conservation, UI in-flight locks, and storage writes; executes bounded safe recovery (`INVALIDATE_EXPIRED_CACHE`, `RECOMPUTE_DERIVED_ROLLUPS`, `RESET_STUCK_UI_STATE`, max 3 attempts / 10m) with persistent `ct_east3_guardian_audit_v1` logging and automatic `IncidentRegistry` escalation.

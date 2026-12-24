@@ -1,0 +1,11 @@
+# CT Operations Monitor Pro — Defect & Root Cause Register
+
+| Defect ID | Severity | Root Cause | Resolution Implemented (`$iso`) | Verification |
+| :--- | :---: | :--- | :--- | :--- |
+| `DEF-01` | P0 | `lftExecStripEl.style.setProperty()` and `toast.style.setProperty()` threw `TypeError` on minimal style mocks without `setProperty`. | Added `setInlineStyleSafe(el, prop, val, priority)` in `src/dashboard.js`. | `STAGE B DEF-01/DEF-03` + `lft_master_acceptance.test.js` |
+| `DEF-02` | P0 | `ensureHistoricalMisBaseline()` seeded fake Nov 17 `48200/86400/121172` MIS dials; `!day` fallback and `dashboard.js` hardcoded `3`/`1` historical sales & `#56428906`. | Neutralized `ensureHistoricalMisBaseline()` (removed auto-call); replaced fallbacks with real `ledger.days` scan or `0` / `HISTORICAL_UNAVAILABLE`. | `STAGE B DEF-02` + `suite.test.js` `459/459` + `card1_sales_review.test.js` |
+| `DEF-03` | P1 | Sales Summary & Sales Review used ambiguous `UNRESOLVED (LAR)` labels instead of `Not Eligible / LAR Slots`. | Updated display labels cleanly while keeping `data-sales-cat="cat3"` and population separation intact. | `card1_sales_review.test.js` + `STAGE B DEF-01/DEF-03` |
+| `DEF-04` | P2 | `tests/lft_master_acceptance.test.js` VM slices lacked `CALLS_MIN_GAP_MS` / `callsAdaptiveGapMs` and `authDegradedSince` globals. | Added required VM state globals to both `modCtx` objects. | `lft_master_acceptance.test.js` `6/6` |
+| `DEF-05` | P2 | `auth_401_cascade_protection.test.js` & `master_p0_closure.test.js` checked superseded UI wording / old `3200ms` gap. | Updated assertions to `CALL LOG: UNAVAILABLE (CAMPAIGN FEED DEGRADED)` and `4500ms`. | Both files PASS |
+| `DEF-06` | P1 | DID Reputation in Executive MIS lacked real API capability integration. | Implemented `queryDidReputationReadOnly()` (`/api/callerids/`, 120s cache) + Tab 7 UI card + honest snapshot limitation. | Live API probe + `STAGE B DEF-06` |
+| `DEF-07` | P1 | No unified Guardian coordinator for subsystem checks and bounded auto-recovery. | Implemented `CTGuardian` (`evaluateGuardianHealth`, `executeGuardianRecovery`, audit log `ct_east3_guardian_audit_v1`, retry cap = 3 -> `IncidentRegistry` escalation) + Tab 6 UI panel. | `STAGE B DEF-07` |

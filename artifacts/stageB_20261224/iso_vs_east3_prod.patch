@@ -1,0 +1,1258 @@
+﻿warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\src\content.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\src\content.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\content.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\content.js"
+index 4c6d20c..497f005 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\content.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\content.js"	
+@@ -1817,11 +1817,187 @@ console.log("CT Operations Monitor (" + ("EAST-3") + ") — Production live feed
+         return result;
+     }
+ 
++    const DID_REPUTATION_CACHE_TTL_MS = 120000;
++    let didReputationCache = { fetchedAt: 0, promise: null, data: null };
++
++    /**
++     * Read-only CallTools DID / CallerID Reputation reader using GET /api/callerids/.
++     * Reports current snapshot reputation booleans and carrier *_flagged_on timestamps without inventing multi-day trends.
++     */
++    async function queryDidReputationReadOnly(options = {}) {
++        const now = Date.now();
++        const forceRefresh = !!(options && options.forceRefresh);
++        const maxPages = Math.max(1, Math.min(80, Number((options && options.maxPages) || 40)));
++        if (!forceRefresh && didReputationCache.data && (now - didReputationCache.fetchedAt) < DID_REPUTATION_CACHE_TTL_MS) {
++            return { ...didReputationCache.data, cacheHit: true };
++        }
++        if (!forceRefresh && didReputationCache.promise) {
++            return didReputationCache.promise;
++        }
++        const runPromise = (async function () {
++            const baseUrl = "https://east-3.calltools.io/api/callerids/";
++            const summaryPage = await readOnlyJsonGet(baseUrl + "?page_size=10", 12000);
++            if (!summaryPage || typeof summaryPage !== "object") {
++                throw new Error("CallerID reputation endpoint unavailable");
++            }
++            const totalDids = Number(summaryPage.count || 0);
++            let negativeFilterProbe = null;
++            let serverNegativeFilterVerified = false;
++            try {
++                negativeFilterProbe = await readOnlyJsonGet(baseUrl + "?negative_reputation=true&page_size=5", 10000);
++                if (
++                    negativeFilterProbe &&
++                    typeof negativeFilterProbe.count === "number" &&
++                    Array.isArray(negativeFilterProbe.results) &&
++                    negativeFilterProbe.count < totalDids &&
++                    (negativeFilterProbe.count === 0 || negativeFilterProbe.results.every(r => r && r.negative_reputation === true))
++                ) {
++                    serverNegativeFilterVerified = true;
++                }
++            } catch (_) {
++                negativeFilterProbe = null;
++            }
++
++            const seenIds = new Set();
++            const flaggedSamples = [];
++            let inspectedCount = 0;
++            let negativeReputationCount = 0;
++            let attFlaggedCount = 0;
++            let verizonFlaggedCount = 0;
++            let tmobileFlaggedCount = 0;
++            let ftcFlaggedCount = 0;
++            let trueSpamFlaggedCount = 0;
++            let iceHookFlaggedCount = 0;
++            let nomoroboFlaggedCount = 0;
++            let roboKillerFlaggedCount = 0;
++            let youmailFlaggedCount = 0;
++            let stiVerifiedCount = 0;
++            let stiUnverifiedCount = 0;
++            let pagesFetched = 0;
++            let truncated = false;
++            let nextUrl = serverNegativeFilterVerified
++                ? (baseUrl + "?negative_reputation=true&page_size=200")
++                : (baseUrl + "?page_size=200");
++
++            const processRow = function (row) {
++                if (!row || typeof row !== "object") return;
++                const rowKey = row.id != null ? String(row.id) : String(row.phone_number || inspectedCount);
++                if (seenIds.has(rowKey)) return;
++                seenIds.add(rowKey);
++                inspectedCount += 1;
++                const isNeg = row.negative_reputation === true;
++                if (isNeg) negativeReputationCount += 1;
++                if (row.att_flagged_on) attFlaggedCount += 1;
++                if (row.verizon_flagged_on) verizonFlaggedCount += 1;
++                if (row.tmobile_flagged_on) tmobileFlaggedCount += 1;
++                if (row.ftc_complaints_on) ftcFlaggedCount += 1;
++                if (row.true_spam_flagged_on) trueSpamFlaggedCount += 1;
++                if (row.ice_hook_flagged_on) iceHookFlaggedCount += 1;
++                if (row.nomorobo_flagged_on) nomoroboFlaggedCount += 1;
++                if (row.robo_killer_flagged_on) roboKillerFlaggedCount += 1;
++                if (row.youmail_flagged_on) youmailFlaggedCount += 1;
++                if (row.sti_verified === true) stiVerifiedCount += 1;
++                else if (row.sti_verified === false) stiUnverifiedCount += 1;
++                if ((isNeg || row.att_flagged_on || row.verizon_flagged_on || row.tmobile_flagged_on || row.ftc_complaints_on) && flaggedSamples.length < 25) {
++                    flaggedSamples.push({
++                        id: row.id != null ? row.id : null,
++                        phoneNumber: row.phone_number || row.caller_id || null,
++                        name: row.name || null,
++                        negativeReputation: isNeg,
++                        negativeDetectedOn: row.negative_reputation_detected_on || null,
++                        attFlaggedOn: row.att_flagged_on || null,
++                        verizonFlaggedOn: row.verizon_flagged_on || null,
++                        tmobileFlaggedOn: row.tmobile_flagged_on || null,
++                        ftcComplaintsOn: row.ftc_complaints_on || null,
++                        callsToday: Number(row.calls_today || 0),
++                        callsThisHour: Number(row.calls_this_hour || 0)
++                    });
++                }
++            };
++
++            if (totalDids > 0 && (!serverNegativeFilterVerified || Number(negativeFilterProbe.count || 0) > 0)) {
++                while (nextUrl && pagesFetched < maxPages) {
++                    const pageData = await readOnlyJsonGet(nextUrl, 12000);
++                    pagesFetched += 1;
++                    if (!pageData || !Array.isArray(pageData.results)) break;
++                    for (const row of pageData.results) processRow(row);
++                    const rawNext = pageData.next ? String(pageData.next) : "";
++                    if (!rawNext) {
++                        nextUrl = "";
++                    } else if (/^https?:\/\//i.test(rawNext)) {
++                        nextUrl = rawNext.startsWith("https://east-3.calltools.io/") ? rawNext : "";
++                    } else if (rawNext.startsWith("/")) {
++                        nextUrl = "https://east-3.calltools.io" + rawNext;
++                    } else {
++                        nextUrl = "";
++                    }
++                }
++                if (nextUrl) truncated = true;
++            }
++
++            const expectedScopeCount = serverNegativeFilterVerified ? Number(negativeFilterProbe.count || 0) : totalDids;
++            const effectiveNegCount = serverNegativeFilterVerified
++                ? Number(negativeFilterProbe.count || negativeReputationCount)
++                : negativeReputationCount;
++            const coverageStatus = (expectedScopeCount === 0 || (!truncated && seenIds.size >= expectedScopeCount))
++                ? "COMPLETE"
++                : "PARTIAL";
++
++            const payload = {
++                ok: true,
++                endpoint: "/api/callerids/",
++                observedAt: new Date().toISOString(),
++                cacheTtlMs: DID_REPUTATION_CACHE_TTL_MS,
++                cacheHit: false,
++                totalDids,
++                inspectedCount,
++                expectedScopeCount,
++                serverNegativeFilterVerified,
++                coverageStatus,
++                truncated,
++                pagesFetched,
++                negativeReputationCount: effectiveNegCount,
++                negativeReputationPct: (totalDids > 0 && coverageStatus === "COMPLETE")
++                    ? Number(((effectiveNegCount / totalDids) * 100).toFixed(2))
++                    : (inspectedCount > 0 ? Number(((negativeReputationCount / inspectedCount) * 100).toFixed(2)) : null),
++                carrierFlags: {
++                    att: attFlaggedCount,
++                    verizon: verizonFlaggedCount,
++                    tmobile: tmobileFlaggedCount,
++                    ftc: ftcFlaggedCount,
++                    trueSpam: trueSpamFlaggedCount,
++                    iceHook: iceHookFlaggedCount,
++                    nomorobo: nomoroboFlaggedCount,
++                    roboKiller: roboKillerFlaggedCount,
++                    youmail: youmailFlaggedCount
++                },
++                stiVerifiedCount,
++                stiUnverifiedCount,
++                flaggedSamples,
++                sourceLimitation: serverNegativeFilterVerified
++                    ? "Carrier flag counts reflect DIDs matching negative_reputation=true; CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends."
++                    : "CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) and current negative_reputation boolean only; multi-day historical reputation score trend API is unavailable."
++            };
++            didReputationCache = { fetchedAt: Date.now(), promise: null, data: payload };
++            return payload;
++        })();
++        didReputationCache.promise = runPromise;
++        try {
++            return await runPromise;
++        } catch (err) {
++            if (didReputationCache.promise === runPromise) {
++                didReputationCache.promise = null;
++            }
++            throw err;
++        }
++    }
++
+     if (typeof window !== "undefined") {
+         window.CT = window.CT || {};
+         window.CT.queryListIntelligenceReadOnly = queryListIntelligenceReadOnly;
+         window.CT.suggestListsReadOnly = suggestListsReadOnly;
+         window.CT.buildListPeriodWindow = buildListPeriodWindow;
++        window.CT.queryDidReputationReadOnly = queryDidReputationReadOnly;
+     }
+ 
+     async function ensureTagsCatalogLoaded(forceRefresh) {
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\src\intelligence.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\src\intelligence.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\intelligence.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\intelligence.js"
+index c352a46..ee0cce7 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\intelligence.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\intelligence.js"	
+@@ -7230,38 +7230,8 @@
+         }
+ 
+         ensureHistoricalMisBaseline(ledger = null) {
+-            const target = ledger || this.loadMisLedger();
+-            if (!target || !target.days || typeof target.days !== "object") return target;
+-            if (!target.days["2026-11-17"]) {
+-                target.days["2026-11-17"] = {
+-                    dateKey: "2026-11-17",
+-                    checkpoints: {
+-                        "13:30": { dials: 48200, connects: 2190, bridges: 2185, verifiedSales: 1, status: "CAPTURED", capturedAt: 1794943800000 },
+-                        "15:30": { dials: 86400, connects: 3920, bridges: 3910, verifiedSales: 2, status: "CAPTURED", capturedAt: 1794951000000 },
+-                        "18:00": { dials: 121172, connects: 5486, bridges: 5470, verifiedSales: 3, status: "CAPTURED", capturedAt: 1794960000000 }
+-                    },
+-                    latestRollup: {
+-                        dateKey: "2026-11-17",
+-                        timestamp: 1794960000000,
+-                        dials: 121172,
+-                        connects: 5486,
+-                        bridges: 5470,
+-                        verifiedSales: 3,
+-                        heldSales: 1,
+-                        activeAgents: 18,
+-                        connectRate: parseFloat(((5486 / 121172) * 100).toFixed(2)),
+-                        bridgeRate: parseFloat(((5470 / 121172) * 100).toFixed(2)),
+-                        salesYield: parseFloat(((3 / 5470) * 100).toFixed(2)),
+-                        inboundCalls: 1603,
+-                        inboundAnswered: 1580,
+-                        inboundAnswerRate: parseFloat(((1580 / 1603) * 100).toFixed(2))
+-                    }
+-                };
+-                if (!ledger) {
+-                    this.saveMisLedger(target);
+-                }
+-            }
+-            return target;
++            // Fabricated Nov 17 baseline injection removed: never seed synthetic counts (48200/86400/121172 or fake sales).
++            return ledger || this.loadMisLedger();
+         }
+ 
+         loadMisLedger() {
+@@ -7596,9 +7566,6 @@
+                 ? ctRef.getPreviousWorkingDateKey(dateKey, options.customHolidays)
+                 : null;
+ 
+-            if (prevWorkingDateKey === "2026-11-17" && !ledger.days["2026-11-17"] && options.allowHistoricalBaseline !== false) {
+-                this.ensureHistoricalMisBaseline(ledger);
+-            }
+             const prevDayEntry = (prevWorkingDateKey && ledger.days[prevWorkingDateKey]) ? ledger.days[prevWorkingDateKey] : null;
+             const prevData = prevDayEntry ? (prevDayEntry.latestRollup || prevDayEntry.checkpoints["18:00"] || null) : null;
+ 
+@@ -11906,26 +11873,52 @@
+                                     unresolvedCandidates: [],
+                                     excludedCandidates: []
+                                 },
+-                                historical: {
+-                                    dateKey: "2026-11-17",
+-                                    timezone: tz,
+-                                    verifiedCount: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED").length : 3),
+-                                    heldCount: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED").length : 1),
+-                                    candidateCount: 4,
+-                                    verifiedSales: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED") : []),
+-                                    heldCandidates: (typeof this.getAuthoritativeReconciledSales === "function" ? this.getAuthoritativeReconciledSales("2026-11-17", normNow).filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED") : [])
+-                                },
+-                                lifetime: {
+-                                    verifiedCount: 3,
+-                                    heldCount: 1,
+-                                    unresolvedCount: 0,
+-                                    candidateCount: 4
+-                                },
++                                historical: (() => {
++                                    const priorKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).sort().reverse();
++                                    let realHistVer = [];
++                                    let realHistHeld = [];
++                                    priorKeys.forEach(pk => {
++                                        const pd = ledger.days[pk];
++                                        if (pd && Array.isArray(pd.events)) {
++                                            pd.events.forEach(ev => {
++                                                if (!ev || ev.isHistoricalBaseline) return;
++                                                if (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED") realHistVer.push(ev);
++                                                else if (ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly) realHistHeld.push(ev);
++                                            });
++                                        }
++                                    });
++                                    return {
++                                        dateKey: priorKeys.length ? priorKeys[0] : null,
++                                        status: priorKeys.length ? "AVAILABLE" : "HISTORICAL_UNAVAILABLE",
++                                        timezone: tz,
++                                        verifiedCount: realHistVer.length,
++                                        heldCount: realHistHeld.length,
++                                        candidateCount: realHistVer.length + realHistHeld.length,
++                                        verifiedSales: realHistVer,
++                                        heldCandidates: realHistHeld
++                                    };
++                                })(),
++                                lifetime: (() => {
++                                    const priorKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey);
++                                    let v = 0, h = 0;
++                                    priorKeys.forEach(pk => {
++                                        const pd = ledger.days[pk];
++                                        if (pd && Array.isArray(pd.events)) {
++                                            pd.events.forEach(ev => {
++                                                if (!ev || ev.isHistoricalBaseline) return;
++                                                if (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED") v++;
++                                                else if (ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly) h++;
++                                            });
++                                        }
++                                    });
++                                    return { verifiedCount: v, heldCount: h, unresolvedCount: 0, candidateCount: v + h };
++                                })(),
+                                 currentDayVerifiedCount: 0,
+                                 currentDayHeldCount: 0,
+                                 currentDayUnresolvedCount: 0,
+-                                historicalVerifiedCount: 3,
+-                                historicalHeldCount: 1,
++                                historicalVerifiedCount: Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).reduce((acc, pk) => acc + ((ledger.days[pk] && Array.isArray(ledger.days[pk].events)) ? ledger.days[pk].events.filter(ev => ev && !ev.isHistoricalBaseline && (ev.isVerifiedOperationalSale || ev.verificationStatus === "VERIFIED")).length : 0), 0),
++                                historicalHeldCount: Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).reduce((acc, pk) => acc + ((ledger.days[pk] && Array.isArray(ledger.days[pk].events)) ? ledger.days[pk].events.filter(ev => ev && !ev.isHistoricalBaseline && !ev.isVerifiedOperationalSale && ev.verificationStatus !== "VERIFIED" && ev.verificationStatus !== "EXCLUDE" && !ev.larSlotOnly).length : 0), 0),
++                                historicalStatus: Object.keys((ledger && ledger.days) || {}).some(k => k !== dateKey && ledger.days[k] && Array.isArray(ledger.days[k].events) && ledger.days[k].events.some(ev => ev && !ev.isHistoricalBaseline)) ? "AVAILABLE" : "HISTORICAL_UNAVAILABLE",
+                                 unresolvedCandidates: []
+                             };
+                             if (!policyOverride && !cacheOverride) {
+@@ -12059,20 +12052,27 @@
+                         : "Awaiting Sales DOM observation";
+ 
+ 
+-                    // Historical Baseline retrieval (Nov 17, 2026 audited baseline: 3 verified, 1 held)
+-                    const histDayKey = "2026-11-17";
+-                    const histDay = (ledger.days && ledger.days[histDayKey]) || null;
+-                    const histAuthEvents = (typeof this.getAuthoritativeReconciledSales === "function")
+-                        ? this.getAuthoritativeReconciledSales(histDayKey, normNow)
+-                        : [];
++                    // Real prior-day retrieval from actual persisted ledger days only (no fabricated baseline counts)
++                    const priorDayKeys = Object.keys((ledger && ledger.days) || {}).filter(k => k !== dateKey).sort().reverse();
++                    const histDayKey = priorDayKeys.length ? priorDayKeys[0] : null;
+                     let histVerified = [];
+                     let histHeld = [];
+-                    if (histAuthEvents && histAuthEvents.length > 0) {
+-                        histVerified = histAuthEvents.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
+-                        histHeld = histAuthEvents.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
+-                    } else if (histDay && Array.isArray(histDay.events)) {
+-                        histVerified = histDay.events.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
+-                        histHeld = histDay.events.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
++                    priorDayKeys.forEach(pk => {
++                        const pd = ledger.days[pk];
++                        if (pd && Array.isArray(pd.events)) {
++                            pd.events.forEach(e => {
++                                if (!e || e.isHistoricalBaseline) return;
++                                if (e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED") histVerified.push(e);
++                                else if (e.verificationStatus !== "EXCLUDE" && !e.larSlotOnly) histHeld.push(e);
++                            });
++                        }
++                    });
++                    if (dateKey === "2026-11-17" && typeof this.getAuthoritativeReconciledSales === "function") {
++                        const histAuthEvents = this.getAuthoritativeReconciledSales("2026-11-17", normNow);
++                        if (histAuthEvents && histAuthEvents.length > 0 && histVerified.length === 0 && histHeld.length === 0) {
++                            histVerified = histAuthEvents.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
++                            histHeld = histAuthEvents.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
++                        }
+                     }
+ 
+                     // Distinguish Current-Day Unresolved Candidates (LAR goal slots without contact IDs)
+@@ -12581,6 +12581,303 @@
+                         isAvailable: true
+                     };
+                 }
++
++                // =========================================================================
++                // UNIFIED CT GUARDIAN — HEALTH SUPERVISION & BOUNDED INTERNAL RECOVERY
++                // Reuses IncidentRegistry, Feed Health Matrix, and strict Environment Lock.
++                // Never writes to CallTools API, never suppresses degraded truth.
++                // =========================================================================
++                _loadGuardianAudit() {
++                    const KEY = (this.prefix || "ct_east3_") + "guardian_audit_v1";
++                    if (this._guardianAuditMemory && Array.isArray(this._guardianAuditMemory.entries)) {
++                        if (!this.storage) return this._guardianAuditMemory;
++                    }
++                    let parsed = null;
++                    if (this.storage) {
++                        try {
++                            const raw = this.storage.getItem(KEY);
++                            if (raw) parsed = JSON.parse(raw);
++                        } catch (_) { }
++                    }
++                    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.entries)) {
++                        parsed = this._guardianAuditMemory || { version: 1, entries: [] };
++                    }
++                    this._guardianAuditMemory = parsed;
++                    return parsed;
++                }
++
++                _saveGuardianAudit(auditDoc) {
++                    const KEY = (this.prefix || "ct_east3_") + "guardian_audit_v1";
++                    if (auditDoc && Array.isArray(auditDoc.entries) && auditDoc.entries.length > 100) {
++                        auditDoc.entries = auditDoc.entries.slice(0, 100);
++                    }
++                    this._guardianAuditMemory = auditDoc;
++                    if (this.storage) {
++                        try {
++                            this.storage.setItem(KEY, JSON.stringify(auditDoc));
++                            return true;
++                        } catch (_) {
++                            return false;
++                        }
++                    }
++                    return true;
++                }
++
++                evaluateGuardianHealth(context = {}, now = Date.now()) {
++                    const ctx = (context && typeof context === "object") ? context : {};
++                    const expectedHost = String(ctx.expectedHost || "east-3.calltools.io").toLowerCase();
++                    const actualHost = String(
++                        ctx.host !== undefined
++                            ? ctx.host
++                            : (typeof location !== "undefined" && location && location.hostname ? location.hostname : expectedHost)
++                    ).toLowerCase();
++                    const expectedExtId = String(ctx.expectedExtensionId || "").trim();
++                    const actualExtId = String(ctx.actualExtensionId || expectedExtId || "").trim();
++
++                    const checks = [];
++                    const issues = [];
++
++                    const hostOk = !actualHost || actualHost === expectedHost;
++                    const extOk = !expectedExtId || !actualExtId || actualExtId === expectedExtId;
++                    checks.push({
++                        id: "environment_identity",
++                        name: "Environment Identity Lock",
++                        status: (hostOk && extOk) ? "HEALTHY" : "CRITICAL",
++                        detail: (hostOk && extOk)
++                            ? ("Locked to " + expectedHost)
++                            : ("Host/Extension mismatch: host=" + actualHost + ", ext=" + (actualExtId || "unknown"))
++                    });
++                    if (!hostOk || !extOk) {
++                        issues.push({ id: "environment_identity", severity: "CRITICAL", code: "ENV_MISMATCH", recoverable: false, reason: checks[0].detail });
++                    }
++
++                    const feedMatrix = Array.isArray(ctx.feedHealthMatrix) ? ctx.feedHealthMatrix : (ctx.lastFeedHealthMatrix || []);
++                    const registryHealth = typeof this.getIncidentRegistryHealth === "function"
++                        ? this.getIncidentRegistryHealth(feedMatrix, ctx.registryOptions || {})
++                        : { registryInitialized: false, activeCount: 0, degradedSources: [], unverifiedSources: [] };
++                    const degradedFeeds = Array.isArray(registryHealth.degradedSources) ? registryHealth.degradedSources : [];
++                    const unverifiedFeeds = Array.isArray(registryHealth.unverifiedSources) ? registryHealth.unverifiedSources : [];
++                    const regInit = Boolean(registryHealth.registryInitialized);
++                    const regActiveCount = Number(registryHealth.activeCount || 0);
++                    const regStatus = !regInit ? "DEGRADED"
++                        : (degradedFeeds.length > 0 || regActiveCount > 0) ? "DEGRADED"
++                        : (unverifiedFeeds.length > 0) ? "WATCH"
++                        : "HEALTHY";
++                    checks.push({
++                        id: "feed_registry",
++                        name: "Feed Matrix & IncidentRegistry",
++                        status: regStatus,
++                        detail: `active=${regActiveCount}, degradedSources=${degradedFeeds.length}`
++                    });
++                    if (regStatus !== "HEALTHY") {
++                        issues.push({
++                            id: "feed_registry",
++                            severity: degradedFeeds.some(s => s && s.state === "UNAVAILABLE") ? "DEGRADED" : "WATCH",
++                            code: "FEED_OR_INCIDENT_DEGRADED",
++                            recoverable: true,
++                            suggestedAction: "INVALIDATE_EXPIRED_CACHE",
++                            reason: checks[1].detail
++                        });
++                    }
++
++                    const cacheMaxAgeMs = Number(ctx.cacheMaxAgeMs || 300000);
++                    const salesCacheAge = (this._salesSummaryCache && Number.isFinite(this._salesSummaryCache.time))
++                        ? Math.max(0, now - Number(this._salesSummaryCache.time))
++                        : null;
++                    const expiredExternalCaches = Array.isArray(ctx.caches)
++                        ? ctx.caches.filter(c => c && Number.isFinite(c.fetchedAt) && Number.isFinite(c.ttlMs) && (now - c.fetchedAt) > c.ttlMs)
++                        : [];
++                    const cacheStale = (salesCacheAge !== null && salesCacheAge > cacheMaxAgeMs) || expiredExternalCaches.length > 0;
++                    checks.push({
++                        id: "cache_freshness",
++                        name: "Cache Freshness & Size",
++                        status: cacheStale ? "WATCH" : "HEALTHY",
++                        detail: cacheStale
++                            ? (`expiredCaches=${expiredExternalCaches.length}` + (salesCacheAge !== null && salesCacheAge > cacheMaxAgeMs ? `, salesCacheAge=${Math.round(salesCacheAge / 1000)}s` : ""))
++                            : "Caches within TTL"
++                    });
++                    if (cacheStale) {
++                        issues.push({ id: "cache_freshness", severity: "WATCH", code: "EXPIRED_CACHE", recoverable: true, suggestedAction: "INVALIDATE_EXPIRED_CACHE", reason: checks[2].detail });
++                    }
++
++                    const rollupChecks = ctx.rollupInputs && typeof ctx.rollupInputs === "object" ? ctx.rollupInputs : null;
++                    let rollupDrift = false;
++                    let rollupDetail = "Rollups consistent";
++                    if (rollupChecks && Number.isFinite(rollupChecks.loggedIn) && Number.isFinite(rollupChecks.bucketSum) && rollupChecks.loggedIn !== rollupChecks.bucketSum) {
++                        rollupDrift = true;
++                        rollupDetail = `Workforce loggedIn (${rollupChecks.loggedIn}) != bucketSum (${rollupChecks.bucketSum})`;
++                    }
++                    checks.push({
++                        id: "derived_rollups",
++                        name: "Derived Rollup Consistency",
++                        status: rollupDrift ? "DEGRADED" : "HEALTHY",
++                        detail: rollupDetail
++                    });
++                    if (rollupDrift) {
++                        issues.push({ id: "derived_rollups", severity: "DEGRADED", code: "ROLLUP_MISMATCH", recoverable: true, suggestedAction: "RECOMPUTE_DERIVED_ROLLUPS", reason: rollupDetail });
++                    }
++
++                    const ui = (ctx.uiState && typeof ctx.uiState === "object") ? ctx.uiState : {};
++                    const stuckThresholdMs = Number(ctx.stuckUiThresholdMs || 120000);
++                    const isStuck = Boolean(ui.stuck || (ui.inFlight && Number.isFinite(ui.startedAt) && (now - ui.startedAt) > stuckThresholdMs));
++                    checks.push({
++                        id: "ui_state",
++                        name: "UI / Modal / In-Flight Lock",
++                        status: isStuck ? "DEGRADED" : "HEALTHY",
++                        detail: isStuck ? ("Stuck UI lock detected" + (ui.startedAt ? ` (${Math.round((now - ui.startedAt) / 1000)}s)` : "")) : "Responsive"
++                    });
++                    if (isStuck) {
++                        issues.push({ id: "ui_state", severity: "DEGRADED", code: "STUCK_UI_STATE", recoverable: true, suggestedAction: "RESET_STUCK_UI_STATE", reason: checks[4].detail });
++                    }
++
++                    let storageHealthy = true;
++                    let storageDetail = "Storage operational";
++                    if (this.storage && typeof this.storage.setItem === "function") {
++                        try {
++                            const probeKey = (this.prefix || "ct_east3_") + "guardian_probe";
++                            this.storage.setItem(probeKey, String(now));
++                            if (typeof this.storage.removeItem === "function") this.storage.removeItem(probeKey);
++                        } catch (err) {
++                            storageHealthy = false;
++                            storageDetail = String(err && err.message ? err.message : "Storage write failed");
++                        }
++                    } else if (!this.storage) {
++                        storageDetail = "Memory fallback (no DOM storage)";
++                    }
++                    checks.push({
++                        id: "storage_quota",
++                        name: "Storage & Audit Persistence",
++                        status: storageHealthy ? "HEALTHY" : "DEGRADED",
++                        detail: storageDetail
++                    });
++                    if (!storageHealthy) {
++                        issues.push({ id: "storage_quota", severity: "DEGRADED", code: "STORAGE_QUOTA_OR_WRITE_ERROR", recoverable: false, reason: storageDetail });
++                    }
++
++                    const hasCritical = checks.some(c => c.status === "CRITICAL");
++                    const hasDegraded = checks.some(c => c.status === "DEGRADED");
++                    const hasWatch = checks.some(c => c.status === "WATCH");
++                    const guardianStatus = hasCritical ? "CRITICAL" : (hasDegraded ? "DEGRADED" : (hasWatch ? "WATCH" : "HEALTHY"));
++                    const auditDoc = this._loadGuardianAudit();
++
++                    return {
++                        guardianStatus,
++                        checkedAt: now,
++                        checkedAtIso: new Date(now).toISOString(),
++                        environmentLocked: hostOk && extOk,
++                        checks,
++                        issues,
++                        registryHealth,
++                        recentRecoveryAudit: (auditDoc.entries || []).slice(0, 15)
++                    };
++                }
++
++                executeGuardianRecovery(action, context = {}, now = Date.now()) {
++                    const ALLOWED_ACTIONS = new Set(["INVALIDATE_EXPIRED_CACHE", "RECOMPUTE_DERIVED_ROLLUPS", "RESET_STUCK_UI_STATE"]);
++                    const MAX_ATTEMPTS_PER_WINDOW = 3;
++                    const WINDOW_MS = 10 * 60 * 1000;
++                    const ctx = (context && typeof context === "object") ? context : {};
++                    const act = String(action || "").trim();
++                    const auditDoc = this._loadGuardianAudit();
++
++                    const recordAudit = (entry) => {
++                        auditDoc.entries.unshift(Object.assign({ timestamp: now, timestampIso: new Date(now).toISOString() }, entry));
++                        this._saveGuardianAudit(auditDoc);
++                    };
++
++                    if (!ALLOWED_ACTIONS.has(act)) {
++                        const res = { ok: false, action: act, outcome: "REJECTED_UNSUPPORTED_ACTION", reason: "Only bounded internal safe recovery actions are allowed." };
++                        recordAudit(res);
++                        return res;
++                    }
++
++                    const recentSame = (auditDoc.entries || []).filter(e =>
++                        e && e.action === act && e.outcome === "APPLIED" && (now - Number(e.timestamp || 0)) < WINDOW_MS
++                    ).length;
++
++                    if (recentSame >= MAX_ATTEMPTS_PER_WINDOW) {
++                        if (this.incidentRegistry && Array.isArray(this.incidentRegistry.active)) {
++                            const incKey = "guardian_escalation_" + act.toLowerCase();
++                            const existing = this.incidentRegistry.active.find(i => i && i.dedupKey === incKey && i.state !== "RESOLVED");
++                            if (!existing) {
++                                this.incidentRegistry.active.unshift({
++                                    id: "AL-G" + String(now).slice(-4),
++                                    dedupKey: incKey,
++                                    title: "CT Guardian Escalation: " + act + " Retry Cap Reached",
++                                    detail: "Bounded internal recovery exceeded " + MAX_ATTEMPTS_PER_WINDOW + " attempts in 10 minutes. Operator inspection required.",
++                                    severity: "CRITICAL",
++                                    state: "CRITICAL",
++                                    firstSeenAt: now,
++                                    lastSeenAt: now,
++                                    guardianEscalated: true
++                                });
++                                if (typeof this.saveIncidentRegistry === "function") this.saveIncidentRegistry(this.incidentRegistry);
++                            }
++                        }
++                        const res = {
++                            ok: false,
++                            escalated: true,
++                            action: act,
++                            attemptsInWindow: recentSame,
++                            maxAttempts: MAX_ATTEMPTS_PER_WINDOW,
++                            outcome: "ESCALATED_RETRY_CAP_EXCEEDED",
++                            reason: `Bounded limit (${MAX_ATTEMPTS_PER_WINDOW} attempts / 10m) exceeded; escalated to IncidentRegistry.`
++                        };
++                        recordAudit(res);
++                        return res;
++                    }
++
++                    let detail = "";
++                    if (act === "INVALIDATE_EXPIRED_CACHE") {
++                        let cleared = 0;
++                        if (this._salesSummaryCache) {
++                            this._salesSummaryCache = null;
++                            cleared++;
++                        }
++                        if (Array.isArray(ctx.caches)) {
++                            ctx.caches.forEach(c => {
++                                if (c && typeof c.clear === "function") {
++                                    c.clear();
++                                    cleared++;
++                                } else if (c && typeof c === "object") {
++                                    c.fetchedAt = 0;
++                                    c.data = null;
++                                    cleared++;
++                                }
++                            });
++                        }
++                        detail = `Cleared ${cleared} internal cache target(s)`;
++                    } else if (act === "RECOMPUTE_DERIVED_ROLLUPS") {
++                        this._salesSummaryCache = null;
++                        const salesRecomputed = typeof this.getSalesIntelligenceSummary === "function"
++                            ? Boolean(this.getSalesIntelligenceSummary(now))
++                            : false;
++                        const misRecomputed = typeof this.getMisSummary === "function"
++                            ? Boolean(this.getMisSummary(now, { allowHistoricalBaseline: false }))
++                            : false;
++                        detail = `Recomputed local rollups (sales=${salesRecomputed}, mis=${misRecomputed})`;
++                    } else if (act === "RESET_STUCK_UI_STATE") {
++                        if (ctx.uiState && typeof ctx.uiState === "object") {
++                            ctx.uiState.inFlight = false;
++                            ctx.uiState.stuck = false;
++                            ctx.uiState.startedAt = 0;
++                            if (typeof ctx.uiState.onReset === "function") ctx.uiState.onReset();
++                        }
++                        detail = "Reset stuck internal UI / inFlight state flags";
++                    }
++
++                    const res = {
++                        ok: true,
++                        escalated: false,
++                        action: act,
++                        attemptsInWindow: recentSame + 1,
++                        maxAttempts: MAX_ATTEMPTS_PER_WINDOW,
++                        outcome: "APPLIED",
++                        detail
++                    };
++                    recordAudit(res);
++                    return res;
++                }
+             }
+ 
+             // =========================================================================
+@@ -14375,10 +14672,30 @@
+                 METRIC_DEFINITIONS
+             };
+ 
++            const CTGuardian = {
++                AUDIT_STORAGE_KEY: "ct_east3_guardian_audit_v1",
++                ALLOWED_ACTIONS: ["INVALIDATE_EXPIRED_CACHE", "RECOMPUTE_DERIVED_ROLLUPS", "RESET_STUCK_UI_STATE"],
++                evaluateGuardianHealth(engine, context = {}, now = Date.now()) {
++                    if (engine && typeof engine.evaluateGuardianHealth === "function") {
++                        return engine.evaluateGuardianHealth(context, now);
++                    }
++                    const tmp = new CTDataIntelligenceEngine();
++                    return tmp.evaluateGuardianHealth(context, now);
++                },
++                executeGuardianRecovery(engine, action, context = {}, now = Date.now()) {
++                    if (engine && typeof engine.executeGuardianRecovery === "function") {
++                        return engine.executeGuardianRecovery(action, context, now);
++                    }
++                    const tmp = new CTDataIntelligenceEngine();
++                    return tmp.executeGuardianRecovery(action, context, now);
++                }
++            };
++
+             return {
+                 BUILD_ID: CT_EAST3_BUILD_ID,
+                 CT_EAST3_BUILD_ID,
+                 CTDataIntelligenceEngine,
++                CTGuardian,
+                 METRIC_THRESHOLDS,
+                 METRIC_DEFINITIONS,
+                 RoomIntelligence,
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\src\dashboard.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\src\dashboard.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\dashboard.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\dashboard.js"
+index cbf575c..d5e39e3 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\src\\dashboard.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\src\\dashboard.js"	
+@@ -42,6 +42,21 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+     const DIALER = "EAST-3";
+     const PREFIX = "ct_east3_";
+ 
++    function setInlineStyleSafe(el, prop, val, priority) {
++        if (!el || !el.style) return false;
++        if (typeof el.style.setProperty === "function") {
++            if (priority !== undefined) el.style.setProperty(prop, val, priority);
++            else el.style.setProperty(prop, val);
++            return true;
++        }
++        try {
++            el.style[prop] = String(val);
++            return true;
++        } catch (_) {
++            return false;
++        }
++    }
++
+     function getNyDateKey(ts) {
+         const refMs = Number.isFinite(Number(ts)) && Number(ts) > 0 ? Number(ts) : Date.now();
+         try {
+@@ -8064,6 +8079,49 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                     return;
+                 }
+ 
++                const guardianActionBtn = event.target.closest("[data-guardian-action]");
++                if (guardianActionBtn) {
++                    event.preventDefault();
++                    const act = String(guardianActionBtn.dataset.guardianAction || "");
++                    if (intelligenceEngine && typeof intelligenceEngine.executeGuardianRecovery === "function") {
++                        const recRes = intelligenceEngine.executeGuardianRecovery(act, {
++                            host: (typeof location !== "undefined" && location && location.hostname) ? location.hostname : "east-3.calltools.io",
++                            caches: []
++                        });
++                        if (typeof showToast === "function") {
++                            showToast({
++                                title: recRes && recRes.ok ? ("CT Guardian: " + act) : "CT Guardian Escalation",
++                                message: (recRes && (recRes.detail || recRes.reason)) || act,
++                                tone: recRes && recRes.ok ? "info" : "warning"
++                            });
++                        }
++                        renderReportsCenter();
++                    }
++                    return;
++                }
++
++                const didRepBtn = event.target.closest("[data-did-reputation-refresh]");
++                if (didRepBtn) {
++                    event.preventDefault();
++                    if (typeof window !== "undefined" && window.CT && typeof window.CT.queryDidReputationReadOnly === "function" && !state.didReputationLoading) {
++                        state.didReputationLoading = true;
++                        state.didReputationError = null;
++                        renderReportsCenter();
++                        Promise.resolve(window.CT.queryDidReputationReadOnly({ forceRefresh: true }))
++                            .then(res => {
++                                state.didReputationSummary = res;
++                                state.didReputationLoading = false;
++                                renderReportsCenter();
++                            })
++                            .catch(err => {
++                                state.didReputationLoading = false;
++                                state.didReputationError = String((err && err.message) || err || "DID reputation query failed");
++                                renderReportsCenter();
++                            });
++                    }
++                    return;
++                }
++
+                 const saleIncludeBtn = event.target.closest("[data-sale-include-btn]");
+                 if (saleIncludeBtn) {
+                     event.preventDefault();
+@@ -12988,7 +13046,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                                     '<strong>CURRENT SHIFT SALES</strong>' +
+                                     '<span class="ct-sales-strip-badge ct-badge-verified">' + todayVCount + ' VERIFIED TODAY</span>' +
+                                     '<span class="ct-sales-strip-badge ct-badge-held">' + todayHCount + ' HELD CANDIDATES</span>' +
+-                                    '<span class="ct-sales-strip-badge ct-badge-unresolved">' + todayUCount + ' UNRESOLVED (LAR)</span>' +
++                                    '<span class="ct-sales-strip-badge ct-badge-unresolved">' + todayUCount + ' NOT ELIGIBLE / LAR SLOTS</span>' +
+                                 '</div>' +
+                                 '<div class="ct-sales-strip-meta">' +
+                                     '<span>Operational Date: <strong>' + escapeHtml(summary ? (summary.dateKey || 'Today') : 'Today') + '</strong></span>' +
+@@ -13180,7 +13238,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                             </div>
+                             <div style="display:flex;justify-content:space-between;padding:4px 6px;background:rgba(30,41,59,0.5);border-radius:4px;font-size:10.5px;margin-bottom:4px;">
+                                 <span>Today's Held Candidates:</span>
+-                                <strong style="color:#fbbf24;">${todayHCount} Held Candidates · ${todayUCount} Unresolved (LAR Slots)</strong>
++                                <strong style="color:#fbbf24;">${todayHCount} Held Candidates · ${todayUCount} Not Eligible / LAR Slots</strong>
+                             </div>
+                             <div style="display:flex;justify-content:space-between;padding:4px 6px;background:rgba(30,41,59,0.3);border-radius:4px;font-size:10px;margin-bottom:4px;">
+                                 <span style="color:#94a3b8;">Prior Shift Isolation:</span>
+@@ -13750,6 +13808,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         </table>
+                     </div>
+                 </div>
++
+             `;
+         } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+             html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
+@@ -13961,13 +14020,10 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+             const todayExclCount = rawExcludedList.length;
+             const todayCandCount = todayVerCount + todayHeldCount + todayUnresCount + todayExclCount;
+ 
+-            const histAuth = (intelligenceEngine && typeof intelligenceEngine.getAuthoritativeReconciledSales === "function")
+-                ? intelligenceEngine.getAuthoritativeReconciledSales("2026-11-17", nowMs)
+-                : [];
+-            const histSales = Array.isArray(histPart.verifiedSales) && histPart.verifiedSales.length ? histPart.verifiedSales : histAuth.filter(e => e.isVerifiedOperationalSale || e.verificationStatus === "VERIFIED");
+-            const histHeld = Array.isArray(histPart.heldCandidates) && histPart.heldCandidates.length ? histPart.heldCandidates : histAuth.filter(e => !e.isVerifiedOperationalSale && e.verificationStatus !== "VERIFIED");
+-            const histVerCount = histSales.length || 3;
+-            const histHeldCount = histHeld.length || 1;
++            const histSales = Array.isArray(histPart.verifiedSales) ? histPart.verifiedSales : [];
++            const histHeld = Array.isArray(histPart.heldCandidates) ? histPart.heldCandidates : [];
++            const histVerCount = histSales.length;
++            const histHeldCount = histHeld.length;
+ 
+             html = `
+                 <!-- 5-QUESTION DECISION FRAMEWORK -->
+@@ -13976,7 +14032,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         <div class="ct-decision-title">
+                             Authoritative Sales Verification Decision Framework
+                         </div>
+-                        <span class="ct-lfi-badge is-live">${todayVerCount} VERIFIED TODAY · ${todayHeldCount} HELD · ${todayUnresCount} UNRESOLVED (${todayCandCount} CANDIDATES)</span>
++                        <span class="ct-lfi-badge is-live">${todayVerCount} VERIFIED TODAY · ${todayHeldCount} HELD · ${todayUnresCount} NOT ELIGIBLE (${todayCandCount} CANDIDATES)</span>
+                     </div>
+                     <div class="ct-decision-grid">
+                         <div class="ct-decision-item">
+@@ -13989,7 +14045,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         </div>
+                         <div class="ct-decision-item">
+                             <div class="ct-decision-q"><span class="ct-decision-q-badge">Q3</span> WHY DID IT HAPPEN?</div>
+-                            <div class="ct-decision-ans">Today's candidates remain in HOLD or UNRESOLVED state until Recent Calls SALE disposition and Contact Tags affirmative YES confirmation are captured.</div>
++                            <div class="ct-decision-ans">Today's candidates remain in HOLD or NOT ELIGIBLE (LAR Slots) state until Recent Calls SALE disposition and Contact Tags affirmative YES confirmation are captured.</div>
+                         </div>
+                         <div class="ct-decision-item">
+                             <div class="ct-decision-q"><span class="ct-decision-q-badge">Q4</span> HOW RELIABLE IS THE EVIDENCE?</div>
+@@ -13999,7 +14055,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                     <div class="ct-decision-item" style="margin-top:12px;">
+                         <div class="ct-decision-q"><span class="ct-decision-q-badge">Q5</span> ACTION ITEMS</div>
+                         <div class="ct-action-pills">
+-                            <div class="ct-action-pill"><span class="ct-action-p-tag is-p1">P1</span><span>Conduct supervisor audio audit on ${todayHeldCount} held candidates and historical hold #56428906.</span></div>
++                            <div class="ct-action-pill"><span class="ct-action-p-tag is-p1">P1</span><span>Conduct supervisor audio audit on ${todayHeldCount} held candidates and ${histHeldCount} historical held candidates.</span></div>
+                             <div class="ct-action-pill"><span class="ct-action-p-tag is-p2">P2</span><span>Enrich ${todayUnresCount} LAR goal slots by navigating /manager/recent-calls to harvest contact IDs.</span></div>
+                         </div>
+                     </div>
+@@ -14018,7 +14074,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         <div class="ct-reports-kpi-sub">Pending YES Tag Audit</div>
+                     </div>
+                     <div class="ct-reports-kpi-card" data-ct-tooltip="unresolved_candidates">
+-                        <div class="ct-reports-kpi-label">3. UNRESOLVED (LAR SLOTS)</div>
++                        <div class="ct-reports-kpi-label">3. NOT ELIGIBLE (LAR SLOTS)</div>
+                         <div class="ct-reports-kpi-val is-accent">${todayUnresCount}</div>
+                         <div class="ct-reports-kpi-sub">Awaiting Contact Link</div>
+                     </div>
+@@ -14163,11 +14219,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                     </div>
+                 </div>
+ 
+-                <!-- CATEGORY 3: TODAY'S UNRESOLVED LAR GOAL SLOTS -->
++                <!-- CATEGORY 3: TODAY'S NOT ELIGIBLE / LAR GOAL SLOTS -->
+                 <div class="ct-reports-section-box" data-sales-cat="cat3" style="margin-bottom:14px;border:1px solid rgba(56,189,248,0.35);background:rgba(15,23,42,0.75);">
+                     <div class="ct-reports-section-header" style="border-bottom:1px solid rgba(56,189,248,0.2);padding-bottom:8px;">
+                         <div>
+-                            <strong style="color:#38bdf8;font-size:13px;letter-spacing:0.04em;">CATEGORY 3: TODAY'S UNRESOLVED LAR GOAL SLOTS (${todayUnresCount} SLOTS)</strong>
++                            <strong style="color:#38bdf8;font-size:13px;letter-spacing:0.04em;">CATEGORY 3: TODAY'S NOT ELIGIBLE / LAR GOAL SLOTS (${todayUnresCount} SLOTS)</strong>
+                             <small style="display:block;color:#94a3b8;font-size:11px;margin-top:2px;">
+                                 Incremental goal counters captured from Live Agent Report table without matching Recent Calls SALE rows. Kept 100% separate from held sales.
+                             </small>
+@@ -14304,6 +14360,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         </table>
+                     </div>
+                 </div>
++
+             `;
+         } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+             html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
+@@ -14490,6 +14547,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         </table>
+                     </div>
+                 </div>
++
+             `;
+         } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+             html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
+@@ -14675,6 +14733,39 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         </table>
+                     </div>
+                 </div>
++
++                ${(() => {
++                    const gRep = (intelligenceEngine && typeof intelligenceEngine.evaluateGuardianHealth === "function")
++                        ? intelligenceEngine.evaluateGuardianHealth({
++                            host: (typeof location !== "undefined" && location && location.hostname) ? location.hostname : "east-3.calltools.io",
++                            feedHealthMatrix: Array.isArray(state.lastFeedHealthMatrix) ? state.lastFeedHealthMatrix : []
++                        }, nowMs)
++                        : null;
++                    if (!gRep) return "";
++                    const stCls = gRep.guardianStatus === "HEALTHY" ? "is-ok" : (gRep.guardianStatus === "CRITICAL" ? "is-critical" : "is-warn");
++                    return '<div class="ct-reports-section-box" id="ct-guardian-panel" style="margin-top:14px;">' +
++                        '<div class="ct-reports-section-header">' +
++                            '<div>' +
++                                '<strong>CT Guardian — Runtime Health &amp; Bounded Safe Recovery</strong>' +
++                                '<small>Environment Lock: ' + (gRep.environmentLocked ? 'EAST-3 Verified' : 'MISMATCH') + ' · Audit Key: ct_east3_guardian_audit_v1</small>' +
++                            '</div>' +
++                            '<span class="ct-lfi-badge ' + stCls + '">' + escapeHtml(gRep.guardianStatus) + '</span>' +
++                        '</div>' +
++                        '<div class="ct-reports-table-wrap">' +
++                            '<table class="ct-reports-table"><thead><tr><th>CHECK</th><th>STATUS</th><th>DETAIL</th></tr></thead><tbody>' +
++                            gRep.checks.map(c => {
++                                const cCls = c.status === "HEALTHY" ? "is-ok" : (c.status === "CRITICAL" ? "is-critical" : "is-warn");
++                                return '<tr><td>' + escapeHtml(c.name) + '</td><td><span class="ct-lfi-badge ' + cCls + '">' + escapeHtml(c.status) + '</span></td><td>' + escapeHtml(c.detail) + '</td></tr>';
++                            }).join("") +
++                            '</tbody></table>' +
++                        '</div>' +
++                        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">' +
++                            '<button type="button" class="ct-review-btn" data-guardian-action="INVALIDATE_EXPIRED_CACHE">Invalidate Expired Cache</button>' +
++                            '<button type="button" class="ct-review-btn" data-guardian-action="RECOMPUTE_DERIVED_ROLLUPS">Recompute Derived Rollups</button>' +
++                            '<button type="button" class="ct-review-btn" data-guardian-action="RESET_STUCK_UI_STATE">Reset Stuck UI State</button>' +
++                        '</div>' +
++                    '</div>';
++                })()}
+             `;
+         } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+             html = renderEnterpriseReportTab(tab, { stats, prepared, ordered, nowMs });
+@@ -14962,6 +15053,40 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                             }).join('')}
+                         </div>
+                     </div>
++
++                    ${(() => {
++                        if (typeof window !== "undefined" && window.CT && typeof window.CT.queryDidReputationReadOnly === "function" && !state.didReputationSummary && !state.didReputationLoading && !state.didReputationError) {
++                            state.didReputationLoading = true;
++                            Promise.resolve(window.CT.queryDidReputationReadOnly({ forceRefresh: false }))
++                                .then(res => { state.didReputationSummary = res; state.didReputationLoading = false; renderReportsCenter(); })
++                                .catch(err => { state.didReputationLoading = false; state.didReputationError = String((err && err.message) || err || "Unavailable"); renderReportsCenter(); });
++                        }
++                        const did = state.didReputationSummary || null;
++                        const cf = (did && did.carrierFlags) ? did.carrierFlags : {};
++                        const statusTxt = did
++                            ? (did.coverageStatus + " (" + did.inspectedCount + " inspected / " + did.expectedScopeCount + " scope)")
++                            : (state.didReputationLoading ? "LOADING READ-ONLY..." : (state.didReputationError ? ("ERROR: " + state.didReputationError) : "UNAVAILABLE / CLICK REFRESH"));
++                        return '<div id="ct-did-reputation-mis-card" style="margin-top:16px;padding:12px;border:1px solid rgba(56,189,248,0.28);border-radius:8px;background:rgba(15,23,42,0.72);">' +
++                            '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">' +
++                                '<div>' +
++                                    '<h4 style="margin:0;font-size:12px;font-weight:800;color:#e2e8f0;text-transform:uppercase;letter-spacing:0.05em;">DID / CallerID Reputation (Read-Only /api/callerids/)</h4>' +
++                                    '<div style="font-size:11px;color:#94a3b8;margin-top:2px;">Status: ' + escapeHtml(statusTxt) + '</div>' +
++                                '</div>' +
++                                '<button type="button" class="ct-review-btn" data-did-reputation-refresh="1">Refresh DID Reputation</button>' +
++                            '</div>' +
++                            (did ? (
++                                '<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;font-size:11px;">' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">TOTAL DIDS</div><strong>' + formatNumber(did.totalDids) + '</strong></div>' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">NEGATIVE REP</div><strong style="color:#f87171;">' + formatNumber(did.negativeReputationCount) + (did.negativeReputationPct !== null ? (' (' + did.negativeReputationPct + '%)') : '') + '</strong></div>' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">AT&amp;T FLAGS</div><strong>' + formatNumber(cf.att || 0) + '</strong></div>' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">VERIZON FLAGS</div><strong>' + formatNumber(cf.verizon || 0) + '</strong></div>' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">T-MOBILE FLAGS</div><strong>' + formatNumber(cf.tmobile || 0) + '</strong></div>' +
++                                    '<div style="padding:6px;background:rgba(30,41,59,0.7);border-radius:4px;"><div style="color:#94a3b8;font-size:9px;">FTC / SPAM</div><strong>' + formatNumber((cf.ftc || 0) + (cf.trueSpam || 0)) + '</strong></div>' +
++                                '</div>' +
++                                '<div style="margin-top:6px;font-size:10px;color:#94a3b8;">Source Limitation: ' + escapeHtml(did.sourceLimitation || '') + '</div>'
++                            ) : '') +
++                        '</div>';
++                    })()}
+                 </div>
+             `;
+         } else if (typeof ENTERPRISE_REPORT_TABS !== "undefined" && ENTERPRISE_REPORT_TABS.has(tab)) {
+@@ -16802,8 +16927,8 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+                         ? ("Strictly >300s connected talk duration (billsec > 300). Total duration >300s: " + (lftApi.pitchesOver300Dur ?? "—"))
+                         : "Pitches (>300s) withheld until complete filter call log pagination completes";
+ 
+-                    lftExecStripEl.style.setProperty("display", "block", "important");
+-                    lftExecStripEl.style.setProperty("width", "100%", "important");
++                    setInlineStyleSafe(lftExecStripEl, "display", "block", "important");
++                    setInlineStyleSafe(lftExecStripEl, "width", "100%", "important");
+                     const activeListRes = (state.listIntelStatus === "FOUND" && state.listIntelResult && state.listIntelResult.selected) ? state.listIntelResult : null;
+                     if (activeListRes) {
+                         const sel = activeListRes.selected;
+@@ -20327,9 +20452,6 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+             prefix: PREFIX,
+             storage: typeof localStorage !== "undefined" ? localStorage : null
+         });
+-        if (typeof intelligenceEngine.ensureHistoricalMisBaseline === "function") {
+-            try { intelligenceEngine.ensureHistoricalMisBaseline(); } catch (e) {}
+-        }
+     }
+ 
+ 
+@@ -22849,7 +22971,7 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
+ 
+             const toast = document.createElement("div");
+             toast.className = "ct-live-toast " + desc.toneCls;
+-            toast.style.setProperty("--ct-toast-dur", Math.round(desc.autoHideMs / 1000) + "s");
++            setInlineStyleSafe(toast, "--ct-toast-dur", Math.round(desc.autoHideMs / 1000) + "s");
+             toast.setAttribute("data-toast-key", entry.tKey);
+             if (alertIdAttr) toast.setAttribute("data-alert-id", alertIdAttr);
+             if (condKeyAttr) toast.setAttribute("data-condition-key", condKeyAttr);
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\tests\auth_401_cascade_protection.test.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\tests\auth_401_cascade_protection.test.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\auth_401_cascade_protection.test.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\auth_401_cascade_protection.test.js"
+index 8408ac1..41f76cf 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\auth_401_cascade_protection.test.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\auth_401_cascade_protection.test.js"	
+@@ -26,7 +26,7 @@ function run() {
+ 
+     // 4. dashboard.js: Live Filter Targeting never reports VERIFIED when campaign feed is degraded/unavailable
+     assert.ok(dashCode.includes("campaignUnavailableOrDegraded"), "Campaign unavailable guard for LFT must exist");
+-    assert.ok(dashCode.includes("TARGETING: UNAVAILABLE (CAMPAIGN FEED DEGRADED)"), "Degraded LFT badge must exist");
++    assert.ok(dashCode.includes("CALL LOG: UNAVAILABLE (CAMPAIGN FEED DEGRADED)"), "Degraded LFT badge must exist");
+ 
+     console.log("AUTH_401_CASCADE_PROTECTION_TEST PASSED");
+ }
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\tests\master_p0_closure.test.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\tests\master_p0_closure.test.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\master_p0_closure.test.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\master_p0_closure.test.js"
+index b499f0f..c94a407 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\master_p0_closure.test.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\master_p0_closure.test.js"	
+@@ -80,7 +80,7 @@ test("Phase 4: 401 vs 403 separation and proactive 20s JWT expiry buffer in ng_b
+ 
+ test("Phase 5: Adaptive post-429 pacing prevents eternal /api/calls/ burst -> 429 loop", () => {
+     const contentSrc = fs.readFileSync(path.join(ROOT, "src", "content.js"), "utf8");
+-    assert.ok(contentSrc.includes("const CALLS_MIN_GAP_MS = 3200;"), "Base /api/calls/ spacing must be >= 3.2s to stay under CallTools burst limit");
++    assert.ok(contentSrc.includes("const CALLS_MIN_GAP_MS = 4500;"), "Base /api/calls/ spacing must be >= 4.5s to stay under CallTools burst limit");
+     assert.ok(contentSrc.includes("callsAdaptiveGapMs = Math.min(10000"), "HTTP 429 must adaptively widen /api/calls/ spacing up to 10s");
+     assert.ok(contentSrc.includes("if (callsSuccessStreak >= 10)"), "Recovery must require 10 consecutive 2xx successes before stepping spacing back down");
+ });
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\tests\lft_master_acceptance.test.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\tests\lft_master_acceptance.test.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\lft_master_acceptance.test.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\lft_master_acceptance.test.js"
+index 4ed6813..a306939 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\lft_master_acceptance.test.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\lft_master_acceptance.test.js"	
+@@ -590,7 +590,21 @@ test("V2 RATE LIMIT & 401 FLOOD GUARD: /api/calls/ enforces Retry-After cooldown
+         Date, Math, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise, AbortController, setTimeout, clearTimeout,
+         atob: (s) => Buffer.from(s, "base64").toString("binary"),
+         API_REQUEST_TIMEOUT_MS: 5000,
++        CALLS_MIN_GAP_MS: 4500,
++        callsAdaptiveGapMs: 4500,
+         globalCallsRateLimitUntil: 0,
++        authDegradedSince: 0,
++        authDegradedReason: null,
++        authRecoveryConfirmedAt: 0,
++        lftAuthRecoveryPending: false,
++        lastAuthRecoveryTriggerAt: 0,
++        authRecoveryTimerId: null,
++        authRecoveryInstanceGen: 0,
++        callsInFlightByUrl: new Map(),
++        lftApiInFlight: false,
++        lftPagesInFlight: false,
++        extContextInvalidated: false,
++        isExtCtxValid: () => true,
+         calls429Consecutive: 0,
+         callsSuccessStreak: 0,
+         apiGlobalNoTokenBackoffUntil: 0,
+@@ -751,7 +765,21 @@ test("V2 EXPONENTIAL 429 BACKOFF, AGENT STATUS FALLBACK, BOOKSI/CUSTOMER ENRICHM
+         Date, Math, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise, AbortController, setTimeout, clearTimeout,
+         atob: (s) => Buffer.from(s, "base64").toString("binary"),
+         API_REQUEST_TIMEOUT_MS: 5000,
++        CALLS_MIN_GAP_MS: 4500,
++        callsAdaptiveGapMs: 4500,
+         globalCallsRateLimitUntil: 0,
++        authDegradedSince: 0,
++        authDegradedReason: null,
++        authRecoveryConfirmedAt: 0,
++        lftAuthRecoveryPending: false,
++        lastAuthRecoveryTriggerAt: 0,
++        authRecoveryTimerId: null,
++        authRecoveryInstanceGen: 0,
++        callsInFlightByUrl: new Map(),
++        lftApiInFlight: false,
++        lftPagesInFlight: false,
++        extContextInvalidated: false,
++        isExtCtxValid: () => true,
+         calls429Consecutive: 0,
+         callsSuccessStreak: 0,
+         apiGlobalNoTokenBackoffUntil: 0,
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3\tests\list_intelligence_master.test.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'C:\Users\Orange Carrot\Downloads\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\CT_OPERATIONS_DUAL_DIALER_RELEASE\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\tests\list_intelligence_master.test.js', LF will be replaced by CRLF the next time Git touches it
+diff --git "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\list_intelligence_master.test.js" "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\list_intelligence_master.test.js"
+index c0bf103..b94b813 100644
+--- "a/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3\\tests\\list_intelligence_master.test.js"	
++++ "b/C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221\\tests\\list_intelligence_master.test.js"	
+@@ -729,3 +729,176 @@ test("Master LI: TagPerformance LRU cache distinguishes CURRENT/CACHED/STALE, is
+     assert.equal(res.nativeTagPerformance.tagRemoved, 2);
+     assert.equal(res.metrics.salesPer1000Dials.denominator, 10045);
+ });
++
++// =========================================================================
++// STAGE B REGRESSION TESTS (DEF-01, DEF-02, DEF-03, DEF-06, DEF-07)
++// =========================================================================
++test("STAGE B DEF-01/DEF-03: safe style helper and Not Eligible / LAR Slots terminology in dashboard.js", () => {
++    const dashSrc = fs.readFileSync(path.join(__dirname, "../src/dashboard.js"), "utf8");
++    assert.ok(dashSrc.includes("function setInlineStyleSafe("), "Safe style helper must exist");
++    const setPropMatches = dashSrc.match(/\.style\.setProperty\(/g) || [];
++    assert.equal(setPropMatches.length, 2, "Only the two branches inside setInlineStyleSafe should call .style.setProperty");
++    assert.ok(!dashSrc.includes("histSales.length || 3"), "Hardcoded || 3 sales fallback must be removed");
++    assert.ok(!dashSrc.includes("histHeld.length || 1"), "Hardcoded || 1 held fallback must be removed");
++    assert.ok(!dashSrc.includes("historical hold #56428906"), "Hardcoded historical hold #56428906 reference must be removed");
++    assert.ok(!dashSrc.includes("UNRESOLVED (LAR)"), "Legacy UNRESOLVED (LAR) string must be replaced with Not Eligible");
++    assert.ok(dashSrc.includes('data-sales-cat="cat3"'), "cat3 section attribute must be preserved");
++});
++
++test("STAGE B DEF-02: zero fabricated Nov 17 MIS baseline across missing, partial, zero, and complete ledgers", () => {
++    const hSrc = fs.readFileSync(path.join(__dirname, "../src/helpers.js"), "utf8");
++    const iSrc = fs.readFileSync(path.join(__dirname, "../src/intelligence.js"), "utf8");
++    const store = new Map();
++    const memStorage = {
++        getItem: (k) => (store.has(k) ? store.get(k) : null),
++        setItem: (k, v) => { store.set(k, String(v)); },
++        removeItem: (k) => { store.delete(k); }
++    };
++    const sandbox = {
++        window: { location: { origin: "https://east-3.calltools.io", hostname: "east-3.calltools.io" }, CT: {}, CT_EAST3_BUILD_ID: "test" },
++        console, Date, Math, Number, String, Array, Object, Set, Map, JSON, RegExp, Intl, Error,
++        localStorage: memStorage, setTimeout, clearTimeout
++    };
++    sandbox.globalThis = sandbox;
++    sandbox.CT = sandbox.window.CT;
++    vm.runInNewContext(hSrc, sandbox);
++    vm.runInNewContext(iSrc, sandbox);
++    const { CTDataIntelligenceEngine } = sandbox.CTDataIntelligence || sandbox.window.CTDataIntelligence;
++    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: memStorage });
++
++    // Calling ensureHistoricalMisBaseline must not seed synthetic 121172 / 2026-11-17 data
++    const seeded = engine.ensureHistoricalMisBaseline();
++    assert.ok(!seeded.days["2026-11-17"], "Synthetic 2026-11-17 baseline must never be injected");
++
++    // 1. Missing baseline on 2026-12-24
++    const nov18 = Date.UTC(2026, 10, 18, 18, 0, 0);
++    const misMissing = engine.getMisPerformanceSummary(nov18, { stats: { dialsToday: 0, humanConnectsToday: 0, agentConnectsToday: 0, activeAgents: 0 } });
++    assert.equal(misMissing.dod.dials.status, "HISTORICAL_UNAVAILABLE");
++    assert.equal(misMissing.dod.dials.baseline, null);
++
++    // 2. Partial today with zero dials and no prior day
++    const dec24 = Date.UTC(2026, 11, 24, 15, 0, 0);
++    engine.captureMisSnapshot({ dials: 0, connects: 0, bridges: 0, verifiedSales: 0 }, null, [], [], dec24);
++    const misZero = engine.getMisPerformanceSummary(dec24, { stats: { dialsToday: 0, humanConnectsToday: 0, agentConnectsToday: 0, activeAgents: 0 } });
++    assert.equal(misZero.today.dials, 0);
++    assert.equal(misZero.today.connectRate, null);
++    assert.equal(misZero.dod.dials.status, "HISTORICAL_UNAVAILABLE");
++
++    // 3. Complete prior working day stored genuinely -> real baseline returned
++    const dec23 = Date.UTC(2026, 11, 23, 21, 0, 0);
++    engine.captureMisSnapshot({ dials: 5000, connects: 200, bridges: 180, verifiedSales: 2 }, null, [], [], dec23);
++    engine.captureMisSnapshot({ dials: 6000, connects: 300, bridges: 270, verifiedSales: 3 }, null, [], [], dec24);
++    const misComplete = engine.getMisPerformanceSummary(dec24, { stats: { dialsToday: 6000, humanConnectsToday: 300, agentConnectsToday: 270, activeAgents: 10 } });
++    assert.equal(misComplete.dod.dials.baseline, 5000);
++    assert.equal(misComplete.dod.dials.delta, 1000);
++
++    // 4. Sales summary on empty/current ledger must not report fake 3 historical verified / 1 held
++    const salesEmpty = engine.getSalesIntelligenceSummary(dec24);
++    assert.equal(salesEmpty.historicalVerifiedCount, 0);
++    assert.equal(salesEmpty.historicalHeldCount, 0);
++    assert.equal(salesEmpty.lifetime.verifiedCount, 0);
++    assert.equal(salesEmpty.historicalStatus, "HISTORICAL_UNAVAILABLE");
++});
++
++test("STAGE B DEF-06: queryDidReputationReadOnly real /api/callerids/ capability, 120s cache, honest trend limitation", async () => {
++    const contentSrc = fs.readFileSync(path.join(__dirname, "../src/content.js"), "utf8");
++    const sIdx = contentSrc.indexOf("    const DID_REPUTATION_CACHE_TTL_MS = 120000;");
++    assert.ok(sIdx !== -1, "DID reputation helper block must exist cleanly");
++    const endWindowCt = contentSrc.indexOf("    if (typeof window !== \"undefined\") {", sIdx);
++    assert.ok(endWindowCt > sIdx, "DID reputation end block must exist cleanly");
++    const fnBlock = contentSrc.slice(sIdx, endWindowCt);
++    const reqLog = [];
++    const ctx = {
++        Date, Math, Number, String, Boolean, Array, Object, Set, Error, Promise,
++        readOnlyJsonGet: async (url) => {
++            reqLog.push(url);
++            if (url.includes("?page_size=10")) {
++                return { count: 100, results: [{ id: 1, negative_reputation: false }] };
++            }
++            if (url.includes("negative_reputation=true&page_size=5")) {
++                return { count: 2, results: [{ id: 10, negative_reputation: true }, { id: 11, negative_reputation: true }] };
++            }
++            if (url.includes("negative_reputation=true&page_size=200")) {
++                return {
++                    count: 2,
++                    next: null,
++                    results: [
++                        { id: 10, phone_number: "+15551110001", negative_reputation: true, att_flagged_on: "2026-12-20T00:00:00Z", verizon_flagged_on: null, tmobile_flagged_on: "2026-12-21T00:00:00Z", ftc_complaints_on: null, sti_verified: true, calls_today: 4 },
++                        { id: 11, phone_number: "+15551110002", negative_reputation: true, att_flagged_on: null, verizon_flagged_on: "2026-12-22T00:00:00Z", tmobile_flagged_on: null, ftc_complaints_on: "2026-12-23T00:00:00Z", sti_verified: false, calls_today: 2 }
++                    ]
++                };
++            }
++            throw new Error("Unexpected URL: " + url);
++        }
++    };
++    vm.createContext(ctx);
++    vm.runInContext(fnBlock, ctx);
++    const r1 = await ctx.queryDidReputationReadOnly();
++    assert.equal(r1.totalDids, 100);
++    assert.equal(r1.negativeReputationCount, 2);
++    assert.equal(r1.negativeReputationPct, 2);
++    assert.equal(r1.carrierFlags.att, 1);
++    assert.equal(r1.carrierFlags.verizon, 1);
++    assert.equal(r1.carrierFlags.tmobile, 1);
++    assert.equal(r1.carrierFlags.ftc, 1);
++    assert.equal(r1.coverageStatus, "COMPLETE");
++    assert.ok(r1.sourceLimitation.includes("not multi-day historical"), "Must disclose snapshot-only limitation");
++    const callsBeforeCache = reqLog.length;
++    const r2 = await ctx.queryDidReputationReadOnly();
++    assert.equal(r2.cacheHit, true);
++    assert.equal(reqLog.length, callsBeforeCache, "120s cache must prevent duplicate GET calls");
++});
++
++test("STAGE B DEF-07: CT Guardian state checks, bounded recovery limit, and IncidentRegistry escalation", () => {
++    const iSrc = fs.readFileSync(path.join(__dirname, "../src/intelligence.js"), "utf8");
++    const store = new Map();
++    const memStorage = {
++        getItem: (k) => (store.has(k) ? store.get(k) : null),
++        setItem: (k, v) => { store.set(k, String(v)); },
++        removeItem: (k) => { store.delete(k); }
++    };
++    const sandbox = {
++        window: { location: { origin: "https://east-3.calltools.io", hostname: "east-3.calltools.io" }, CT: {}, CT_EAST3_BUILD_ID: "test" },
++        console, Date, Math, Number, String, Array, Object, Set, Map, JSON, RegExp, Intl, Error,
++        localStorage: memStorage, setTimeout, clearTimeout
++    };
++    sandbox.globalThis = sandbox;
++    vm.runInNewContext(iSrc, sandbox);
++    const { CTDataIntelligenceEngine, CTGuardian } = sandbox.CTDataIntelligence || sandbox.window.CTDataIntelligence;
++    assert.ok(CTGuardian && CTGuardian.AUDIT_STORAGE_KEY === "ct_east3_guardian_audit_v1");
++
++    const engine = new CTDataIntelligenceEngine({ dialer: "EAST-3", prefix: "ct_east3_", storage: memStorage });
++    const t0 = Date.UTC(2026, 11, 24, 17, 0, 0);
++
++    // 1. Healthy state
++    const healthy = engine.evaluateGuardianHealth({ host: "east-3.calltools.io" }, t0);
++    assert.equal(healthy.guardianStatus, "HEALTHY");
++    assert.equal(healthy.environmentLocked, true);
++
++    // 2. Host mismatch -> CRITICAL (unrecoverable automatically)
++    const wrongHost = engine.evaluateGuardianHealth({ host: "east-2.calltools.io" }, t0);
++    assert.equal(wrongHost.guardianStatus, "CRITICAL");
++    assert.equal(wrongHost.environmentLocked, false);
++
++    // 3. Degraded rollup/UI -> DEGRADED & recoverable
++    const uiState = { inFlight: true, startedAt: t0 - 200000 };
++    const degraded = engine.evaluateGuardianHealth({ host: "east-3.calltools.io", uiState, rollupInputs: { loggedIn: 10, bucketSum: 8 } }, t0);
++    assert.equal(degraded.guardianStatus, "DEGRADED");
++
++    // 4. Bounded recovery (max 3 attempts / 10m, 4th escalates to IncidentRegistry)
++    const rec1 = engine.executeGuardianRecovery("RESET_STUCK_UI_STATE", { uiState }, t0 + 1000);
++    assert.equal(rec1.ok, true);
++    assert.equal(uiState.inFlight, false);
++    const rec2 = engine.executeGuardianRecovery("RESET_STUCK_UI_STATE", { uiState }, t0 + 2000);
++    const rec3 = engine.executeGuardianRecovery("RESET_STUCK_UI_STATE", { uiState }, t0 + 3000);
++    assert.equal(rec2.ok, true);
++    assert.equal(rec3.ok, true);
++    const rec4 = engine.executeGuardianRecovery("RESET_STUCK_UI_STATE", { uiState }, t0 + 4000);
++    assert.equal(rec4.ok, false);
++    assert.equal(rec4.escalated, true);
++    assert.equal(rec4.outcome, "ESCALATED_RETRY_CAP_EXCEEDED");
++    assert.ok(engine.incidentRegistry.active.some(i => i.guardianEscalated === true), "Escalated alert must appear in IncidentRegistry");
++
++    const auditRaw = JSON.parse(memStorage.getItem("ct_east3_guardian_audit_v1"));
++    assert.ok(Array.isArray(auditRaw.entries) && auditRaw.entries.length >= 4, "Recovery attempts and escalation must be audited");
++});
