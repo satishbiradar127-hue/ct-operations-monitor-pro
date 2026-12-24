@@ -12743,7 +12743,11 @@ console.log("Dashboard Loaded — CT Operations Monitor Pro (" + ("EAST-3") + ")
             state.erFilters ? JSON.stringify(state.erFilters) : "",
             state.roomSubTab || "overview",
             state.selectedRoomId || "",
-            Array.isArray(state.agents) ? state.agents.length : 0
+            Array.isArray(state.agents) ? state.agents.length : 0,
+            state.didReputationLoading ? "1" : "0",
+            state.didReputationSummary ? (state.didReputationSummary.observedAt || state.didReputationSummary.totalDids || "1") : "",
+            state.didReputationError || "",
+            (() => { try { const r = typeof localStorage !== "undefined" ? localStorage.getItem("ct_east3_guardian_audit_v1") : null; return r ? r.length : 0; } catch (_) { return 0; } })()
         ].join("|");
 
         if (refs.reportsCenterContent._lastTabInputSig === tabInputSig && refs.reportsCenterContent._lastRenderedTab === tab) {

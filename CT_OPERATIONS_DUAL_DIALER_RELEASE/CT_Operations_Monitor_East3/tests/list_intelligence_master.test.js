@@ -743,6 +743,7 @@ test("STAGE B DEF-01/DEF-03: safe style helper and Not Eligible / LAR Slots term
     assert.ok(!dashSrc.includes("historical hold #56428906"), "Hardcoded historical hold #56428906 reference must be removed");
     assert.ok(!dashSrc.includes("UNRESOLVED (LAR)"), "Legacy UNRESOLVED (LAR) string must be replaced with Not Eligible");
     assert.ok(dashSrc.includes('data-sales-cat="cat3"'), "cat3 section attribute must be preserved");
+    assert.ok(dashSrc.includes("state.didReputationSummary ?"), "Reports cache signature must invalidate when DID reputation resolves");
 });
 
 test("STAGE B DEF-02: zero fabricated Nov 17 MIS baseline across missing, partial, zero, and complete ledgers", () => {
