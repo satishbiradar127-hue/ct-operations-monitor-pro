@@ -1,0 +1,6 @@
+{
+  "verifiedAt": "2026-12-24T18:14:33.231Z",
+  "didCardText": "DID / CALLERID REPUTATION (READ-ONLY /API/CALLERIDS/)\nStatus: COMPLETE (0 inspected / 0 scope)\nRefresh DID Reputation\nTOTAL DIDS\n6,680\nNEGATIVE REP\n0 (0%)\nAT&T FLAGS\n0\nVERIZON FLAGS\n0\nT-MOBILE FLAGS\n0\nFTC / SPAM\n0\nSource Limitation: Carrier flag counts reflect DIDs matching negative_reputation=true; CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends.",
+  "consoleErrors": [],
+  "runtimeExceptions": []
+}

@@ -1,0 +1,101 @@
+{
+  "capturedAt": "2026-12-24T18:11:49.424Z",
+  "rawOpgCheck": {
+    "keysLen": 58,
+    "hasReadFn": true,
+    "methodUsed": "authenticated_GET_fetch",
+    "err": null,
+    "summary": {
+      "methodUsed": "authenticated_GET_fetch",
+      "apiCount": 167,
+      "fetchedRows": 167,
+      "hasNext": false,
+      "duplicateIds": 0,
+      "livePhoneCallsCount": 0,
+      "loggedIn": 0,
+      "regPhones": 6,
+      "regLoggedOut": 6,
+      "available": 0,
+      "onCall": 0,
+      "unverifiedOnCall": 0,
+      "postCall": 0,
+      "breakPaused": 0,
+      "readyTrue": 0,
+      "readyFalse": 0,
+      "unclassified": 0,
+      "zeroLiveCallsCountRows": 0
+    }
+  },
+  "tSales": {
+    "clicked": "Sales & Contact Review",
+    "attrs": [
+      "type=button",
+      "class=ct-reports-tab-btn is-active",
+      "role=tab",
+      "aria-selected=true",
+      "data-reports-tab=sales-review"
+    ]
+  },
+  "salesDom": {
+    "hasNotEligibleLarSlots": true,
+    "hasLegacyUnresolvedLar": false,
+    "hasCat3": true,
+    "hasHistoricalHold56428906": false,
+    "cat3Text": "CATEGORY 3: TODAY'S NOT ELIGIBLE / LAR GOAL SLOTS (0 SLOTS)\nIncremental goal counters captured from Live Agent Report table without matching Recent Calls SALE rows. Kept 100% separate from held sales.\n0 LAR SLOTS\n#\tSLOT IDENTIFIER\tAGENT / OPENER\tSOURCE SURFACE\tCAMPAIGN CONTEXT\tCONTACT ID\tGOAL STATUS"
+  },
+  "tFeed": {
+    "clicked": "Data Quality & Feed Health",
+    "attrs": [
+      "type=button",
+      "class=ct-reports-tab-btn is-active",
+      "role=tab",
+      "aria-selected=true",
+      "data-reports-tab=feed-health"
+    ]
+  },
+  "guardDom": {
+    "panelFound": true,
+    "btnFound": true,
+    "text": "CT Guardian — Runtime Health & Bounded Safe Recovery\nEnvironment Lock: EAST-3 Verified · Audit Key: ct_east3_guardian_audit_v1\nDEGRADED\nCHECK\tSTATUS\tDETAIL\nEnvironment Identity Lock\tHEALTHY\tLocked to east-3.calltools.io\nFeed Matrix & IncidentRegistry\tDEGRADED\tactive=1, degradedSources=0\nCache Freshness & Size\tHEALTHY\tCaches within TTL\nDerived Rollup Consistency\tHEALTHY\tRollups consistent\nUI / Modal / In-Flight Lock\tHEALTHY\tResponsive\nStorage & Audit Persistence\tHEALTHY\tStorage operational\nInvalidate Expired Cache\nRecompute Derived Rollups\nReset Stuck UI State"
+  },
+  "guardAuditAfter": {
+    "version": 1,
+    "entries": [
+      {
+        "timestamp": 1798135903107,
+        "timestampIso": "2026-12-24T18:11:43.107Z",
+        "ok": true,
+        "escalated": false,
+        "action": "INVALIDATE_EXPIRED_CACHE",
+        "attemptsInWindow": 1,
+        "maxAttempts": 3,
+        "outcome": "APPLIED",
+        "detail": "Cleared 1 internal cache target(s)"
+      }
+    ]
+  },
+  "tMis": {
+    "clicked": "MIS & Enterprise Analytics",
+    "attrs": [
+      "type=button",
+      "class=ct-reports-tab-btn is-active",
+      "role=tab",
+      "aria-selected=true",
+      "data-reports-tab=mis-reports"
+    ]
+  },
+  "misDom": {
+    "hasFake121172": false,
+    "hasPrevDayUnavailable": true,
+    "didCardFound": true,
+    "didCardText": "DID / CALLERID REPUTATION (READ-ONLY /API/CALLERIDS/)\nStatus: LOADING READ-ONLY...\nRefresh DID Reputation",
+    "csvClicked": true
+  },
+  "downloads": [
+    {
+      "guid": "c9c66ef5-592a-4f95-94c2-e6d639dfb84f",
+      "suggestedFilename": "CT_EAST3_MIS_Report_2026-12-24.csv",
+      "url": "blob:https://east-3.calltools.io/9f5fffee-8a65-45a0-a214-cde"
+    }
+  ]
+}

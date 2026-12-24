@@ -1,29 +1,8 @@
 # CT Operations Monitor Pro — EAST-3 Master State
 
-**Generated:** 2026-12-24T17:46:07.010Z
-**Target Environment:** CallTools EAST-3 (`https://east-3.calltools.io/*`, Chrome Profile 20, Extension `mmbceflgijbjeepkphiplhmclidhmhjn`)
-**Production Folder (UNTOUCHED IN STAGE B):** `CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3`
-**Isolated Candidate Workspace:** `CT_OPERATIONS_DUAL_DIALER_RELEASE/CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221`
-**Protected Excluded Boundaries:** `EAST-2` (Frozen/Untouched), `SHREE` (Strictly Excluded - Phase 2 Only)
-**Git Branch:** `feat/v11-4-0-lfi-daily-reporting-production` (pre-Stage B base commit `4e74a621c443a37c939659d934e88878e66efd659d9306b`)
-
-## Stage B Candidate Verification Summary
-- **Production Deployment Status:** **HOLD — AWAITING OWNER DEPLOYMENT APPROVAL** (Production `CT_Operations_Monitor_East3` and `EAST-2` were not modified; all edits were executed inside `CT_Operations_Monitor_East3_ISO_MASTER_B_20261224_1221`).
-- **Source <-> Dist Parity (`scripts/verify_integrity.js`):** `61/61` PASS, `0` skipped (`INTEGRITY_EXIT=0`).
-- **Syntax Check (`node --check src/*.js`):** `7/7` PASS (`background.js`, `content.js`, `dashboard.js`, `helpers.js`, `intelligence.js`, `ng_bridge.js`, `parser.js`).
-- **Automated Test Execution:** `npm test` `459/459` PASS (`NPM_EXIT=0`); full suite sweep `32/32` test files, `589/589` subtests PASS, `0` FAIL, `0` skipped.
-- **Reconciliation Note:** Supersedes stale Dec 01/Dec 03 state in `CT_Operations_Monitor_East3/CT_PROJECT_STATE.md`, `CT_ISSUE_REGISTER.md`, `CT_MASTER_CONTROL.md`, and `CT_ACCEPTANCE_LEDGER.md` (kept frozen on disk until deployment approval).
-
-## Production Baseline vs Isolated Stage B Candidate Hashes
-| File | Prod Bytes | Prod SHA-256 (Untouched) | Candidate Bytes | Candidate SHA-256 (`$iso`) | Status |
-| :--- | ---: | :--- | ---: | :--- | :--- |
-| `src/background.js` | 9652 | `3C7EFE3001782627477AA75D9D1D8AC3662592A95F12A8A661D5273BBF68F6C4` | 9652 | `3C7EFE3001782627477AA75D9D1D8AC3662592A95F12A8A661D5273BBF68F6C4` | UNCHANGED |
-| `src/helpers.js` | 165845 | `CBFA1037D9D17E8DD69E82F102AD43617A9F33EF53B00790A2748341D4285DD8` | 165845 | `CBFA1037D9D17E8DD69E82F102AD43617A9F33EF53B00790A2748341D4285DD8` | UNCHANGED |
-| `src/parser.js` | 122889 | `6C6CAC14401C2B9D5D93A2B4BE086D39F1D0572E81896121335F72CEE370A855` | 122889 | `6C6CAC14401C2B9D5D93A2B4BE086D39F1D0572E81896121335F72CEE370A855` | UNCHANGED |
-| `src/intelligence.js` | 880019 | `4D6407AB294E805E277F87CA3965538BD0090D99CC386B98E3FBC83B6EE95E4E` | 899971 | `663803FAF18C56E89B768D60F8355BD22B88CE8423B8102D137057E41CA11E91` | CHANGED_CANDIDATE |
-| `src/dashboard.js` | 1817688 | `2E2B935D4A39522BA22F7AF99584A96DECC743C8204669E17C829BE79CFC1CDC` | 1827185 | `59476B598AFE27A445325BFBE6526969AF6AC785BE044B1B4CAE69456438330F` | CHANGED_CANDIDATE |
-| `src/content.js` | 442121 | `870E026FF43B9D8397F9FF8EDB12FA934FAFFCAF6685F891A5AA09760F5DCE25` | 451362 | `7306171375B58F67D797C543DAF7E0EE58CA2111A5E809B87DEF306E2F27E44D` | CHANGED_CANDIDATE |
-| `src/ng_bridge.js` | 22151 | `AD631C046F10E46C8128D7AC6A9978F8AF3F91540A6DF501A41366F13FE93C5D` | 22151 | `AD631C046F10E46C8128D7AC6A9978F8AF3F91540A6DF501A41366F13FE93C5D` | UNCHANGED |
-| `src/dashboard.css` | 280917 | `50793C669471D3DD93F4509644494CA75B695F9248AC922B9D4F662813F8E23A` | 280917 | `50793C669471D3DD93F4509644494CA75B695F9248AC922B9D4F662813F8E23A` | UNCHANGED |
-| `manifest.json` | 1617 | `07D66546D7CFE259A790FBC0EE812A365C4EA2048569DB2E2A7E327A86D8A0C8` | 1617 | `07D66546D7CFE259A790FBC0EE812A365C4EA2048569DB2E2A7E327A86D8A0C8` | UNCHANGED |
-| `package.json` | 817 | `9A5F0D19611FCE00C658372CF87EDAAAB71746514992BF237D52F4BF96CE2677` | 817 | `9A5F0D19611FCE00C658372CF87EDAAAB71746514992BF237D52F4BF96CE2677` | UNCHANGED |
+**Updated:** 2026-12-24T18:17:03.690Z
+**Production Deployment Status:** **EAST-3 MASTER RELEASE — PRODUCTION ACCEPTED**
+**Extension Live Identity:** `CT Operations Monitor — East-3 v11.5.0` (`mmbceflgijbjeepkphiplhmclidhmhjn`, Chrome Profile 20, `https://east-3.calltools.io/manager/campaigns`)
+**Rollback Backup:** `backups/pre_final_east3_release_20261224_125803` (240/240 files verified)
+**Protected Boundaries:** `EAST-2` Untouched (Snapshot Match), `SHREE` Excluded
+**Final Evidence Folder:** `artifacts/final_release_20261224_181703`

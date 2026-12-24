@@ -1,0 +1,59 @@
+﻿=== FINAL PROD SYNTAX CHECK ===
+SYNTAX_OK: background.js
+SYNTAX_OK: content.js
+SYNTAX_OK: dashboard.js
+SYNTAX_OK: helpers.js
+SYNTAX_OK: intelligence.js
+SYNTAX_OK: ng_bridge.js
+SYNTAX_OK: parser.js
+=== FINAL PROD INTEGRITY CHECK ===
+EAST-3 SOURCE INTEGRITY CHECK | modules=7 JS + 1 CSS | checks=61/61 | skipped=0
+  src/background.js | eq=true | bytes=9652 | sha256=3C7EFE3001782627477AA75D9D1D8AC3662592A95F12A8A661D5273BBF68F6C4
+  src/helpers.js | eq=true | bytes=165845 | sha256=CBFA1037D9D17E8DD69E82F102AD43617A9F33EF53B00790A2748341D4285DD8
+  src/parser.js | eq=true | bytes=122889 | sha256=6C6CAC14401C2B9D5D93A2B4BE086D39F1D0572E81896121335F72CEE370A855
+  src/intelligence.js | eq=true | bytes=899971 | sha256=663803FAF18C56E89B768D60F8355BD22B88CE8423B8102D137057E41CA11E91
+  src/dashboard.js | eq=true | bytes=1827606 | sha256=515225192179F9DA4D23A64154DFD2305F0E8A85071FE8EF1CA72A50646CA437
+  src/content.js | eq=true | bytes=451362 | sha256=7306171375B58F67D797C543DAF7E0EE58CA2111A5E809B87DEF306E2F27E44D
+  src/ng_bridge.js | eq=true | bytes=22151 | sha256=AD631C046F10E46C8128D7AC6A9978F8AF3F91540A6DF501A41366F13FE93C5D
+  src/dashboard.css | eq=true | bytes=280917 | sha256=50793C669471D3DD93F4509644494CA75B695F9248AC922B9D4F662813F8E23A
+INTEGRITY_EXIT=0
+=== FINAL PROD NPM TEST ===
+NPM_EXIT=0
+ℹ tests 459
+ℹ pass 459
+ℹ fail 0
+ℹ skipped 0
+=== FINAL PROD ALL 32 TEST FILES ===
+PASS: alert_lifecycle_audit.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: auth_401_cascade_protection.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: auth_recovery_coordination.test.js | ℹ tests 7 | ℹ pass 7 | ℹ fail 0 | ℹ skipped 0
+PASS: card1_sales_review.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: card2_alert_center.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: dashboard_reports_15_acceptance.test.js | ℹ tests 3 | ℹ pass 3 | ℹ fail 0 | ℹ skipped 0
+PASS: dec22_workforce_health_reconciliation.test.js | ℹ tests 4 | ℹ pass 4 | ℹ fail 0 | ℹ skipped 0
+PASS: enterprise_lft_reports_acceptance.test.js | ℹ tests 11 | ℹ pass 11 | ℹ fail 0 | ℹ skipped 0
+PASS: file_integrity_prevention.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: independent_pagination_acceptance.test.js | ℹ tests 14 | ℹ pass 14 | ℹ fail 0 | ℹ skipped 0
+PASS: intelligence_persistence_matrix.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: lft_master_acceptance.test.js | ℹ tests 6 | ℹ pass 6 | ℹ fail 0 | ℹ skipped 0
+PASS: list_intelligence_master.test.js | ℹ tests 23 | ℹ pass 23 | ℹ fail 0 | ℹ skipped 0
+PASS: master_p0_closure.test.js | ℹ tests 9 | ℹ pass 9 | ℹ fail 0 | ℹ skipped 0
+PASS: opg008_105_agent_reconciliation.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: outbound_abandonment_and_channels.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: outbound_abandonment_matrix.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: p0_api_rate_limit_coordinator.test.js | ℹ tests 6 | ℹ pass 6 | ℹ fail 0 | ℹ skipped 0
+PASS: p0_channel_mapping_reconciliation.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: p0_live_filter_tag_attribution.test.js | ℹ tests 5 | ℹ pass 5 | ℹ fail 0 | ℹ skipped 0
+PASS: peak_and_insights_regression.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: permanent_workforce_reconciliation_engine.test.js | ℹ tests 8 | ℹ pass 8 | ℹ fail 0 | ℹ skipped 0
+PASS: realtime_engine_p0.test.js | ℹ tests 4 | ℹ pass 4 | ℹ fail 0 | ℹ skipped 0
+PASS: room_intelligence_platform.test.js | ℹ tests 9 | ℹ pass 9 | ℹ fail 0 | ℹ skipped 0
+PASS: sales_feed_persistence_quota.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: save_state_persistence.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: scroll_and_rollover_release.test.js | ℹ tests 2 | ℹ pass 2 | ℹ fail 0 | ℹ skipped 0
+PASS: suite.test.js | ℹ tests 418 | ℹ pass 418 | ℹ fail 0 | ℹ skipped 0
+PASS: systemic_failure_injection.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: takeover_behavioral_pagination.test.js | ℹ tests 8 | ℹ pass 8 | ℹ fail 0 | ℹ skipped 0
+PASS: three_engine_alerts.test.js | ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ skipped 0
+PASS: ws_acceptance.test.js | ℹ tests 37 | ℹ pass 37 | ℹ fail 0 | ℹ skipped 0
+FINAL_SUMMARY: PASS=32 FAIL=0 NPM_EXIT=0 INTEGRITY_EXIT=0

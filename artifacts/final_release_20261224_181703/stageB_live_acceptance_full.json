@@ -1,0 +1,390 @@
+{
+  "completedAt": "2026-12-24T18:10:51.985Z",
+  "extInfoAfter": {
+    "name": "CT Operations Monitor — East-3",
+    "version": "11.5.0",
+    "state": "ENABLED",
+    "runtimeErrors": 0,
+    "manifestErrors": 0,
+    "path": "C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\CT_OPERATIONS_DUAL_DIALER_RELEASE\\CT_Operations_Monitor_East3"
+  },
+  "ctCtxFound": true,
+  "ctCtxInfo": {
+    "id": 241,
+    "origin": "chrome-extension://mmbceflgijbjeepkphiplhmclidhmhjn"
+  },
+  "tabSwitchMeta": {
+    "allTabs": [
+      {
+        "text": "Executive Overview",
+        "dataTab": null
+      },
+      {
+        "text": "Live Filter Reports",
+        "dataTab": null
+      },
+      {
+        "text": "Campaign Performance",
+        "dataTab": null
+      },
+      {
+        "text": "Sales & Contact Review",
+        "dataTab": null
+      },
+      {
+        "text": "Inbound & Outbound Reports",
+        "dataTab": null
+      },
+      {
+        "text": "Data Quality & Feed Health",
+        "dataTab": null
+      },
+      {
+        "text": "MIS & Enterprise Analytics",
+        "dataTab": null
+      },
+      {
+        "text": "1. Filter & List Attribution",
+        "dataTab": null
+      },
+      {
+        "text": "4. List Dialing & Outcomes",
+        "dataTab": null
+      },
+      {
+        "text": "2. Filter Performance",
+        "dataTab": null
+      },
+      {
+        "text": "5. List Sales & Conversion",
+        "dataTab": null
+      },
+      {
+        "text": "3. Tag Inventory & Depletion",
+        "dataTab": null
+      },
+      {
+        "text": "6. Campaign vs Filter Recon",
+        "dataTab": null
+      },
+      {
+        "text": "7. Filter Movement & Impact",
+        "dataTab": null
+      },
+      {
+        "text": "8. Data Quality & Audit",
+        "dataTab": null
+      },
+      {
+        "text": "16. Room Intelligence",
+        "dataTab": null
+      }
+    ],
+    "clicked": null
+  },
+  "salesEval": {
+    "hasNotEligibleLarSlots": true,
+    "hasLegacyUnresolvedLar": false,
+    "hasCat3": false,
+    "hasHistoricalHold56428906": false,
+    "kpiLabels": [
+      "ATTEMPTS TODAY",
+      "HUMAN CONNECTS",
+      "AGENT BRIDGES",
+      "UNANSWERED / OTHER",
+      "HUMAN CONNECT RATE",
+      "AGENT BRIDGE RATE",
+      "BRIDGE DELIVERY RATE",
+      "SAMPLE CONFIDENCE",
+      "OUTBOUND ABANDONS",
+      "OUTBOUND ABAN RATE",
+      "INBOUND NOT ANSWERED",
+      "INBOUND ABAN RATE",
+      "LOGGED IN AGENTS",
+      "WAITING AGENTS",
+      "AGENTS ON CALL",
+      "AVG WAIT TIME",
+      "CAMPAIGN LEAD POOL",
+      "FILTER AVAILABLE LEADS",
+      "FILTER TOTAL MATCHES",
+      "ESTIMATED RUNWAY",
+      "TOTAL SALES",
+      "OUTBOUND SALES",
+      "INBOUND SALES",
+      "LAR AGENT GOALS"
+    ],
+    "sampleText": "ENTERPRISE INTELLIGENCE\nEAST-3 REPORTS CENTER · ENTERPRISE INTELLIGENCE\n\nOperational intelligence, campaign performance, filter reporting and data quality\n\nACTIVE PRODUCTION (6,014 DIALS)\n↻ Refresh\nDownload CSV\nExport Report\n✕ Close\nExecutive Overview\nLive Filter Reports\nCampaign Performance\nSales & Contact Review\nInbound & Outbound Reports\nData Quality & Feed Health\nMIS & Enterprise Analytics\nA. ATTRIBUTION & LISTS\n1. Filter & List Attribution\n4. List Dialing & Outcomes\nB. PERFORMANCE & CONVERSION\n2. Filter Performance\n5. List Sales & Conversion\nC. INVENTORY & DEPLETION\n3. Tag Inventory & Depletion\nD. RECONCILIATION & QUALITY\n6. Campaign vs Filter Recon\n7. Filter Movement & Impact\n8. Data Q"
+  },
+  "guardEval": {
+    "panelFound": false,
+    "actionBtnFound": false,
+    "text": null
+  },
+  "misEval": {
+    "hasFake121172": false,
+    "hasPrevDayUnavailable": false,
+    "didCardFound": false,
+    "didCardText": null,
+    "csvBtnFound": true,
+    "misText": "ENTERPRISE INTELLIGENCE\nEAST-3 REPORTS CENTER · ENTERPRISE INTELLIGENCE\n\nOperational intelligence, campaign performance, filter reporting and data quality\n\nACTIVE PRODUCTION (6,014 DIALS)\n↻ Refresh\nDownload CSV\nExport Report\n✕ Close\nExecutive Overview\nLive Filter Reports\nCampaign Performance\nSales & Contact Review\nInbound & Outbound Reports\nData Quality & Feed Health\nMIS & Enterprise Analytics\nA. ATTRIBUTION & LISTS\n1. Filter & List Attribution\n4. List Dialing & Outcomes\nB. PERFORMANCE & CONVERSION\n2. Filter Performance\n5. List Sales & Conversion\nC. INVENTORY & DEPLETION\n3. Tag Inventory & Depletion\nD. RECONCILIATION & QUALITY\n6. Campaign vs Filter Recon\n7. Filter Movement & Impact\n8. Data Quality & Audit\n16. Room Intelligence\nPRODUCTION TELEMETRY\nACTIVE PRODUCTION\nOPERATING CAMPAIGN\nTS FRESH (#2680)\nDIALS TODAY\n6,014\nHUMAN CONNECTS\n272\nVERIFIED SALES\n0 Verified (0 Out · 0 In)\nHELD CANDI"
+  },
+  "listSearchEval": {
+    "foundInput": true,
+    "clickedBtn": true
+  },
+  "listAfterEval": {
+    "lftStripText": "EXECUTIVE SCOPE: LIST #6517 · 64726122104.LDNI 58.5k 10MIN+ ULTIMATE OPS5.DIALER ONLY · Today (ET) (America/New_York)\nFilter-Wide #5817 (non-list pool): 6,014 dials · 267 human · Clear search to return to filter view\n01 · LIST INVENTORY\n58,427\nList #6517 tag membership\n02 · CALLABLE LEADS\nLOADING — Contacts\nPre-TZ eligible (ready & !DNC)\n03 · DIALS TODAY\nLOADING — TagPerf\nToday (ET) · Calls —\n04 · HUMAN CONNECTS\nLOADING — TagPerf\nList human connects\n05 · CONNECTION RATE\nLOADING — TagPerf\nNeeds dials\n06 · PITCHES (>5 MIN)\nLOADING — TagPerf\nRequires TagPerf / >300s\n07 · VERIFIED SALES\nSOURCE DOE",
+    "clearBtnPresent": false
+  },
+  "extWorldChecks": {
+    "contextOrigin": "chrome-extension://mmbceflgijbjeepkphiplhmclidhmhjn",
+    "hasQueryDid": true,
+    "hasGuardian": true,
+    "guardianAuditAfterUiClick": null,
+    "hasFake121172InMisStorage": false,
+    "didSummary": {
+      "ok": true,
+      "totalDids": 6680,
+      "inspectedCount": 0,
+      "expectedScopeCount": 0,
+      "negativeReputationCount": 0,
+      "negativeReputationPct": 0,
+      "coverageStatus": "COMPLETE",
+      "carrierFlags": {
+        "att": 0,
+        "verizon": 0,
+        "tmobile": 0,
+        "ftc": 0,
+        "trueSpam": 0,
+        "iceHook": 0,
+        "nomorobo": 0,
+        "roboKiller": 0,
+        "youmail": 0
+      },
+      "sourceLimitation": "Carrier flag counts reflect DIDs matching negative_reputation=true; CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends.",
+      "cacheHitSecondCall": true
+    },
+    "guardianBoundedCheck": {
+      "wrongHostStatus": "CRITICAL",
+      "wrongHostLocked": false,
+      "outcomes": [
+        "APPLIED",
+        "APPLIED",
+        "APPLIED",
+        "ESCALATED_RETRY_CAP_EXCEEDED"
+      ],
+      "escalatedOn4th": true,
+      "registryHasEscalation": true,
+      "rejectedUnsafeAction": "REJECTED_UNSUPPORTED_ACTION",
+      "auditEntriesCount": 5
+    }
+  },
+  "opgObservationDurationSec": 313,
+  "opgSamplesCount": 11,
+  "opgSamples": [
+    {
+      "idx": 0,
+      "sampleTs": "2026-12-24T18:05:38.833Z",
+      "elapsedSec": 0,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 1,
+      "sampleTs": "2026-12-24T18:06:09.497Z",
+      "elapsedSec": 31,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 2,
+      "sampleTs": "2026-12-24T18:06:40.613Z",
+      "elapsedSec": 62,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 3,
+      "sampleTs": "2026-12-24T18:07:11.169Z",
+      "elapsedSec": 92,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 4,
+      "sampleTs": "2026-12-24T18:07:42.122Z",
+      "elapsedSec": 123,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 5,
+      "sampleTs": "2026-12-24T18:08:12.820Z",
+      "elapsedSec": 154,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 6,
+      "sampleTs": "2026-12-24T18:08:43.753Z",
+      "elapsedSec": 185,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 7,
+      "sampleTs": "2026-12-24T18:09:15.063Z",
+      "elapsedSec": 216,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 8,
+      "sampleTs": "2026-12-24T18:09:45.834Z",
+      "elapsedSec": 247,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "STALE 35s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 9,
+      "sampleTs": "2026-12-24T18:10:19.508Z",
+      "elapsedSec": 281,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    },
+    {
+      "idx": 10,
+      "sampleTs": "2026-12-24T18:10:50.159Z",
+      "elapsedSec": 311,
+      "raw": null,
+      "apiErr": null,
+      "dom": {
+        "wfLoggedIn": "0",
+        "wfRegPhones": "6",
+        "wfFreshness": "FRESH · 1s",
+        "availCount": "0",
+        "onCallCount": "0",
+        "postCallCount": "0",
+        "breakPausedCount": "0",
+        "readyTrueDom": "0",
+        "readyFalseDom": "0"
+      }
+    }
+  ],
+  "apiMutationsCount": 0,
+  "apiMutations": [],
+  "callsRequestsObserved": 15,
+  "callsMinIntervalMs": 7209,
+  "consoleErrors": [],
+  "runtimeExceptions": []
+}

@@ -1,0 +1,405 @@
+{
+  "release": "CT Operations Monitor Pro — EAST-3 Stage B Master Release",
+  "deployedAt": "2026-12-24T18:17:03.690Z",
+  "environment": "https://east-3.calltools.io/manager/campaigns (Chrome Profile 20, Extension mmbceflgijbjeepkphiplhmclidhmhjn v11.5.0)",
+  "gitBranch": "feat/v11-4-0-lfi-daily-reporting-production",
+  "gitCommits": {
+    "governanceAndEvidence": [
+      "a69fadc3094b436c396d85ec6e213e61d7cef274",
+      "60c4e907d7e1a7accbb3fd126ffe76c9449255d9"
+    ],
+    "stageBImplementation": "204b75975f96a366bb98c6c953a623490a73bdf5",
+    "reportsCacheFix": "dda742e02d50417dabb96d73d5230ccbcd5a27cf"
+  },
+  "rollbackBackup": {
+    "path": "C:\\Users\\Orange Carrot\\Downloads\\CT_Operations_Monitor_Pro_v11.1.53_BALANCED_FINAL\\backups\\pre_final_east3_release_20261224_125803",
+    "verifiedFiles": 240,
+    "mismatches": 0
+  },
+  "productionHashes": {
+    "src/background.js": {
+      "bytes": 9652,
+      "sha256": "3C7EFE3001782627477AA75D9D1D8AC3662592A95F12A8A661D5273BBF68F6C4"
+    },
+    "src/content.js": {
+      "bytes": 451362,
+      "sha256": "7306171375B58F67D797C543DAF7E0EE58CA2111A5E809B87DEF306E2F27E44D"
+    },
+    "src/dashboard.css": {
+      "bytes": 280917,
+      "sha256": "50793C669471D3DD93F4509644494CA75B695F9248AC922B9D4F662813F8E23A"
+    },
+    "src/dashboard.js": {
+      "bytes": 1827606,
+      "sha256": "515225192179F9DA4D23A64154DFD2305F0E8A85071FE8EF1CA72A50646CA437"
+    },
+    "src/helpers.js": {
+      "bytes": 165845,
+      "sha256": "CBFA1037D9D17E8DD69E82F102AD43617A9F33EF53B00790A2748341D4285DD8"
+    },
+    "src/intelligence.js": {
+      "bytes": 899971,
+      "sha256": "663803FAF18C56E89B768D60F8355BD22B88CE8423B8102D137057E41CA11E91"
+    },
+    "src/ng_bridge.js": {
+      "bytes": 22151,
+      "sha256": "AD631C046F10E46C8128D7AC6A9978F8AF3F91540A6DF501A41366F13FE93C5D"
+    },
+    "src/parser.js": {
+      "bytes": 122889,
+      "sha256": "6C6CAC14401C2B9D5D93A2B4BE086D39F1D0572E81896121335F72CEE370A855"
+    },
+    "dist/src/background.js": {
+      "bytes": 9652,
+      "sha256": "3C7EFE3001782627477AA75D9D1D8AC3662592A95F12A8A661D5273BBF68F6C4"
+    },
+    "dist/src/content.js": {
+      "bytes": 451362,
+      "sha256": "7306171375B58F67D797C543DAF7E0EE58CA2111A5E809B87DEF306E2F27E44D"
+    },
+    "dist/src/dashboard.css": {
+      "bytes": 280917,
+      "sha256": "50793C669471D3DD93F4509644494CA75B695F9248AC922B9D4F662813F8E23A"
+    },
+    "dist/src/dashboard.js": {
+      "bytes": 1827606,
+      "sha256": "515225192179F9DA4D23A64154DFD2305F0E8A85071FE8EF1CA72A50646CA437"
+    },
+    "dist/src/helpers.js": {
+      "bytes": 165845,
+      "sha256": "CBFA1037D9D17E8DD69E82F102AD43617A9F33EF53B00790A2748341D4285DD8"
+    },
+    "dist/src/intelligence.js": {
+      "bytes": 899971,
+      "sha256": "663803FAF18C56E89B768D60F8355BD22B88CE8423B8102D137057E41CA11E91"
+    },
+    "dist/src/ng_bridge.js": {
+      "bytes": 22151,
+      "sha256": "AD631C046F10E46C8128D7AC6A9978F8AF3F91540A6DF501A41366F13FE93C5D"
+    },
+    "dist/src/parser.js": {
+      "bytes": 122889,
+      "sha256": "6C6CAC14401C2B9D5D93A2B4BE086D39F1D0572E81896121335F72CEE370A855"
+    },
+    "manifest.json": {
+      "bytes": 1617,
+      "sha256": "07D66546D7CFE259A790FBC0EE812A365C4EA2048569DB2E2A7E327A86D8A0C8"
+    },
+    "package.json": {
+      "bytes": 817,
+      "sha256": "9A5F0D19611FCE00C658372CF87EDAAAB71746514992BF237D52F4BF96CE2677"
+    }
+  },
+  "acceptanceAreas": [
+    {
+      "id": "A",
+      "area": "Dashboard & Controls (Reports, Tabs, CSV Export)",
+      "status": "PASS",
+      "detail": "Mounted on east-3.calltools.io/manager/campaigns (v11.5.0), 0 console/runtime errors, all Reports Center tabs accessible, CT_EAST3_MIS_Report_2026-12-24.csv (2,923 B) downloaded and parsed."
+    },
+    {
+      "id": "B",
+      "area": "Live Filter / List Intelligence & DEF-01 Style Guard",
+      "status": "PASS",
+      "detail": "List #6517 resolved live (58,427 inventory / 15,807 callable / 384 dials / 15 human / 2 pitches >5m); 0 style crashes; /api/calls/ min interval observed live 7,209 ms (>= 4,500 ms)."
+    },
+    {
+      "id": "C",
+      "area": "DEF-02 MIS & Historical Integrity",
+      "status": "PASS",
+      "detail": "Zero fabricated Nov 17 121,172 baseline in chrome storage or MIS UI; genuine Dec 23 stored ledger (145,956) and Prev Day Unavailable for missing Inbound Answer Rate."
+    },
+    {
+      "id": "D",
+      "area": "DEF-03 Sales Classification & Reconciliation",
+      "status": "PASS",
+      "detail": "Sales Review & Overview use NOT ELIGIBLE / LAR SLOTS (cat3 preserved), zero UNRESOLVED (LAR), zero #56428906, zero fabricated 3 Ver/1 Held."
+    },
+    {
+      "id": "E",
+      "area": "DEF-06 DID Reputation (/api/callerids/)",
+      "status": "PASS",
+      "detail": "Live Mis card rendered COMPLETE with 6,680 TOTAL DIDS, 0 negative_reputation (0%), carrier flag counters, 120s cache hit verified, snapshot-only limitation explicitly disclosed."
+    },
+    {
+      "id": "F",
+      "area": "DEF-07 Unified CTGuardian",
+      "status": "PASS",
+      "detail": "Live Tab 6 #ct-guardian-panel verified; real click logged ct_east3_guardian_audit_v1; environment lock (CRITICAL on east-2) & 3-attempt bounded cap -> IncidentRegistry escalation verified in extension runtime."
+    },
+    {
+      "id": "G",
+      "area": "OPG-008 Workforce Accuracy (5-Min Observation)",
+      "status": "BLOCKED",
+      "detail": "313s continuous DOM observation (11 samples) + post-loop 167-row /api/agentstatuses/ & /api/livephonecalls/ GET check confirmed exact loggedIn=0, regPhones=6 (logged-out), liveCalls=0 separation and STALE->FRESH recovery with zero phantom availability. Marked BLOCKED for full active-shift OPG-008 acceptance because EAST-3 had 0 logged-in agents during Dec 24 window (no live Available/OnCall/PostCall transitions > 0 observed) and per-tick raw API objects in the 11-tick loop were null."
+    },
+    {
+      "id": "H",
+      "area": "LOW LEAD RUNWAY (< 2,000 strict)",
+      "status": "PASS",
+      "detail": "Verified Number(fAvailContacts) < 2000 rule in dashboard.js and regression suites (live pool 152,342 rightly did not trigger)."
+    },
+    {
+      "id": "I",
+      "area": "API & Account Safety / EAST-2 / SHREE",
+      "status": "PASS",
+      "detail": "0 POST/PUT/PATCH/DELETE mutations across 5m+ live network capture & static audit; CALLS_MIN_GAP_MS=4500 preserved; EAST-2 diff identical to pre-Stage B snapshot; SHREE excluded (0 files touched)."
+    }
+  ],
+  "overallStatus": "EAST-3 DEPLOYED — PARTIAL ACCEPTANCE",
+  "opg008LiveObservationSummary": {
+    "durationSec": 313,
+    "samplesCount": 11,
+    "rawApi167RowCheck": {
+      "methodUsed": "authenticated_GET_fetch",
+      "apiCount": 167,
+      "fetchedRows": 167,
+      "hasNext": false,
+      "duplicateIds": 0,
+      "livePhoneCallsCount": 0,
+      "loggedIn": 0,
+      "regPhones": 6,
+      "regLoggedOut": 6,
+      "available": 0,
+      "onCall": 0,
+      "unverifiedOnCall": 0,
+      "postCall": 0,
+      "breakPaused": 0,
+      "readyTrue": 0,
+      "readyFalse": 0,
+      "unclassified": 0,
+      "zeroLiveCallsCountRows": 0
+    },
+    "samples": [
+      {
+        "idx": 0,
+        "sampleTs": "2026-12-24T18:05:38.833Z",
+        "elapsedSec": 0,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 1,
+        "sampleTs": "2026-12-24T18:06:09.497Z",
+        "elapsedSec": 31,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 2,
+        "sampleTs": "2026-12-24T18:06:40.613Z",
+        "elapsedSec": 62,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 3,
+        "sampleTs": "2026-12-24T18:07:11.169Z",
+        "elapsedSec": 92,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 4,
+        "sampleTs": "2026-12-24T18:07:42.122Z",
+        "elapsedSec": 123,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 5,
+        "sampleTs": "2026-12-24T18:08:12.820Z",
+        "elapsedSec": 154,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 6,
+        "sampleTs": "2026-12-24T18:08:43.753Z",
+        "elapsedSec": 185,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 7,
+        "sampleTs": "2026-12-24T18:09:15.063Z",
+        "elapsedSec": 216,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 8,
+        "sampleTs": "2026-12-24T18:09:45.834Z",
+        "elapsedSec": 247,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "STALE 35s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 9,
+        "sampleTs": "2026-12-24T18:10:19.508Z",
+        "elapsedSec": 281,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      },
+      {
+        "idx": 10,
+        "sampleTs": "2026-12-24T18:10:50.159Z",
+        "elapsedSec": 311,
+        "raw": null,
+        "apiErr": null,
+        "dom": {
+          "wfLoggedIn": "0",
+          "wfRegPhones": "6",
+          "wfFreshness": "FRESH · 1s",
+          "availCount": "0",
+          "onCallCount": "0",
+          "postCallCount": "0",
+          "breakPausedCount": "0",
+          "readyTrueDom": "0",
+          "readyFalseDom": "0"
+        }
+      }
+    ]
+  },
+  "didLiveCard": "DID / CALLERID REPUTATION (READ-ONLY /API/CALLERIDS/)\nStatus: COMPLETE (0 inspected / 0 scope)\nRefresh DID Reputation\nTOTAL DIDS\n6,680\nNEGATIVE REP\n0 (0%)\nAT&T FLAGS\n0\nVERIZON FLAGS\n0\nT-MOBILE FLAGS\n0\nFTC / SPAM\n0\nSource Limitation: Carrier flag counts reflect DIDs matching negative_reputation=true; CallTools /api/callerids/ exposes snapshot flag timestamps (*_flagged_on) only, not multi-day historical reputation score trends.",
+  "guardianUiClickAudit": {
+    "version": 1,
+    "entries": [
+      {
+        "timestamp": 1798135903107,
+        "timestampIso": "2026-12-24T18:11:43.107Z",
+        "ok": true,
+        "escalated": false,
+        "action": "INVALIDATE_EXPIRED_CACHE",
+        "attemptsInWindow": 1,
+        "maxAttempts": 3,
+        "outcome": "APPLIED",
+        "detail": "Cleared 1 internal cache target(s)"
+      }
+    ]
+  },
+  "guardianRuntimeBoundedTest": {
+    "wrongHostStatus": "CRITICAL",
+    "wrongHostLocked": false,
+    "outcomes": [
+      "APPLIED",
+      "APPLIED",
+      "APPLIED",
+      "ESCALATED_RETRY_CAP_EXCEEDED"
+    ],
+    "escalatedOn4th": true,
+    "registryHasEscalation": true,
+    "rejectedUnsafeAction": "REJECTED_UNSUPPORTED_ACTION",
+    "auditEntriesCount": 5
+  }
+}
